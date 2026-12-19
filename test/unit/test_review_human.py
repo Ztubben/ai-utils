@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -294,6 +296,38 @@ class RequestedChanges(unittest.TestCase):
         self.assertIn("Do it in the caller instead.", prompt)
         self.assertIn("carl", prompt)
         self.assertIn("# Ralph Review Context v1", prompt)
+
+
+class FailedArbitrationPublication(unittest.TestCase):
+    def test_failed_record_restores_blocked_state_for_retry(self):
+        module = ralph_review_human
+        checkout = mock.Mock()
+        checkout.head.return_value = "a" * 40
+        checkout.is_ancestor.return_value = True
+        checkout.push_command.return_value = ["git", "push", "origin", "story:story"]
+        failed = SimpleNamespace(ok=False, failed=SimpleNamespace(
+            returncode=1, args=["gh", "issue", "comment", "58"]))
+        succeeded = SimpleNamespace(ok=True)
+        decision = module.Decision("review-1", module.CHANGES_REQUESTED, "carl", "Fix it")
+        with mock.patch.object(module.ralph_review_context, "bundle_for", return_value=(
+                SimpleNamespace(ok=True, text="context"), "")), \
+             mock.patch.object(module.ralph_review_respond, "Checkout", return_value=checkout), \
+             mock.patch.object(module.ralph_agent, "launch_role", return_value=(
+                 SimpleNamespace(kind=module.ralph_agent.NORMAL), [])), \
+             mock.patch.object(module.ralph_review_render, "run_plan",
+                               side_effect=[failed, succeeded]) as run:
+            rc = module._apply_requested_changes(
+                story(), {"number": 70, "headRefOid": HEAD, "headRefName": "story"},
+                decision, {}, ".", [])
+        self.assertEqual(rc, 1)
+        commands = run.call_args_list[0].args[0]
+        self.assertEqual(commands[0], checkout.push_command.return_value)
+        self.assertIn("--add-label", commands[1])
+        self.assertIn("state:in-review", commands[1])
+        self.assertIn("ralph-human-arbitration", commands[2][-1])
+        restore = run.call_args_list[1].args[0][0]
+        self.assertEqual(restore[restore.index("--add-label") + 1], "state:blocked")
+        checkout.checkout_story_branch.assert_called_once()
 
 
 class ArbitrationPromptV1(unittest.TestCase):

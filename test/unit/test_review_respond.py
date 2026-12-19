@@ -480,6 +480,8 @@ with open("issue-comments.json", "w") as fh:
         self._write("pr.json", json.dumps({
             "number": 70, "body": marked, "state": "OPEN",
             "headRefOid": self.head, "baseRefOid": self.base,
+            "headRefName": subprocess.check_output(
+                ["git", "branch", "--show-current"], cwd=self.root, text=True).strip(),
             "reviews": [{"body": ralph_review.review_marker(self.head)}],
             "comments": []}))
         self._write("issue-comments.json", json.dumps({"comments": [
@@ -764,6 +766,9 @@ class StoryInAWorktreeWhileTheCheckoutIsParked(unittest.TestCase):
         fixed = self.git("rev-parse", "HEAD", cwd=self.worktree)
         checkout = ralph_review_respond.Checkout(self.repo, self.branch)
 
+        self.assertEqual(checkout.push_command(fixed), [
+            "git", "push", "origin",
+            "refs/heads/%s:refs/heads/%s" % (self.branch, self.branch)])
         new_head = checkout.head()
         self.assertEqual(new_head, fixed)
         self.assertTrue(checkout.is_ancestor(self.reviewed, new_head))
@@ -775,6 +780,15 @@ class StoryInAWorktreeWhileTheCheckoutIsParked(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.repo), self.parked)
         self.assertEqual(self.git("rev-parse", "refs/heads/parked", cwd=self.remote),
                          self.parked)
+
+    def test_a_missing_story_ref_cannot_publish_an_otherwise_valid_commit(self):
+        self.git("checkout", "--detach", cwd=self.worktree)
+        self.git("branch", "-D", self.branch, cwd=self.repo)
+        checkout = ralph_review_respond.Checkout(self.repo, self.branch)
+        run = ralph_review_render.run_plan(
+            [checkout.push_command(self.reviewed)], cwd=self.repo)
+        self.assertFalse(run.ok)
+        self.assertEqual(self.remote_head(), self.reviewed)
 
     def test_without_a_branch_the_parked_head_is_what_would_be_read(self):
         # The old behaviour, kept only for a pull request read without its

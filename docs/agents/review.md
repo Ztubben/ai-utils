@@ -244,8 +244,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`ralph_review.arbitration_record`/`arbitrated`) — GitHub has no "handled" flag, so the
   fact lives where every other loop fact does. The record is written **last** in the
   Request-changes path, so a launch that never happened is retried rather than marked
-  answered; the label move is written **first**, so a crash leaves the Story In Review
-  rather than stranded in `state:blocked` with work on the branch. (4) `next_step` reads
+  answered. The label move follows validation and publication, so a refused fix or
+  failed launch leaves a blocked Story discoverable by the next Tick. If publication
+  fails after reopening, restore `state:blocked` so the unrecorded decision retries.
+  (4) `next_step` reads
   the decision **before** everything else and returns `ARBITRATE`; a recorded approval of
   the current head returns the new `SETTLED`, which ends the wait at exit 0 — open model
   findings never reopen a gate a human released. (5) A blocked Story is never *selected*,
@@ -388,3 +390,16 @@ for the code it touches. Add a new learning here, in the file that owns it.
   overwrites `answer["model"]` with the **launched** `outcome.model` before validation, so the
   Story record, the PR comment and the ledger name one model (PR #94 recorded the agent's
   self-reported `gpt-5`). The scripted responder self-reports a wrong model on purpose.
+
+- **Fix agents start on the PR branch** (#176). Both `respond_to_review` and
+  `_apply_requested_changes` call the shared `checkout_story_branch` from
+  `lib/ralph_checkout.sh` before launching the Implementation Agent. `sync_slot`
+  starts each Tick detached; without checkout, the agent's commits only move
+  detached `HEAD` and the local Story ref stays stale. The shared policy fetches,
+  synchronizes to origin and preserves append-only unpublished commits, as on
+  the implementation path. Use the pull request's `headRefName` verbatim, not a
+  recomputed Story name. A checkout failure logs the error and returns before
+  any invocation or Attempt. `Checkout.head()` still reads
+  `refs/heads/<headRefName>` and publication explicitly pushes
+  `refs/heads/<headRefName>:refs/heads/<headRefName>`; the checkout's `HEAD` is
+  never publication evidence. The descendant check still refuses rewrites.

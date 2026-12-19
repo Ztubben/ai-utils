@@ -193,3 +193,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Iteration's Slot, producing
   unrelated exit-21 failures and unexpected `git ls-remote` calls. Claim and
   Tick tests set their own Slot/Claim environment; do not disable their fences.
+
+- Review Slot regressions (#176) use `slot-fix` / `slot-rewrite`: these profiles
+  commit in the current checkout without checking out a branch themselves.
+  The cooperative responder selects the branch, which hides a detached-Slot
+  launch defect. `test_review_slot.py` starts the next Tick with a stale local
+  branch and reviewed remote head, and tests response, arbitration, checkout
+  refusal and retry after refused or failed arbitration against real git.

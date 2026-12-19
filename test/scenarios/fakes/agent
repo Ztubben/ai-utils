@@ -217,6 +217,19 @@ def respond_by_fixing(context, amend=False):
                                         "note": "Added the test the finding asks for."})
 
 
+def fix_in_current_checkout(context, amend=False):
+    """Commit where launched, like a real Implementation Agent in its Slot."""
+    with open("test-story-%s.txt" % context["story"], "a") as fh:
+        fh.write("fixed in the Slot\n")
+    run(["git", "add", "."])
+    run(["git", "commit", "-q"] + (["--amend", "--no-edit"] if amend else
+                                   ["-m", "fix: human feedback"]))
+    if phase_of(context["prompt"]) == "arbitration":
+        return "Appended the requested fix."
+    return response(context, lambda f: {"id": f["id"], "disposition": "accepted",
+                                        "note": "Appended the requested fix."})
+
+
 def respond_by_disputing(context):
     """Change nothing; dispute every finding, with evidence."""
     return response(context, lambda f: {
@@ -317,6 +330,9 @@ def every_phase(behaviour):
 
 # A profile is a behaviour per phase; the scenario picks a profile per role.
 PROFILES = {
+    "slot-fix": {"response": fix_in_current_checkout, "arbitration": fix_in_current_checkout},
+    "slot-rewrite": {phase: lambda c: fix_in_current_checkout(c, amend=True)
+                     for phase in ("response", "arbitration")},
     "cooperative": {"iteration": implement_cooperatively,
                     "review": review_approving,
                     "response": respond_by_fixing},

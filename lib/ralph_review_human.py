@@ -322,19 +322,10 @@ def _apply_requested_changes(story, pull_request, decision, config, root,
                              comments):
     """Hand the human's feedback to the Story's assigned implementation model.
 
-    The label moves first: the Story is being worked again from that moment,
-    and a crash mid-way should leave it In Review rather than stranded in
-    `state:blocked` with work on the branch.  The arbitration is recorded
-    *last*, so a launch that never happened is retried by the next tick rather
-    than being marked as answered.
+    Keep a blocked Story blocked until the fix passes validation and is
+    published. Otherwise arbitration_pass cannot find a refused decision on
+    the next Tick. The arbitration record is written last.
     """
-    reopen = reopen_plan(story, decision)
-    run = ralph_review_render.run_plan(reopen.commands, cwd=root)
-    if not run.ok:
-        sys.stderr.write("FAILED: arbitrate-review (exit %d): %s\n"
-                         % (run.failed.returncode, " ".join(run.failed.args)))
-        return 1
-
     head = pull_request.get("headRefOid")
     try:
         context, _diff = ralph_review_context.bundle_for(
@@ -347,6 +338,14 @@ def _apply_requested_changes(story, pull_request, decision, config, root,
         sys.stderr.write("REFUSED: arbitrate-review\n")
         for error in context.errors:
             sys.stderr.write("  - %s\n" % error)
+        return 2
+
+    checkout = ralph_review_respond.Checkout(root,
+                                             pull_request.get("headRefName"))
+    try:
+        checkout.checkout_story_branch()
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write("ralph: could not check out the PR headRefName branch: %s\n" % exc)
         return 2
 
     outcome, errors = ralph_agent.launch_role(
@@ -362,8 +361,6 @@ def _apply_requested_changes(story, pull_request, decision, config, root,
                          % outcome.kind)
         return ralph_review_respond.EXIT_CODES.get(outcome.kind, 2)
 
-    checkout = ralph_review_respond.Checkout(root,
-                                             pull_request.get("headRefName"))
     try:
         new_head = checkout.head()
     except RuntimeError as exc:
@@ -381,9 +378,20 @@ def _apply_requested_changes(story, pull_request, decision, config, root,
     commands = []
     if new_head != head:
         commands.append(checkout.push_command(new_head))
+    commands.extend(reopen_plan(story, decision).commands)
     commands.append(arbitration_record_command(story, pull_request, decision))
     run = ralph_review_render.run_plan(commands, cwd=root)
     if not run.ok:
+        # If reopening succeeded but the final record failed, restore the
+        # blocked state so arbitration_pass will retry this unrecorded decision.
+        labels = [label.get("name") if isinstance(label, dict) else label
+                  for label in story.get("labels", [])]
+        if BLOCKED_LABEL in labels:
+            restored = ralph_review_render.run_plan([
+                ["gh", "issue", "edit", str(story["number"]),
+                 "--add-label", BLOCKED_LABEL, "--remove-label", IN_REVIEW_LABEL]], cwd=root)
+            if not restored.ok:
+                sys.stderr.write("ralph: could not restore state:blocked for retry\n")
         sys.stderr.write("FAILED: arbitrate-review (exit %d): %s\n"
                          % (run.failed.returncode, " ".join(run.failed.args)))
         return 1

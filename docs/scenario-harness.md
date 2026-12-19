@@ -187,6 +187,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `invalid-output` | Malformed contract JSON; an iteration that signals done without doing the work. |
 | `session-limit` | The provider's own session-limit line, exit 1, no transcript. |
 | `commit-no-push` / `amend-history` | Git misbehaviour: commits without pushing / rewrites the branch. A Review Agent cannot commit, so under these it reviews cooperatively. |
+| `slot-fix` / `slot-rewrite` | Response and arbitration only: append a fix / rewrite the reviewed commit in the current checkout, without selecting a branch. Exposes agents launched in a detached Slot. |
 
 To add a profile, write a function per phase that takes the run's context
 (`prompt`, `model`, `story`, `head`, `round`, `provider`) and returns the
