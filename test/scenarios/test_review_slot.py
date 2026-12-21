@@ -18,6 +18,9 @@ class ReviewSlot(unittest.TestCase):
         spec.pop('matrix', None)
         spec['agents'].update(review='strict' if arbitration else 'strict-once',
                               response='dispute-all' if arbitration else 'session-limit')
+        if arbitration:
+            # Deadlock must be reached before the human can request changes.
+            spec['config']['review']['wait_minutes'] = 0.5
         world = harness.World(spec)
         self.addCleanup(world.cleanup)
         world.watch = invariants.Watch(world)

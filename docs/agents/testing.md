@@ -210,4 +210,6 @@ for the code it touches. Add a new learning here, in the file that owns it.
   with shared fixtures stay together. The gate prints failed job output and
   reports which tiers ran. Use `RALPH_TEST_JOBS=1 test/run.sh` to debug with the
   original serial discovery order, or set a positive worker count to match the
-  machine running the gate.
+  machine running the gate. A scenario that prepares a complete Negotiation
+  Round sequence in a single Tick needs enough review-window time for its
+  Git and fake GitHub calls when other tests run alongside it.

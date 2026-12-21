@@ -65,6 +65,8 @@ class ReconciliationClaims(unittest.TestCase):
                 spec['config']['gating'][0]['run'] = 'false'
         else:
             spec['agents']['review'] = 'strict'
+            # This setup Tick must reach arbitration even with other workers active.
+            spec['config']['review']['wait_minutes'] = 0.5
         world = harness.World(spec)
         self.addCleanup(world.cleanup)
         if feature:
