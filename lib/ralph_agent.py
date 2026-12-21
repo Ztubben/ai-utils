@@ -27,6 +27,7 @@ import atexit
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,8 +98,20 @@ def _run_process(argv, prompt, env):
     """Launch the provider CLI, hand it the prompt on stdin, and capture the
     combined output. Returns (exit code, output)."""
     proc = subprocess.run(argv, input=prompt, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True)
+                          stderr=subprocess.STDOUT, text=True,
+                          preexec_fn=_default_interrupt)
     return proc.returncode, proc.stdout
+
+
+def _default_interrupt():
+    """In the provider's child, before exec: take Ctrl-C back to the default.
+
+    The Tick runs this launcher as a background job (#178) so that it can
+    answer an interrupt at once, and a background job of a non-interactive
+    shell starts with SIGINT ignored. The launcher keeps it ignored -- it has
+    to outlive the operator's first Ctrl-C to report what its agent did -- but
+    the agent must see Ctrl-C exactly as it would in the foreground."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
 def failure_report(who, outcome, lines=20, chars=2000):

@@ -318,11 +318,15 @@ run_iteration() {
     story_arg=(--story "$story_file")
   fi
 
-  set +e
-  out="$(printf '%s' "$prompt" | "$RALPH_BIN" --launch-agent implementation "$RALPH_CONFIG" "${story_arg[@]}" 2>&1)"
-  rc=$?
-  set -e
-  rm -f "$story_file"
+  # In the background, so an interrupt is answered at once (#178, `run_long`).
+  local prompt_file out_file
+  prompt_file="$(mktemp)" out_file="$(mktemp)"
+  printf '%s' "$prompt" >"$prompt_file"
+  rc=0
+  run_long "$prompt_file" "$out_file" \
+    "$RALPH_BIN" --launch-agent implementation "$RALPH_CONFIG" "${story_arg[@]}" || rc=$?
+  out="$(cat "$out_file")"
+  rm -f "$story_file" "$prompt_file" "$out_file"
   [[ -n "$out" ]] && printf '%s\n' "$out"
 
   # Session-limit takes priority over the done-signal: a truncated run is never
@@ -598,7 +602,8 @@ arbitration_pass() {
   while IFS= read -r issue; do
     [[ -z "$issue" ]] && continue
     reconcile_with_claim "$issue" arbitrate_story "$issue" \
-      || log "could not act on a human decision for #$issue; the next tick retries"
+      || unit_failed $? "could not act on a human decision for #$issue; the next tick retries" \
+      || break
   done < <("$RALPH_BIN" --blocked-stories 2>/dev/null)
 }
 
@@ -671,7 +676,7 @@ preflight() {
   # leave the backlog half-edited the way that tick did.
   local sub usage missing=()
   usage="$("$RALPH_BIN" --help 2>&1 || true)"
-  for sub in --dry-run --remote-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
+  for sub in --dry-run --remote-claims --reclaim-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
     grep -qF -- "$sub" <<<"$usage" || missing+=("$sub")
   done
   if (( ${#missing[@]} )); then
@@ -898,6 +903,9 @@ tick() {
     report_fallback "$copies"
   fi
 
+  # --- take back this Slot's own Claims an aborted Tick left (#178) ---
+  reclaim_own_claims
+
   # --- read the base branch once (for freshness merges) ---
   local base_branch rc=0
   base_branch="$(read_base_branch)"
@@ -907,14 +915,34 @@ tick() {
   # in review, a session limit, a halt -- and the passes below used to follow a
   # clean exit only, so a finished Feature starved behind story work for as
   # long as there was any (#120). The tick's exit code is still the loop's.
+  # An interrupt ends the Tick once the unit it hit has released (#178): the
+  # Tick itself only notes the signal -- with a trap set, bash runs it after
+  # the unit's subshell exits, so a TERM sent to the whole group no longer
+  # kills the Tick while its unit is still releasing -- and runs no more passes.
+  trap 'TICK_SIGNAL=130' INT
+  trap 'TICK_SIGNAL=143' TERM
   work_backlog "$base_branch" || rc=$?
+  if tick_interrupted "$rc"; then return "$TICK_SIGNAL"; fi
   completion_pass
+  if tick_interrupted; then return "$TICK_SIGNAL"; fi
   # --- arbitration pass: act on human decisions made between ticks (#58) ---
   arbitration_pass
+  if tick_interrupted; then return "$TICK_SIGNAL"; fi
   # --- unpark pass: a human answered a parked Story between ticks (#111) ---
   "$RALPH_BIN" --unpark-stories 2>/dev/null \
     || log "could not check parked Stories for a human answer; continuing"
   return "$rc"
+}
+
+# Whether the Tick was interrupted (#178): its own trap noted a signal, or the
+# unit it ran ended through `unit_interrupted` (exit $1 of 130 or 143).
+TICK_SIGNAL=0
+tick_interrupted() {
+  if (( TICK_SIGNAL == 0 )) && [[ "${1:-}" == 130 || "${1:-}" == 143 ]]; then
+    TICK_SIGNAL="$1"
+  fi
+  (( TICK_SIGNAL != 0 )) || return 1
+  log "interrupted; ending the tick"
 }
 
 # A Claim is a lease (ADR-0008): it expires unless renewed, so a unit of work
@@ -1025,6 +1053,27 @@ claim_lost() {
   git checkout -q --detach || log "could not detach the Slot after #$issue"
 }
 
+# Take back every live Claim on origin this Slot's own identity holds (#178).
+# Runs once the Slot's flock is held and before the first `--claimed-issues`:
+# the lock proves no other process of this Slot is alive -- every child of a
+# Tick inherits fd 9, an orphaned `work_backlog` subshell included, and while
+# one exists this Tick never gets here -- so such a lease is one an aborted or
+# killed Tick left behind. Without this, `--claimed-issues` offered the Story
+# (it is not *another* holder's) and `--claim` refused it (it is live), and the
+# Slot skipped its own Story, and every sibling, until the lease ran out.
+# Best-effort: a failure is logged, and the stale Claim simply expires.
+reclaim_own_claims() {
+  local out line rc=0
+  out="$("$RALPH_BIN" --reclaim-claims 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && log "${line#REFUSED: }"
+  done <<<"$out"
+  if (( rc != 0 )); then
+    log "could not reclaim this Slot's own Claims (exit $rc); continuing"
+  fi
+  return 0
+}
+
 # Release every Claim the unit of work holds, in one `--release-claim`.
 release_story_claim() {
   stop_claim_heartbeat
@@ -1063,6 +1112,78 @@ release_story_claim() {
   return "$rc"
 }
 
+# A unit of work's signal handling (#178). `work_backlog` and
+# `reconcile_with_claim` both install it with `trap_unit_signals`.
+#
+# The first INT or TERM says at once what it is about to release -- before it
+# waits for the agent or pushes anything to origin -- because the silence while
+# the agent wound down and the release reached origin is what made operators
+# press Ctrl-C again. From then on INT and TERM are ignored, and the children
+# the release starts (`ralph --release-claim`, its `git push`) inherit that, so
+# a repeated Ctrl-C or TERM can no longer cut the release short and strand a
+# Claim until it expires. A trap only runs once the foreground child exits, so
+# the agent, the one child that can run for a long time, is waited on in the
+# background (`run_long`): `wait` returns as soon as a trapped signal arrives.
+# The handler then waits the agent out before the EXIT trap releases.
+LONG_CHILD=""
+unit_interrupted() {
+  trap '' INT TERM
+  local held=""
+  [[ -n "${CLAIM_ISSUE:-}" ]] && held="Claim for #$CLAIM_ISSUE"
+  if [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]]; then
+    held="${held:+$held and Feature #$FEATURE_CLAIM_ISSUE}"
+    held="${held:-Claim for Feature #$FEATURE_CLAIM_ISSUE}"
+  fi
+  if [[ -n "$held" ]]; then
+    log "interrupted; releasing $held, please wait"
+  else
+    log "interrupted; no Claim to release"
+  fi
+  if [[ -n "$LONG_CHILD" ]]; then
+    wait "$LONG_CHILD" 2>/dev/null || true
+    LONG_CHILD=""
+  fi
+  exit "$1"
+}
+
+# A reconciliation unit failed with exit $1: log $2 and go on to the next --
+# unless it was interrupted, which returns 1 so the pass stops there.
+unit_failed() {
+  if [[ "$1" == 130 || "$1" == 143 ]] || (( TICK_SIGNAL != 0 )); then
+    (( TICK_SIGNAL != 0 )) || TICK_SIGNAL="$1"
+    return 1
+  fi
+  log "$2"
+}
+
+release_on_exit() {
+  trap '' INT TERM
+  release_story_claim
+}
+
+trap_unit_signals() {
+  trap 'release_on_exit' EXIT
+  trap 'unit_interrupted 143' TERM
+  trap 'unit_interrupted 130' INT
+}
+
+# Run a long child in the background and wait on it, so a trapped INT or TERM
+# reaches `unit_interrupted` at once instead of once the child has exited.
+# stdin and the combined output are files ($1, $2): a background job would
+# otherwise read /dev/null. A background job of a non-interactive shell ignores
+# SIGINT, so the launcher survives the operator's first Ctrl-C and keeps waiting
+# for its agent; the agent itself gets the default back (`ralph_agent`) and sees
+# Ctrl-C exactly as it did in the foreground.
+run_long() {
+  local input="$1" output="$2" rc=0
+  shift 2
+  "$@" <"$input" >"$output" 2>&1 &
+  LONG_CHILD=$!
+  wait "$LONG_CHILD" || rc=$?
+  LONG_CHILD=""
+  return "$rc"
+}
+
 # Stop renewal before this compare-and-swap so it cannot race our last-seen
 # object ids. Losing the lease refuses the delegation without an Attempt.
 fence_reconciliation_claim() {
@@ -1083,9 +1204,7 @@ reconcile_with_claim() (
   shift
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
   FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
-  trap 'release_story_claim' EXIT
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
+  trap_unit_signals
   # A blocked Feature Story's arbitration is a unit of work on it like any
   # other; a PRD's own integration claims nothing more.
   take_unit_claims "$issue" || rc=$?
@@ -1102,9 +1221,7 @@ work_backlog() (
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
   RALPH_CLAIM_ISSUE=""
   FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
-  trap 'release_story_claim' EXIT
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
+  trap_unit_signals
   local base_branch="$1"
   # --- work eligible stories in sequence (resume-first via the engine) ---
   # promo_failed bounds promotion retries: a green story whose promotion fails
@@ -1357,7 +1474,8 @@ completion_pass() {
   while IFS= read -r prd_number; do
     [[ -z "$prd_number" ]] && continue
     reconcile_with_claim "$prd_number" complete_feature "$prd_number" \
-      || log "completion pass for PRD #$prd_number failed (see above); continuing"
+      || unit_failed $? "completion pass for PRD #$prd_number failed (see above); continuing" \
+      || break
   done < <("$RALPH_BIN" --ready-features 2>/dev/null)
 }
 

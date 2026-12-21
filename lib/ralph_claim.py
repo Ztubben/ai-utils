@@ -189,6 +189,21 @@ def release_plan(issue, last_seen):
     return _push(issue, "", last_seen)
 
 
+def reclaimable(who, observed, now):
+    """The Claims a Tick takes back the moment it holds its Slot's lock (#178):
+    every live one whose holder is exactly this Slot, as (issue, object id).
+
+    `observed` maps each claimed issue to the (object id, lease) read from
+    origin. Holding the Slot's flock proves no other process of this Slot is
+    alive -- every child of a Tick inherits the lock's descriptor -- so a live
+    lease naming this Slot can only be one an aborted or killed Tick left
+    behind. Another Slot's lease, on this host or any other, is never touched,
+    and an expired one of our own is left to the ordinary takeover.
+    """
+    return [(issue, oid) for issue, (oid, lease) in sorted(observed.items())
+            if lease.holder == who and not expired(lease, now)]
+
+
 def verify_plan(issue):
     ref, error = _ref_plan(issue)
     return error or Plan(commands=[["git", "ls-remote", "origin", ref]])
@@ -509,12 +524,12 @@ def _refusal(issue, cwd, detail):
 
 COMMANDS = ("claim", "claim-unit", "renew", "renew-many", "heartbeat",
             "heartbeat-many", "release", "verify", "list", "fence", "holder",
-            "feature")
+            "feature", "reclaim")
 USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON|- [CONFIG]"
          "|renew ISSUE OID [CONFIG]|renew-many CONFIG ISSUE OID [ISSUE OID]..."
          "|heartbeat ISSUE OID [CONFIG]|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
          "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
-         "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]}\n")
+         "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]|reclaim}\n")
 # `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
 # elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
 # one Claim it has to release.
@@ -643,6 +658,33 @@ def claim_unit(issue, story, who, concurrency, cwd, out):
     return 0
 
 
+def _reclaim(who, cwd, out, err):
+    """Delete this Slot's own live Claims on origin (#178). Each delete is a
+    compare-and-swap from the object id observed, never retried: a ref that
+    moved since it was read belongs to whoever moved it. One failure does not
+    stop the others; any failure is reported and makes the exit non-zero, and
+    the Tick logs it and goes on -- the stale Claim then just expires."""
+    refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
+    observed, failed = {}, False
+    for number, oid in refs.items():
+        try:
+            observed[number] = (oid, _lease(oid, cwd))
+        except ValueError as exc:
+            err.write("REFUSED: claim #%s: %s\n" % (number, exc))
+            failed = True
+    for number, oid in reclaimable(who, observed, time.time()):
+        try:
+            run_plan(release_plan(number, oid), cwd)
+        except ValueError as exc:
+            err.write("REFUSED: could not reclaim claim #%s: %s\n" % (number, exc))
+            failed = True
+            continue
+        out.write("reclaimed Claim for #%s (held by %s, left by an earlier Tick)\n"
+                  % (number, who))
+        out.flush()
+    return 2 if failed else 0
+
+
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
         sys.stderr.write(USAGE)
@@ -654,6 +696,10 @@ def main(argv):
         if command == "feature":
             return _feature(args)
         who = holder(os.environ)
+        if command == "reclaim":
+            if args:
+                raise ValueError("reclaim-claims takes no arguments")
+            return _reclaim(who, cwd, sys.stdout, sys.stderr)
         if command == "list":
             if args:
                 raise ValueError("claimed-issues takes no arguments")

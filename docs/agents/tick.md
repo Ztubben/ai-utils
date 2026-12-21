@@ -59,6 +59,55 @@ for the code it touches. Add a new learning here, in the file that owns it.
   from the remote: the compare-and-swap *is* the check, so a holder that has lost its
   Claim fails and the new holder's lease is left intact.
 
+- **A Slot reclaims its own Claims an aborted Tick left** (#178, ADR-0008). Two
+  things stranded a Claim after a hand-run Tick was aborted: a Tick killed outright
+  (SIGKILL, WSL shutdown, power loss) runs no trap, and a second Ctrl-C used to cut
+  the EXIT trap's release short. Then `--claimed-issues` offered the Story (it is
+  not *another* holder's) and `--claim` refused it (it is live), so the same Slot
+  skipped its own Story -- and with `feature_exclusive`, every sibling -- for up to
+  `claim_ttl`. Three parts:
+  (1) **Reclaim.** `reclaim_own_claims` runs `ralph --reclaim-claims` once the Slot's
+  flock is held, after the preflight and before `work_backlog`'s first
+  `--claimed-issues`. `ralph_claim.reclaimable(who, observed, now)` is pure: every
+  *live* lease whose holder is exactly `<host>:<slot>` (another Slot on this host, the
+  same Slot number on another machine, and an expired lease of our own -- left to
+  the ordinary takeover -- are untouched). Each delete is `release_plan` from the id
+  observed, never retried: a ref that moved belongs to whoever moved it. Each one is
+  logged (`reclaimed Claim for #N ...`); any failure (origin unreachable, a moved
+  ref) is logged as `could not reclaim ...; continuing` and selection runs exactly as
+  before. **Why the lock makes it safe:** every child of a Tick inherits fd 9,
+  including the `work_backlog` subshell a Tick-only kill orphans, so while any
+  process of this Slot is alive the new Tick cannot take the lock and never reaches
+  the reclaim; holding it proves a live lease naming this Slot is a leftover.
+  (2) **An uninterruptible release.** `work_backlog` and `reconcile_with_claim`
+  install `trap_unit_signals`: the EXIT trap is `release_on_exit`, which ignores INT
+  and TERM before `release_story_claim`, and its children (`--release-claim`, its
+  `git push`) inherit the ignore, so a repeated Ctrl-C or TERM cannot strand a
+  Claim. The parent Tick traps INT/TERM only to note them (`TICK_SIGNAL`): with a
+  trap set, bash runs it after the unit's subshell exits, so a TERM to the whole
+  process group no longer kills the Tick while its unit is still releasing, and an
+  interrupted Tick ends after that unit (`tick_interrupted`, `unit_failed`) instead
+  of running the remaining passes. Its exit code is 130 or 143.
+  (3) **Say so at once.** The first INT/TERM runs `unit_interrupted`, which first
+  ignores both signals, then logs `interrupted; releasing Claim for #S and Feature
+  #F, please wait` (or `interrupted; no Claim to release`), then waits for the
+  agent, then exits into the EXIT trap, which logs each release. GOTCHA: bash runs
+  a trap only after its *foreground* child exits, so the implementation agent is
+  started with `run_long` -- a background job with stdin/output in temp files,
+  then `wait`, which returns as soon as a trapped signal arrives; the handler waits
+  for `LONG_CHILD` itself. A background job of a non-interactive shell ignores
+  SIGINT, so the launcher outlives the first Ctrl-C and keeps waiting for its
+  agent, and `ralph_agent._run_process` restores SIGINT to the default in the
+  provider's child (`preexec_fn`), so the agent sees Ctrl-C as it did in the
+  foreground (Claude Code still needs its second Ctrl-C). The shorter foreground
+  children (`gh`, `--await-review`) still delay the line until they exit; a Python
+  one dies on the first Ctrl-C at once. Covered by `test_reclaim.py` (pure
+  selection; the CLI on a real remote, a moved ref, an unreachable origin; real
+  Ticks: SIGKILL then a new Tick, a Tick-only kill leaving the lock held, another
+  Slot's lease left alone, ordering before selection, a reclaim failure, a second
+  INT/TERM during the release for Story work and for arbitration, and the line
+  appearing while the agent still runs and before any push).
+
 - **Mutations are fenced on the caller's Claim** (#139, ADR-0008). A Slot that has lost
   its Claim can no longer change the issue. When `RALPH_SLOT` is set and the subcommand
   is in `bin/ralph`'s `RALPH_FENCED`, `main()` runs the fence *before* dispatching:

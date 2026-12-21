@@ -178,3 +178,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   hook seam, so the signal is Claude's only. (4) There is no documented switch to turn
   Claude Code's auto-compaction off; on native-1M models it fires near ~967k, far past
   the threshold, which is what keeps "Ralph never compacts" true in practice.
+
+- **The provider gets Ctrl-C back** (#178). The Tick runs `ralph --launch-agent` as a
+  background job so it can answer an interrupt at once (`docs/agents/tick.md`), and a
+  non-interactive shell's background job starts with SIGINT ignored. The launcher keeps
+  that ignore -- it must outlive the operator's first Ctrl-C to report what the agent
+  did -- and `_run_process` restores SIGINT to the default in the provider's child
+  (`preexec_fn=_default_interrupt`). GOTCHA: a new launch path must do the same, or its
+  agent would ignore Ctrl-C under the Tick.
