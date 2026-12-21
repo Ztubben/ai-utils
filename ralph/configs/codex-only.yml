@@ -1,0 +1,43 @@
+# Opt-in config for the ai-utils issue-driven Ralph Loop.
+# From the repository root:
+#   RALPH_CONFIG="$PWD/ralph/configs/codex-only.yml" bin/ralph --run
+# Keep the non-model settings aligned with the root .ralph.yml.
+version: 1
+
+branching:
+  base: main
+
+gating:
+  - name: test
+    run: test/run.sh
+
+models:
+  profiles:
+    # Keep Sol 6.1 available for Stories already assigned to it.
+    - key: codex-sol
+      provider: codex
+      model: gpt-6.1-sol
+    - key: codex-sol-62
+      provider: codex
+      model: gpt-6.2-sol
+    - key: codex-astra-63
+      provider: codex
+      model: gpt-6.3-astra
+  defaults:
+    implementation: codex-sol-62
+    review: codex-astra-63
+  alternate: false
+
+control_plane:
+  protected:
+    - .github/workflows/**
+    - prompts/**
+    - schema/**
+    - lib/ralph_review*.py
+    - docs/review-contract.md
+    - bin/ralph
+    - bin/ralph.sh
+    - .ralph.yml
+
+notify:
+  github: Ztubben
