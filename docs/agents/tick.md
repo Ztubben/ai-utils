@@ -62,13 +62,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **A Slot reclaims its own Claims an aborted Tick left** (#178, ADR-0008). Two
   things stranded a Claim after a hand-run Tick was aborted: a Tick killed outright
   (SIGKILL, WSL shutdown, power loss) runs no trap, and a second Ctrl-C used to cut
-  the EXIT trap's release short. Then `--claimed-issues` offered the Story (it is
-  not *another* holder's) and `--claim` refused it (it is live), so the same Slot
-  skipped its own Story -- and with `feature_exclusive`, every sibling -- for up to
+  the EXIT trap's release short. Selection offers Stories this Slot holds, but
+  `--claim-unit` refuses to take a live Claim, so the same Slot
+  can skip its own Story and, with `feature_exclusive`, every sibling for up to
   `claim_ttl`. Three parts:
   (1) **Reclaim.** `reclaim_own_claims` runs `ralph --reclaim-claims` once the Slot's
-  flock is held, after the preflight and before `work_backlog`'s first
-  `--claimed-issues`. `ralph_claim.reclaimable(who, observed, now)` is pure: every
+  flock is held, after preflight and before the first selection in `work_backlog`.
+  `ralph_claim.reclaimable(who, observed, now)` returns every
   *live* lease whose holder is exactly `<host>:<slot>` (another Slot on this host, the
   same Slot number on another machine, and an expired lease of our own -- left to
   the ordinary takeover -- are untouched). Each delete is `release_plan` from the id
@@ -83,11 +83,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   install `trap_unit_signals`: the EXIT trap is `release_on_exit`, which ignores INT
   and TERM before `release_story_claim`, and its children (`--release-claim`, its
   `git push`) inherit the ignore, so a repeated Ctrl-C or TERM cannot strand a
-  Claim. The parent Tick traps INT/TERM only to note them (`TICK_SIGNAL`): with a
-  trap set, bash runs it after the unit's subshell exits, so a TERM to the whole
-  process group no longer kills the Tick while its unit is still releasing, and an
-  interrupted Tick ends after that unit (`tick_interrupted`, `unit_failed`) instead
-  of running the remaining passes. Its exit code is 130 or 143.
+  Claim. The Tick starts each unit in a background shell (`run_unit`) so Bash can
+  run the Tick's trap during `wait`. The trap records the first signal and sends
+  TERM to the active unit's PID, including when the original signal targeted the
+  Tick PID alone. The Tick waits through release before ending, skips the
+  remaining passes, and exits 130 for INT or 143 for TERM.
   (3) **Say so at once.** The first INT/TERM runs `unit_interrupted`, which first
   ignores both signals, then logs `interrupted; releasing Claim for #S and Feature
   #F, please wait` (or `interrupted; no Claim to release`), then waits for the
@@ -106,7 +106,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Ticks: SIGKILL then a new Tick, a Tick-only kill leaving the lock held, another
   Slot's lease left alone, ordering before selection, a reclaim failure, a second
   INT/TERM during the release for Story work and for arbitration, and the line
-  appearing while the agent still runs and before any push).
+  appearing while the agent still runs and before any push, for both Tick-only
+  and process-group signals).
 
 - **Mutations are fenced on the caller's Claim** (#139, ADR-0008). A Slot that has lost
   its Claim can no longer change the issue. When `RALPH_SLOT` is set and the subcommand

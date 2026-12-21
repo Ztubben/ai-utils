@@ -601,7 +601,7 @@ arbitration_pass() {
   local issue
   while IFS= read -r issue; do
     [[ -z "$issue" ]] && continue
-    reconcile_with_claim "$issue" arbitrate_story "$issue" \
+    run_unit reconcile_with_claim "$issue" arbitrate_story "$issue" \
       || unit_failed $? "could not act on a human decision for #$issue; the next tick retries" \
       || break
   done < <("$RALPH_BIN" --blocked-stories 2>/dev/null)
@@ -915,13 +915,11 @@ tick() {
   # in review, a session limit, a halt -- and the passes below used to follow a
   # clean exit only, so a finished Feature starved behind story work for as
   # long as there was any (#120). The tick's exit code is still the loop's.
-  # An interrupt ends the Tick once the unit it hit has released (#178): the
-  # Tick itself only notes the signal -- with a trap set, bash runs it after
-  # the unit's subshell exits, so a TERM sent to the whole group no longer
-  # kills the Tick while its unit is still releasing -- and runs no more passes.
-  trap 'TICK_SIGNAL=130' INT
-  trap 'TICK_SIGNAL=143' TERM
-  work_backlog "$base_branch" || rc=$?
+  # Relay even a signal sent to the Tick PID alone, then wait for the unit
+  # to release its Claims before ending the Tick (#178).
+  trap 'interrupt_tick 130' INT
+  trap 'interrupt_tick 143' TERM
+  run_unit work_backlog "$base_branch" || rc=$?
   if tick_interrupted "$rc"; then return "$TICK_SIGNAL"; fi
   completion_pass
   if tick_interrupted; then return "$TICK_SIGNAL"; fi
@@ -934,9 +932,43 @@ tick() {
   return "$rc"
 }
 
-# Whether the Tick was interrupted (#178): its own trap noted a signal, or the
-# unit it ran ended through `unit_interrupted` (exit $1 of 130 or 143).
 TICK_SIGNAL=0
+UNIT_PID=""
+interrupt_tick() {
+  (( TICK_SIGNAL == 0 )) || return 0
+  TICK_SIGNAL="$1"
+  # TERM also reaches the asynchronous shell before its INT trap is set.
+  # Target only the unit so its active agent can finish under the Claims.
+  if [[ -n "$UNIT_PID" ]]; then
+    kill -TERM "$UNIT_PID" 2>/dev/null || true
+  fi
+}
+
+# Background the unit so `wait` lets the Tick relay a signal immediately.
+# The async shell also scopes the unit's EXIT trap.
+run_unit() {
+  local rc=0
+  (( TICK_SIGNAL == 0 )) || return "$TICK_SIGNAL"
+  "$@" <&0 &
+  UNIT_PID=$!
+  if (( TICK_SIGNAL == 0 )); then
+    wait "$UNIT_PID" || rc=$?
+  else
+    # The signal arrived before the Tick had the unit's PID.
+    kill -TERM "$UNIT_PID" 2>/dev/null || true
+  fi
+  if (( TICK_SIGNAL != 0 )); then
+    # A trapped signal can have interrupted the first wait. Keep waiting
+    # through repeated signals until the unit's EXIT trap has finished.
+    trap '' INT TERM
+    wait "$UNIT_PID" 2>/dev/null || true
+    rc="$TICK_SIGNAL"
+  fi
+  UNIT_PID=""
+  return "$rc"
+}
+
+# Whether the Tick was signaled or its unit returned an interrupt status.
 tick_interrupted() {
   if (( TICK_SIGNAL == 0 )) && [[ "${1:-}" == 130 || "${1:-}" == 143 ]]; then
     TICK_SIGNAL="$1"
@@ -1054,13 +1086,13 @@ claim_lost() {
 }
 
 # Take back every live Claim on origin this Slot's own identity holds (#178).
-# Runs once the Slot's flock is held and before the first `--claimed-issues`:
+# Runs once the Slot's flock is held and before the first selection:
 # the lock proves no other process of this Slot is alive -- every child of a
 # Tick inherits fd 9, an orphaned `work_backlog` subshell included, and while
 # one exists this Tick never gets here -- so such a lease is one an aborted or
-# killed Tick left behind. Without this, `--claimed-issues` offered the Story
-# (it is not *another* holder's) and `--claim` refused it (it is live), and the
-# Slot skipped its own Story, and every sibling, until the lease ran out.
+# killed Tick left behind. Selection offers Stories this Slot holds, but
+# `--claim-unit` refuses to take a live Claim. The Slot then skips its own
+# Story and every sibling until the lease runs out.
 # Best-effort: a failure is logged, and the stale Claim simply expires.
 reclaim_own_claims() {
   local out line rc=0
@@ -1199,7 +1231,7 @@ fence_reconciliation_claim() {
 # Reconciliation owns the same lease lifecycle as Story work. Scope the trap
 # to one issue, including failures and blockers, and release only after the
 # branch is detached so another Slot can immediately resume it.
-reconcile_with_claim() (
+reconcile_with_claim() {
   local issue="$1" rc=0
   shift
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
@@ -1213,11 +1245,9 @@ reconcile_with_claim() (
   fi
   (( rc == 0 )) || return 0
   "$@"
-)
+}
 
-work_backlog() (
-  # A subshell scopes the EXIT trap to story work: every early return releases
-  # its Claim, before the reconciliation passes run in the parent Tick.
+work_backlog() {
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
   RALPH_CLAIM_ISSUE=""
   FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
@@ -1463,7 +1493,7 @@ work_backlog() (
     esac
   done
   return 0
-)
+}
 
 # Completion pass: scan for Features ready to integrate (ADR-0006, US-029).
 # Each tick scans for eligible PRDs (all stories closed, PRD open + state:ready)
@@ -1473,7 +1503,7 @@ completion_pass() {
   local prd_number
   while IFS= read -r prd_number; do
     [[ -z "$prd_number" ]] && continue
-    reconcile_with_claim "$prd_number" complete_feature "$prd_number" \
+    run_unit reconcile_with_claim "$prd_number" complete_feature "$prd_number" \
       || unit_failed $? "completion pass for PRD #$prd_number failed (see above); continuing" \
       || break
   done < <("$RALPH_BIN" --ready-features 2>/dev/null)

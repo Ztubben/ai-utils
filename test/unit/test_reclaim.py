@@ -344,37 +344,51 @@ exec "%s" "$@"
     def test_the_first_signal_says_what_it_releases_before_waiting_for_the_agent(self):
         for first in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(first=first.name):
-                self.world.set_backlog([prd(10), feature_story(11, 10)])
-                if os.path.exists(self.world.log):
-                    os.remove(self.world.log)
-                # An agent that, like Claude Code, needs a second Ctrl-C to quit.
-                self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
+                self.interrupt_held_agent(first, os.killpg)
+
+    def test_term_to_the_tick_pid_announces_before_waiting_for_the_agent(self):
+        self.interrupt_held_agent(signal.SIGTERM, os.kill)
+
+    def test_int_to_the_tick_pid_announces_before_waiting_for_the_agent(self):
+        self.interrupt_held_agent(signal.SIGINT, os.kill)
+
+    def interrupt_held_agent(self, first, send):
+        self.world.set_backlog([prd(10), feature_story(11, 10)])
+        if os.path.exists(self.world.log):
+            os.remove(self.world.log)
+        # An agent that, like Claude Code, needs a second Ctrl-C to quit.
+        self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
 n=0
 trap 'n=$((n+1)); echo "agent-int-$n" >> "$RALPH_LOG"; (( n >= 2 )) && exit 130' INT
 trap 'echo agent-term >> "$RALPH_LOG"; exit 143' TERM
 while [[ ! -e "$AGENT_GATE" ]]; do sleep 0.05; done
 """)
-                gate = os.path.join(self.tmp.name, "agent-gate")
-                if os.path.exists(gate):
-                    os.remove(gate)
-                env, mark = self.slow_release()
-                if os.path.exists(mark):
-                    os.remove(mark)
-                proc, out = self.start_tick(AGENT_GATE=gate, **env)
-                self.until(self.started, "the agent started under both Claims")
-                os.killpg(proc.pid, first)
-                announce = "interrupted; releasing Claim for #11 and Feature #10, please wait"
-                self.until(lambda: announce in self.output(out), "the Tick said so")
-                # Said at once: the agent is still running and nothing has
-                # been pushed to origin yet.
-                self.assertEqual(self.releases(mark), [])
-                self.assertEqual(sorted(self.claims()), ["10", "11"])
-                open(gate, "w").close()
-                proc.wait(timeout=60)
-                text = self.output(out)
-                self.assertEqual(self.claims(), {}, text)
-                self.assertLess(text.index(announce),
-                                text.index("released Claim for #11"), text)
+        gate = os.path.join(self.tmp.name, "agent-gate")
+        if os.path.exists(gate):
+            os.remove(gate)
+        env, mark = self.slow_release()
+        if os.path.exists(mark):
+            os.remove(mark)
+        proc, out = self.start_tick(AGENT_GATE=gate, **env)
+        self.until(self.started, "the agent started under both Claims")
+        self.assertEqual(sorted(self.claims()), ["10", "11"])
+        send(proc.pid, first)
+        announce = "interrupted; releasing Claim for #11 and Feature #10, please wait"
+        self.until(lambda: announce in self.output(out), "the Tick said so", timeout=5)
+        # Said at once: the agent is still running and nothing has
+        # been pushed to origin yet.
+        self.assertEqual(self.releases(mark), [])
+        if send == os.kill:
+            self.assertIsNone(proc.poll(), self.output(out))
+            self.assertNotIn("agent-term", self.world.log_lines())
+            self.assertNotIn("agent-int-1", self.world.log_lines())
+        self.assertEqual(sorted(self.claims()), ["10", "11"])
+        open(gate, "w").close()
+        self.assertEqual(proc.wait(timeout=60), 128 + first, self.output(out))
+        text = self.output(out)
+        self.assertEqual(self.claims(), {}, text)
+        self.assertLess(text.index(announce),
+                        text.index("released Claim for #11"), text)
 
     def test_an_interrupt_with_nothing_held_says_there_is_nothing_to_release(self):
         self.world.set_backlog([ready_story(7)])
