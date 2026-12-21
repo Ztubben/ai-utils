@@ -200,3 +200,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   launch defect. `test_review_slot.py` starts the next Tick with a stale local
   branch and reviewed remote head, and tests response, arbitration, checkout
   refusal and retry after refused or failed arbitration against real git.
+
+- Harness barriers (#180) use `test/scenarios/fakes/support.py`'s `wait_until`
+  with a monotonic deadline; `SCENARIO_WAIT_TIMEOUT` bounds fake resume waits
+  (default 300 seconds). A harness pause names its Slot and requested pause
+  point on timeout. Claim expiry tests replace leases by compare-and-swap;
+  heartbeat expiry advancement patches the clock in-process while keeping real
+  git renewals. Process tests wait for observable events with deadlines, never
+  sleep out a lease.

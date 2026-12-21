@@ -1,5 +1,6 @@
 """Story Claims (#136, #137): pure plans and real git against a bare origin."""
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -368,7 +370,7 @@ exec "%s.real" "$@"
         self.assertEqual(refs.split()[1:], ["refs/ralph/claims/10"])
 
     def config(self, ttl):
-        """A config whose lease is short enough for a test to outlive it."""
+        """A config with an explicit lease length."""
         path = os.path.join(self.tmp.name, "ttl-%d.yml" % ttl)
         with open(FULL_CONFIG) as src, open(path, "w") as fh:
             fh.write(src.read() + "concurrency:\n  claim_ttl: %d\n" % ttl)
@@ -394,8 +396,8 @@ exec "%s.real" "$@"
         proc.stderr.close()
 
     def until(self, condition, what, timeout=10):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if condition():
                 return
             time.sleep(0.05)
@@ -406,37 +408,56 @@ exec "%s.real" "$@"
         with open(path) as fh:
             return fh.read().split()
 
-    def leases(self, path, cwd=None):
-        return [json.loads(self.world.git("show", "-s", "--format=%B", oid, cwd=cwd))
-                for oid in self.renewed(path)]
+    def expire(self, issue):
+        """Replace the observed lease by CAS, without waiting out its TTL."""
+        ref = 'refs/ralph/claims/%s' % issue
+        oid = self.world.git('ls-remote', 'origin', ref).split()[0]
+        lease = json.loads(self.world.git('show', '-s', '--format=%B', oid))
+        lease['expiry'] = 1
+        tree = self.world.git('hash-object', '-t', 'tree', '/dev/null')
+        expired = self.world.git('commit-tree', tree, '-m', json.dumps(lease))
+        self.world.git('push', '-q', '--force-with-lease=%s:%s' % (ref, oid),
+                       'origin', expired + ':' + ref)
 
     def test_a_heartbeat_keeps_a_claim_past_its_lease(self):
-        config = self.config(1)
-        got = self.cli("--claim", "136", config)
+        config = self.config(600)
+        got = self.cli('--claim', '136', config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
-        taken = json.loads(self.world.git("show", "-s", "--format=%B", oid))
-        proc, out = self.heartbeat("136", oid, config)
-        time.sleep(1.4)   # past the lease the Claim was taken with
-        self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
-        renewals = self.leases(out)
-        self.assertGreater(len(renewals), 1, renewals)
-        self.assertEqual([r["holder"] for r in renewals], [taken["holder"]] * len(renewals))
-        # Each heartbeat advances the expiry, and the live Claim stays this
-        # Slot's: another Slot asking for it is still refused, long after the
-        # lease it was first taken with ran out.
-        self.assertEqual(sorted(r["expiry"] for r in renewals),
-                         [r["expiry"] for r in renewals])
-        self.assertGreater(renewals[-1]["expiry"], taken["expiry"])
-        remote = self.world.git("ls-remote", "origin", "refs/ralph/claims/136").split()[0]
-        self.assertEqual(remote, self.renewed(out)[-1])
-        refused = self.cli("--claim", "136", config, slot="2", cwd=self.world.upstream)
+        taken = json.loads(self.world.git('show', '-s', '--format=%B', oid))
+        # Exercise real renewal pushes while advancing only an injected clock.
+        clock = mock.Mock()
+        clock.time.return_value = taken['expiry'] - 600
+        intervals = iter([True] * 6 + [False])
+
+        def advance(interval, *args):
+            clock.time.return_value += interval
+            return next(intervals)
+
+        out = io.StringIO()
+        with mock.patch.object(ralph_claim, 'time', clock), \
+             mock.patch.object(ralph_claim, '_tick_alive', side_effect=advance), \
+             mock.patch.object(ralph_claim.signal, 'signal'), \
+             mock.patch.dict(os.environ, GIT_ENV):
+            ralph_claim.heartbeat(136, taken['holder'], 600, oid,
+                                  self.world.checkout, out)
+        oids = out.getvalue().split()
+        renewals = [json.loads(self.world.git('show', '-s', '--format=%B', oid))
+                    for oid in oids]
+        self.assertEqual(len(renewals), 6)
+        self.assertEqual([r['holder'] for r in renewals], [taken['holder']] * 6)
+        self.assertEqual([r['expiry'] for r in renewals],
+                         [taken['expiry'] + 120 * n for n in range(1, 7)])
+        self.assertGreater(renewals[-1]['expiry'] - 600, taken['expiry'])
+        remote = self.world.git('ls-remote', 'origin', 'refs/ralph/claims/136').split()[0]
+        self.assertEqual(remote, oids[-1])
+        refused = self.cli('--claim', '136', config, slot='2', cwd=self.world.upstream)
         self.assertEqual(refused.returncode, 2, refused.stdout)
-        self.assertIn(HOST + ":1", refused.stderr)
+        self.assertIn(HOST + ':1', refused.stderr)
 
     def test_an_expired_claim_is_taken_over_and_the_old_holder_cannot_renew(self):
-        # Long enough that the reads below cannot themselves outlive the lease.
-        config = self.config(2)
+        # Expiry is explicit, so slow hosts cannot outlive this lease.
+        config = self.config(600)
         got = self.cli("--claim", "136", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
@@ -444,7 +465,7 @@ exec "%s.real" "$@"
         self.assertEqual(early.returncode, 2, early.stdout)
         self.assertIn(HOST + ":1", early.stderr)
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "136")
-        time.sleep(2.2)
+        self.expire(136)
         # A crashed or suspended holder releases its issue within one lease: the
         # Claim no longer counts as held, and another Slot takes it over.
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "")
@@ -462,9 +483,9 @@ exec "%s.real" "$@"
                       self.world.git("ls-remote", "origin", "refs/ralph/claims/136"))
 
     def test_simultaneous_takeovers_of_an_expired_claim_have_one_winner(self):
-        config = self.config(1)
+        config = self.config(600)
         self.assertEqual(self.cli("--claim", "136", config, slot="3").returncode, 0)
-        time.sleep(1.1)
+        self.expire(136)
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = [pool.submit(self.cli, "--claim", "136", config, slot=slot, cwd=cwd)
                      for slot, cwd in (("1", self.world.checkout),
@@ -491,9 +512,6 @@ exec "%s.real" "$@"
         os.kill(proc.pid, signal.SIGKILL)
         proc.wait()
         self.until(lambda: not alive(child), "the heartbeat stopped with its Tick")
-        renewals = os.path.getsize(out)
-        time.sleep(0.6)   # three renewal intervals of the lease above
-        self.assertEqual(os.path.getsize(out), renewals)
 
     def test_a_heartbeat_never_outlives_the_tick_even_in_a_subshell(self):
         # The Tick starts its heartbeat inside `work_backlog`, which is a
@@ -518,7 +536,7 @@ exec "%s.real" "$@"
         proc.wait()
         self.until(lambda: not alive(child), "the heartbeat stopped with its Tick")
 
-    def slow_push(self, seconds="2"):
+    def slow_push(self):
         """A `git` whose push returns only once the remote has long accepted
         it: the window in which the Claim has already moved to an object id
         the heartbeat has not reported yet."""
@@ -529,11 +547,18 @@ exec "%s.real" "$@"
 if [[ "$1" == push ]]; then
   "$SLOW_REAL_GIT" "$@"; rc=$?
   echo accepted >> "$SLOW_PUSH_MARK"
-  sleep %s
+  python3 - <<'WAIT'
+import os, time
+end = time.monotonic() + 10
+while not os.path.exists(os.environ['SLOW_PUSH_MARK'] + '.resume'):
+    if time.monotonic() >= end:
+        raise SystemExit('timed out waiting for slow push resume')
+    time.sleep(0.01)
+WAIT
   exit "$rc"
 fi
 exec "$SLOW_REAL_GIT" "$@"
-""" % seconds)
+""")
         return {"PATH": shim + os.pathsep + self.world.env()["PATH"],
                 "SLOW_REAL_GIT": shutil.which("git"),
                 "SLOW_PUSH_MARK": mark}, mark
@@ -548,6 +573,7 @@ exec "$SLOW_REAL_GIT" "$@"
         proc, out = self.heartbeat("136", oid, config, env=env)
         self.until(lambda: os.path.exists(mark), "origin accepted a renewal")
         proc.terminate()   # the unit of work ends with that renewal in flight
+        open(mark + ".resume", "w").close()
         proc.wait(timeout=30)
         swapped = self.renewed(out)
         self.assertTrue(swapped, proc.stderr.read())
@@ -678,7 +704,6 @@ exec "$SLOW_REAL_GIT" "$@"
         self.assertEqual(fenced.returncode, 0, fenced.stderr)
         self.assertNotEqual(self.claim_oid(), self.renewed(out)[-1],
                             "the fence moved the ref under the heartbeat")
-        time.sleep(0.9)   # more than two renewal intervals of the lease above
         self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
         self.until(lambda: self.renewed(out)[-1] == self.claim_oid(),
                    "the heartbeat caught up with the fence's renewals")
@@ -821,7 +846,18 @@ exit "$rc"
 cat >/dev/null
 lease() { git ls-remote origin "refs/ralph/claims/$RALPH_ITERATION_ISSUE" | cut -f1; }
 echo "lease-before=$(lease)" >> "$RALPH_LOG"
-sleep 1.4
+python3 - <<'WAIT'
+import os, subprocess, time
+ref = 'refs/ralph/claims/' + os.environ['RALPH_ITERATION_ISSUE']
+def lease():
+    return subprocess.check_output(['git', 'ls-remote', 'origin', ref], text=True, timeout=5)
+before = lease()
+end = time.monotonic() + 10
+while lease() == before:
+    if time.monotonic() >= end:
+        raise SystemExit('timed out waiting for iteration Claim renewal')
+    time.sleep(0.01)
+WAIT
 echo "lease-after=$(lease)" >> "$RALPH_LOG"
 """)
         proc = self.world.tick()
