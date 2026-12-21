@@ -68,7 +68,7 @@ usage: ralph --init [CONFIG]
        ralph --slot-ensure PATH [COMMITISH]
        ralph --slot-ceiling [CONFIG]
        ralph --claim ISSUE [CONFIG]
-       ralph --claim-unit ISSUE ISSUE_JSON [CONFIG]
+       ralph --claim-unit ISSUE ISSUE_JSON|- [CONFIG]
        ralph --renew-claim ISSUE OID [CONFIG]
        ralph --renew-claims CONFIG ISSUE OID [ISSUE OID]...
        ralph --heartbeat-claim ISSUE OID [CONFIG]
@@ -155,13 +155,14 @@ usage: ralph --init [CONFIG]
                           the offending fields) otherwise.
   --claim ISSUE [CONFIG]  Acquire a Story Claim on origin (taking over one whose
                           lease has expired); print its object id.
-  --claim-unit ISSUE ISSUE_JSON [CONFIG]
+  --claim-unit ISSUE ISSUE_JSON|- [CONFIG]
                           Take every Claim a unit of work on ISSUE holds -- its
                           own and, for a Feature Story, its PRD's -- printing
-                          "ISSUE OID" for each. Exits 2 having claimed nothing,
-                          or 3 printing "PRD -" when the PRD is held elsewhere
-                          (ISSUE's own Claim is then held, for the caller to
-                          release).
+                          "ISSUE OID" for each. "-" reads ISSUE with gh issue
+                          view once its own Claim is held. Exits 2 having
+                          claimed nothing, or 3 when ISSUE cannot be read or
+                          its PRD is held elsewhere (printing "PRD -"); ISSUE's
+                          own Claim is then held, for the caller to release.
   --renew-claim ISSUE OID [CONFIG]
                           Advance the lease from the last-seen object id; print
                           the new one.

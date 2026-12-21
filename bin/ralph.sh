@@ -979,21 +979,18 @@ stop_claim_heartbeat() {
 # its PRD is held elsewhere -- the Story's own Claim is then held, for the
 # caller's usual release. The caller skips the Story on any non-zero return.
 take_unit_claims() {
-  local issue="$1" story_file out rc=0 number oid
-  story_file="$(mktemp)"
-  if ! gh issue view "$issue" --json number,title,labels,body,state >"$story_file" 2>/dev/null; then
-    rm -f "$story_file"
-    log "cannot tell which Feature #$issue belongs to; skipping it for this tick"
-    return 2
-  fi
-  out="$("$RALPH_BIN" --claim-unit "$issue" "$story_file" "$RALPH_CONFIG")" || rc=$?
-  rm -f "$story_file"
+  local issue="$1" out rc=0 number oid held=""
+  # `-`: the issue is read under its own Claim, never before it (#140) -- a
+  # Slot that loses the race reads nothing, and one paused on that read holds
+  # the Claim. An unreadable issue exits 3 holding only its own Claim.
+  out="$("$RALPH_BIN" --claim-unit "$issue" - "$RALPH_CONFIG")" || rc=$?
   while read -r number oid; do
     [[ -z "$number" ]] && continue
     if [[ "$number" == "$issue" ]]; then
       CLAIM_ISSUE="$issue" CLAIM_OID="$oid"
     elif [[ "$oid" == "-" ]]; then
       log "could not claim Feature #$number for #$issue; skipping it for this tick"
+      held=yes
     else
       FEATURE_CLAIM_ISSUE="$number" FEATURE_CLAIM_OID="$oid"
     fi
@@ -1003,6 +1000,7 @@ take_unit_claims() {
     return 0
   fi
   [[ -z "${CLAIM_ISSUE:-}" ]] && return 1
+  [[ -z "$held" ]] && log "cannot tell which Feature #$issue belongs to; skipping it for this tick"
   return 2
 }
 

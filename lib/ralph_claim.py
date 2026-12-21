@@ -510,7 +510,7 @@ def _refusal(issue, cwd, detail):
 COMMANDS = ("claim", "claim-unit", "renew", "renew-many", "heartbeat",
             "heartbeat-many", "release", "verify", "list", "fence", "holder",
             "feature")
-USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON [CONFIG]"
+USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON|- [CONFIG]"
          "|renew ISSUE OID [CONFIG]|renew-many CONFIG ISSUE OID [ISSUE OID]..."
          "|heartbeat ISSUE OID [CONFIG]|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
          "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
@@ -594,17 +594,43 @@ def take(issue, who, ttl, cwd):
     return oid
 
 
+def read_issue(issue, cwd):
+    """The issue as `gh issue view` reports it, or None when it cannot be read."""
+    try:
+        proc = subprocess.run(["gh", "issue", "view", str(issue), "--json",
+                               "number,title,labels,body,state"], cwd=cwd,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        return json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+
+
 def claim_unit(issue, story, who, concurrency, cwd, out):
     """Every Claim a unit of work on `issue` holds, in one process (#181): the
     issue's own and, for a Feature Story, its PRD's (#141). Prints `ISSUE OID`
-    for each Claim taken. Which PRD is worked out before anything is claimed,
-    so a story that cannot be read claims nothing. A PRD held elsewhere prints
-    `PRD -` and returns `EXIT_FEATURE_HELD` with the issue's Claim still held
-    -- the caller releases it on its usual path."""
-    prd = feature_claim(story, concurrency["feature_exclusive"])
+    for each Claim taken. `story` is the issue's gh JSON, or a callable that
+    reads it: called only once the issue's own Claim is held, so the issue is
+    read under that Claim, as #140's reconciliation expects, and a Slot that
+    loses the race reads nothing. A story that cannot be read, or a PRD held
+    elsewhere (`PRD -`), returns `EXIT_FEATURE_HELD` with the issue's Claim
+    still held -- the caller releases it on its usual path."""
+    exclusive = concurrency["feature_exclusive"]
+    prd = None
+    if not callable(story):
+        # Worked out before anything is claimed: a bad story claims nothing.
+        prd = feature_claim(story, exclusive)
     ttl = concurrency["claim_ttl"]
     out.write("%s %s\n" % (issue, take(issue, who, ttl, cwd)))
     out.flush()
+    if callable(story) and exclusive:
+        try:
+            read = story()
+            prd = feature_claim(read, exclusive) if read is not None else None
+        except ValueError:
+            read = None
+        if read is None:
+            sys.stderr.write("REFUSED: cannot tell which Feature #%s belongs to\n" % issue)
+            return EXIT_FEATURE_HELD
     if prd is None:
         return 0
     try:
@@ -699,9 +725,12 @@ def main(argv):
             return 0
         if command == "claim-unit":
             if not 2 <= len(args) <= 3:
-                raise ValueError("claim-unit requires ISSUE ISSUE_JSON [CONFIG]")
-            with open(args[1]) as fh:
-                story = json.load(fh)
+                raise ValueError("claim-unit requires ISSUE ISSUE_JSON|- [CONFIG]")
+            if args[1] == "-":
+                story = lambda: read_issue(issue, cwd)
+            else:
+                with open(args[1]) as fh:
+                    story = json.load(fh)
             return claim_unit(issue, story, who,
                               _concurrency(args[2] if len(args) > 2 else None),
                               cwd, sys.stdout)

@@ -153,10 +153,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   by is `.ralph.yml`'s in the cwd (`_fence_ttl`), falling back to the schema
   default. Before #181 every fenced subcommand pushed a renewal and a Tick launched
   `bin/ralph` once per Claim operation; now one unit of work costs one process per
-  step whatever it holds: `--claim-unit ISSUE ISSUE_JSON` takes the issue's and, for
-  a Feature Story, the PRD's Claim (works out the PRD *before* claiming, prints
-  `ISSUE OID` per Claim, exits 2 having claimed nothing or 3 printing `PRD -` with
-  the issue's Claim still held for the usual release), `--heartbeat-claims CONFIG
+  step whatever it holds: `--claim-unit ISSUE -` takes the issue's and, for
+  a Feature Story, the PRD's Claim (prints `ISSUE OID` per Claim, exits 2 having
+  claimed nothing or 3 -- unreadable issue, or `PRD -` -- with the issue's Claim
+  still held for the usual release). GOTCHA: the Tick passes `-`, so the issue is
+  read with `gh issue view` *after* its own Claim lands, as `claim_story_feature`
+  did: a Slot that loses the race reads nothing, and #140's reconciliation
+  scenarios pause a Slot on that read expecting it to hold the Claim. Reading it
+  first (an `ISSUE_JSON` file, the hand/test form) left no Claim to race or expire
+  at that pause. `--heartbeat-claims CONFIG
   ISSUE OID...` renews both (a lost one is dropped, the rest go on),
   `--release-claim ISSUE OID...` releases each in order and prints the issues
   released, and `--renew-claims` backs `fence_reconciliation_claim`. Lease reads are
@@ -464,10 +469,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   while `concurrency.feature_exclusive` is on (default true). The pure decision
   is `ralph_claim.feature_claim(issue, exclusive)` (`ralph --feature-claim
   ISSUE_JSON [CONFIG]` prints the PRD, or nothing for an Orphan Story, a PRD, or
-  exclusivity lifted). The Tick's `claim_story_feature` takes it right after the
-  Story's own Claim, keeping it in `FEATURE_CLAIM_*` with its own heartbeat
-  (`start_claim_heartbeat`/`stop_claim_heartbeat` take the variable prefix and
-  use namerefs); `release_story_claim` releases the Story's Claim first and the
+  exclusivity lifted). The Tick's `take_unit_claims` (`--claim-unit`, #181) takes
+  it right after the Story's own Claim, keeping it in `FEATURE_CLAIM_*`, renewed by
+  the same one heartbeat (`--heartbeat-claims`); `release_story_claim` releases the Story's Claim first and the
   PRD's last, and `fence_reconciliation_claim` renews both. Losing the PRD race,
   or failing to read the Story to tell, skips the Story for this Tick without an
   Attempt; its own Claim is released at the top of the next pass. Selection

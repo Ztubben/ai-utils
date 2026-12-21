@@ -334,6 +334,57 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertEqual((own, prd_line), ("11", ["10", "-"]))
         self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
 
+    def fake_gh(self, story):
+        """A `gh` that answers `issue view` only once the issue's own Claim is
+        on origin: a unit reads its issue under that Claim, never before it."""
+        bindir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        with open(os.path.join(bindir, "story.json"), "w") as fh:
+            json.dump(story, fh)
+        script = os.path.join(bindir, "gh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\n"
+                     "echo \"$*\" >>\"%s/calls\"\n"
+                     "git ls-remote --exit-code origin refs/ralph/claims/%d >/dev/null || exit 1\n"
+                     "cat \"%s/story.json\"\n" % (bindir, story["number"], bindir))
+        os.chmod(script, 0o755)
+        return bindir
+
+    def cli_with_gh(self, bindir, *args, slot="1"):
+        env = dict(self.world.env(), RALPH_SLOT=slot)
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", os.environ["PATH"])
+        return subprocess.run([RALPH] + list(args), cwd=self.world.checkout, env=env,
+                              text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+
+    def test_a_unit_reads_its_issue_only_under_its_own_claim(self):
+        # #181 (#140's ordering): `-` reads the issue with `gh issue view` after
+        # its own Claim is taken, so a Slot paused on that read holds the Claim.
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual([n for n, _ in self.pairs(got.stdout)], ["11", "10"])
+        with open(os.path.join(bindir, "calls")) as fh:
+            self.assertIn("issue view 11", fh.read())
+
+    def test_a_unit_whose_issue_cannot_be_read_keeps_only_its_own_claim(self):
+        bindir = self.fake_gh(feature_story(11, 10))
+        os.unlink(os.path.join(bindir, "story.json"))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
+        self.assertIn("cannot tell which Feature #11 belongs to", got.stderr)
+        (own, oid), = self.pairs(got.stdout)
+        self.assertEqual(own, "11")
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/10"), "")
+        self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
+
+    def test_a_unit_that_loses_its_own_claim_reads_nothing(self):
+        self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, 2, got.stdout)
+        self.assertFalse(os.path.exists(os.path.join(bindir, "calls")))
+
     def test_a_unit_that_loses_its_own_claim_claims_nothing(self):
         self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
         got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
