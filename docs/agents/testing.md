@@ -4,6 +4,13 @@ Notes for the tick harnesses, the scenario harness (`test/scenarios/`), incident
 `AGENTS.md` (the root file is the index), split out so an agent loads only the notes
 for the code it touches. Add a new learning here, in the file that owns it.
 
+- `test/run.sh` unsets the Tick-scoped identity (`RALPH_SLOT`, `RALPH_CLAIM_ISSUE`,
+  `RALPH_ITERATION_*`, `RALPH_RUN_ID`) before any tier (#178). `ralph --run-gating`
+  runs inside a Tick, and an inherited `RALPH_SLOT` arms the #139 mutation fence for
+  every fenced `bin/ralph` call a test makes against its fake origin
+  (`REFUSED: claim #57: git ls-remote ...`), so the gate failed on the ambient Tick,
+  not the code. A test that needs a Slot sets `RALPH_SLOT` in its own child env.
+
 - Multi-Slot scenarios (#138) declare `slots` and interleave explicit `steps`
   (`tick`, `tick` with `pause: after-claim`, `resume`, `expire`); the default stays
   Slot 1. All Slots share the real bare remote and locked fake GitHub state.

@@ -21,6 +21,13 @@ if ! command -v bats >/dev/null 2>&1; then
   exit 1
 fi
 
+# The gate runs inside a Tick (`ralph --run-gating` from the Implementation
+# Agent), which exports this Slot's identity and Claim. Left in place,
+# RALPH_SLOT arms the #139 mutation fence for every fenced `bin/ralph` call a
+# test makes against its fake origin, and the suite fails on the ambient Tick
+# rather than on the code. Tests that need a Slot set it themselves.
+unset RALPH_SLOT RALPH_CLAIM_ISSUE RALPH_ITERATION_ISSUE RALPH_ITERATION_ACTION RALPH_RUN_ID
+
 ran=()
 
 echo "== unit tests =="
