@@ -101,9 +101,19 @@ commit at Feature completion time. Never rewrite history yourself — only add f
 
 ## 3. Gating
 
-Run the superproject's configured **gating** steps locally (`ralph --run-gating`),
-in order, fail-fast. Keep output low-verbosity. The story does **not** count until
-every gating step passes. If a step fails, fix and re-run — do not commit red.
+- During development, run only targeted tests that exercise the change. Include
+  the new or changed test modules and their direct neighbours.
+- Run the superproject's full configured gate locally with `ralph --run-gating`
+  once at the end, after targeted tests pass. Run the steps in order, fail-fast,
+  with low-verbosity output. If the gate fails, fix the problem and re-run the
+  failing tests first. When they pass, run the full gate once more. Every gating
+  step must pass for the story to count. Do not commit red.
+- If the full gate could exceed a single command's time limit, run it in the
+  background and redirect its output to a file. Poll for its completion status or
+  process exit. Keep each wait shorter than the tool limit and read the result
+  as soon as it finishes. Never sleep for a fixed, guessed time.
+- Never run two full gates at once. To check for a pre-existing failure,
+  re-run only the failing tests on the base branch in a separate checkout.
 
 ## 4. Commit the Handoff
 

@@ -317,6 +317,8 @@ class AgentPromptV1(unittest.TestCase):
         self.assertTrue(os.path.isfile(PROMPT_V1), "prompts/iterate.v1.md must be checked in")
         with open(PROMPT_V1) as fh:
             self.text = fh.read()
+        gating = self.text.split("## 3. Gating", 1)[1].split("## 4.", 1)[0]
+        self.gating = " ".join(gating.lower().split())
 
     def test_covers_the_iteration_directives(self):
         low = self.text.lower()
@@ -331,6 +333,34 @@ class AgentPromptV1(unittest.TestCase):
 
     def test_uses_hil_terminology_not_hitl(self):
         self.assertNotIn("HITL", self.text)
+
+    def test_gating_uses_targeted_tests_until_the_final_gate(self):
+        for directive in (
+            "run only targeted tests",
+            "once at the end",
+            "after targeted tests pass",
+            "re-run the failing tests",
+            "run the full gate once more",
+            "do not commit red",
+        ):
+            with self.subTest(directive=directive):
+                self.assertIn(directive, self.gating)
+
+    def test_gating_waits_for_completion_in_bounded_polls(self):
+        for directive in (
+            "run it in the background",
+            "redirect its output to a file",
+            "poll for its completion status or process exit",
+            "keep each wait shorter than the tool limit",
+            "read the result as soon as it finishes",
+            "never sleep for a fixed, guessed time",
+        ):
+            with self.subTest(directive=directive):
+                self.assertIn(directive, self.gating)
+
+    def test_gating_runs_serially_and_checks_only_failures_on_base(self):
+        self.assertIn("never run two full gates at once", self.gating)
+        self.assertIn("re-run only the failing tests on the base branch", self.gating)
 
     # --- Feature-workflow directives (ADR-0006, #31) ---
 
