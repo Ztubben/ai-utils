@@ -287,7 +287,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `issue edit --body` for it.
 - **The Story's branch before any git** (#121). A `start`/`resume` resolves the Story's branch
   and what it is cut from with `ralph --branch-name` (the iterate prompt's own CLI; a Feature
-  Story's PRD is fetched for it), then `checkout_story_branch` puts the checkout there: hard-
+  Story's PRD is fetched for it), then the shared `lib/ralph_checkout.sh` function `checkout_story_branch` puts the checkout there: hard-
   synced to `origin/<branch>` unless the local branch is origin plus unpushed commits (kept),
   else the local branch, else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
   branch does not exist). Only then does `freshness_merge` run, merging **`origin/<base>`**

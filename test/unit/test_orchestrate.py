@@ -845,6 +845,7 @@ class OrchestrationTest(unittest.TestCase):
             [{"number": 70, "body": body}],
             {"number": 70, "body": body, "state": "OPEN",
              "headRefOid": head, "baseRefOid": "b" * 40, "comments": [],
+             "headRefName": "ralph/%d-story-%d" % (issue, issue),
              "reviews": reviews})
 
     def test_a_human_approval_releases_the_gate_on_a_blocked_story(self):

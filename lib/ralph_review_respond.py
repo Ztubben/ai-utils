@@ -356,13 +356,31 @@ class Checkout:
         """Publish *new_head* to the Story's branch -- by name when known."""
         if self.branch:
             return ["git", "push", "origin",
-                    "%s:refs/heads/%s" % (new_head, self.branch)]
+                    "%s:%s" % (self.ref(), self.ref())]
         return ["git", "push", "origin", "HEAD"]
 
     def _git(self, args):
         return subprocess.run(["git"] + args, cwd=self.root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               **ralph_review_context.TEXT)
+
+    def checkout_story_branch(self):
+        """Use the Tick's checkout/sync policy before launching a fix agent.
+
+        A review fixes an existing PR branch: using it as both fallback names
+        prevents creating a missing Story branch from an unrelated base.
+        """
+        if not self.branch:
+            raise RuntimeError("headRefName: the pull request has no head branch")
+        script = os.path.join(os.path.dirname(__file__), "ralph_checkout.sh")
+        proc = subprocess.run(
+            ["bash", "-euc", 'log() { echo "ralph: $*" >&2; }; '
+             'source "$1"; checkout_story_branch "$2" "$2" "$2"',
+             "review-checkout", script, self.branch], cwd=self.root,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            **ralph_review_context.TEXT)
+        if proc.returncode:
+            raise RuntimeError(proc.stdout.strip() or "git checkout failed")
 
     def head(self):
         proc = self._git(["rev-parse", "--verify", self.ref()])
@@ -495,6 +513,11 @@ def respond_to_review(story, pull_request, config, root, comments=None):
         return 2
 
     checkout = Checkout(root, pull_request.get("headRefName"))
+    try:
+        checkout.checkout_story_branch()
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write("ralph: could not check out the PR headRefName branch: %s\n" % exc)
+        return 2
 
     def launch(prompt):
         return ralph_agent.launch_role(config, "implementation", prompt,
