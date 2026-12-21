@@ -25,7 +25,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import support
@@ -544,8 +543,8 @@ def main(argv):
         with open(gate + '.tmp', 'w') as fh:
             json.dump({'story': int(issue)}, fh)
         os.replace(gate + '.tmp', gate + '.paused')
-        while not os.path.exists(gate + '.resume'):
-            time.sleep(0.01)
+        support.wait_until(lambda: os.path.exists(gate + '.resume'),
+                           gate + '.resume')
     state_path = os.environ["SCENARIO_STATE"]
     entry = {"tool": "gh", "argv": argv, "cwd": os.getcwd()}
     rc = 0
