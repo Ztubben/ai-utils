@@ -68,9 +68,12 @@ usage: ralph --init [CONFIG]
        ralph --slot-ensure PATH [COMMITISH]
        ralph --slot-ceiling [CONFIG]
        ralph --claim ISSUE [CONFIG]
+       ralph --claim-unit ISSUE ISSUE_JSON [CONFIG]
        ralph --renew-claim ISSUE OID [CONFIG]
+       ralph --renew-claims CONFIG ISSUE OID [ISSUE OID]...
        ralph --heartbeat-claim ISSUE OID [CONFIG]
-       ralph --release-claim ISSUE OID
+       ralph --heartbeat-claims CONFIG ISSUE OID [ISSUE OID]...
+       ralph --release-claim ISSUE OID [ISSUE OID]...
        ralph --verify-claim ISSUE
        ralph --claim-holder ISSUE
        ralph --fence-claim ISSUE [CONFIG]
@@ -152,25 +155,41 @@ usage: ralph --init [CONFIG]
                           the offending fields) otherwise.
   --claim ISSUE [CONFIG]  Acquire a Story Claim on origin (taking over one whose
                           lease has expired); print its object id.
+  --claim-unit ISSUE ISSUE_JSON [CONFIG]
+                          Take every Claim a unit of work on ISSUE holds -- its
+                          own and, for a Feature Story, its PRD's -- printing
+                          "ISSUE OID" for each. Exits 2 having claimed nothing,
+                          or 3 printing "PRD -" when the PRD is held elsewhere
+                          (ISSUE's own Claim is then held, for the caller to
+                          release).
   --renew-claim ISSUE OID [CONFIG]
                           Advance the lease from the last-seen object id; print
                           the new one.
+  --renew-claims CONFIG ISSUE OID [ISSUE OID]...
+                          --renew-claim for each pair in order, printing
+                          "ISSUE OID" as each lands; stops at the first refusal.
   --heartbeat-claim ISSUE OID [CONFIG]
                           Renew the Claim for as long as this process' parent
                           and the Tick named by RALPH_TICK_PID (its parent, if
                           unset) live, printing each object id it swaps to. It
                           stops on TERM, never mid-renewal.
-  --release-claim ISSUE OID
-                          Release only the last-seen Claim object id.
+  --heartbeat-claims CONFIG ISSUE OID [ISSUE OID]...
+                          One heartbeat for several Claims, printing "ISSUE OID"
+                          for each renewal; a lost Claim stops being renewed.
+  --release-claim ISSUE OID [ISSUE OID]...
+                          Release only the last-seen Claim object id of each
+                          issue, in order, printing each issue released.
   --verify-claim ISSUE    Verify this machine and Slot hold the remote Claim.
   --claim-holder ISSUE    Print "<host>:<slot>" for whoever holds the Claim on
                           ISSUE, or nothing when it is unclaimed. Read-only,
                           and never fenced: it is what a Slot that has just
                           lost a Claim reads to log who took it over.
   --fence-claim ISSUE [CONFIG]
-                          Run the mutation fence alone: confirm by compare-and-
-                          swap renewal that this Slot still holds ISSUE's Claim,
-                          or exit 21 naming the holder. It *is* the fence, so it
+                          Run the mutation fence alone: confirm that this Slot
+                          still holds ISSUE's Claim -- by reading a lease with
+                          over half of claim_ttl to run, by compare-and-swap
+                          renewal of one nearer expiry -- or exit 21 naming the
+                          holder. It *is* the fence, so it
                           is never fenced itself. The tick calls it before the
                           writes it makes with `gh` directly, which no
                           dispatcher fence can see (ADR-0008).
@@ -182,7 +201,8 @@ usage: ralph --init [CONFIG]
                           an Orphan Story or a PRD.
 
   --dry-run [PATH]        Scan the backlog and print the next action
-                          (--claimed-issues NUMBERS supplies issues to skip).
+                          (--claimed-issues NUMBERS supplies issues to skip;
+                          --remote-claims also skips those other Slots hold).
                           (resume #N / start #N / no-work / halt) without
                           changing anything. Reads a JSON backlog from PATH
                           (or - for stdin); with no PATH, scans the live
@@ -677,13 +697,16 @@ dispatch() {
       shift
       exec python3 "$RALPH_HOME/lib/ralph_select.py" "$@"
       ;;
-    --claim|--renew-claim|--heartbeat-claim|--release-claim|--verify-claim|--claim-holder|--fence-claim|--claimed-issues|--feature-claim)
+    --claim|--claim-unit|--renew-claim|--renew-claims|--heartbeat-claim|--heartbeat-claims|--release-claim|--verify-claim|--claim-holder|--fence-claim|--claimed-issues|--feature-claim)
       local command="$1"
       shift
       case "$command" in
         --claim) command=claim ;;
+        --claim-unit) command=claim-unit ;;
         --renew-claim) command=renew ;;
+        --renew-claims) command=renew-many ;;
         --heartbeat-claim) command=heartbeat ;;
+        --heartbeat-claims) command=heartbeat-many ;;
         --release-claim) command=release ;;
         --verify-claim) command=verify ;;
         --claim-holder) command=holder ;;

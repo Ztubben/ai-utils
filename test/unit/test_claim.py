@@ -111,13 +111,44 @@ class ClaimPlans(unittest.TestCase):
         lease = ralph_claim.Lease("another:1", NOW)
         self.assertFalse(ralph_claim.claim_plan(136, B, lease, None, NOW + 1).ok)
 
-    def test_a_mutation_by_the_holder_is_fenced_by_a_renewal(self):
+    def test_a_mutation_by_the_holder_near_expiry_is_fenced_by_a_renewal(self):
         # The renewal *is* the check (#137): a takeover inside the window makes
         # the compare-and-swap fail, so the fence needs no second read.
         decision = ralph_claim.fence_decision(136, "machine:1",
-                                              ralph_claim.Lease("machine:1", NOW))
+                                              ralph_claim.Lease("machine:1", NOW + 299),
+                                              ttl=600, now=NOW)
         self.assertTrue(decision.ok, decision.error)
         self.assertTrue(decision.renew)
+        # An expired lease of its own is renewed too (and the swap refuses it
+        # if another Slot has taken it over meanwhile).
+        self.assertTrue(ralph_claim.fence_decision(
+            136, "machine:1", ralph_claim.Lease("machine:1", NOW), ttl=600, now=NOW).renew)
+
+    def test_a_fresh_lease_verifies_its_holder_without_a_renewal(self):
+        # #181: a takeover needs an expired lease, so with over half a lease
+        # left the read alone guarantees the holder; no push per mutation.
+        decision = ralph_claim.fence_decision(136, "machine:1",
+                                              ralph_claim.Lease("machine:1", NOW + 301),
+                                              ttl=600, now=NOW)
+        self.assertTrue(decision.ok, decision.error)
+        self.assertFalse(decision.renew)
+        # Freshness never lets another holder's lease through.
+        refused = ralph_claim.fence_decision(136, "machine:1",
+                                             ralph_claim.Lease("machine:2", NOW + 600),
+                                             ttl=600, now=NOW)
+        self.assertFalse(refused.ok)
+        # Without a lease length to judge by, the fence renews as before.
+        self.assertTrue(ralph_claim.fence_decision(
+            136, "machine:1", ralph_claim.Lease("machine:1", NOW + 600)).renew)
+
+    def test_a_lease_is_fresh_while_over_half_of_it_is_left(self):
+        lease = ralph_claim.Lease("machine:1", NOW + 300)
+        self.assertTrue(ralph_claim.fresh(lease, 600, NOW - 1))
+        self.assertFalse(ralph_claim.fresh(lease, 600, NOW))
+        self.assertFalse(ralph_claim.fresh(lease, 600, NOW + 400))
+        # A heartbeat renews at a fifth of the lease, so a unit whose
+        # heartbeat keeps up always finds its lease fresh.
+        self.assertGreater(1 - 1 / ralph_claim.RENEWALS_PER_LEASE, ralph_claim.FRESH_SHARE)
 
     def test_a_mutation_by_another_slot_is_refused_naming_the_holder(self):
         decision = ralph_claim.fence_decision(136, "machine:1",
@@ -263,6 +294,117 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertIn(socket.gethostname() + ":2", stale.stderr)
         self.assertIn(newer.stdout.strip(), self.world.git("ls-remote", "origin",
                                                          "refs/ralph/claims/136"))
+
+    def story_json(self, story):
+        path = os.path.join(self.tmp.name, "unit-%d.json" % story["number"])
+        with open(path, "w") as fh:
+            json.dump(story, fh)
+        return path
+
+    def pairs(self, out):
+        return [line.split() for line in out.splitlines() if line.strip()]
+
+    def test_a_unit_s_claims_are_taken_renewed_and_released_in_one_call_each(self):
+        # #181: the Tick's bookkeeping for one unit of work is one process per
+        # step, however many Claims the unit holds (a Feature Story: two).
+        config = os.path.join(self.world.checkout, ".ralph.yml")
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)), config)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        taken = self.pairs(got.stdout)
+        self.assertEqual([n for n, _ in taken], ["11", "10"])
+        for number, oid in taken:
+            self.assertEqual(self.world.git("ls-remote", "origin",
+                                            "refs/ralph/claims/" + number).split()[0], oid)
+        renewed = self.cli("--renew-claims", config, *sum(taken, []))
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        moved = self.pairs(renewed.stdout)
+        self.assertEqual([n for n, _ in moved], ["11", "10"])
+        self.assertNotEqual(moved, taken)
+        released = self.cli("--release-claim", *sum(moved, []))
+        self.assertEqual(released.returncode, 0, released.stderr)
+        self.assertEqual(released.stdout.split(), ["11", "10"])
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/*"), "")
+
+    def test_a_unit_whose_prd_is_held_elsewhere_keeps_only_its_own_claim(self):
+        self.assertEqual(self.cli("--claim", "10", slot="2").returncode, 0)
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
+        self.assertIn(HOST + ":2", got.stderr)
+        (own, oid), prd_line = self.pairs(got.stdout)
+        self.assertEqual((own, prd_line), ("11", ["10", "-"]))
+        self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
+
+    def test_a_unit_that_loses_its_own_claim_claims_nothing(self):
+        self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        self.assertEqual(got.returncode, 2, got.stdout)
+        self.assertEqual(got.stdout, "")
+        self.assertEqual(self.world.git("ls-remote", "origin",
+                                        "refs/ralph/claims/10"), "")
+
+    def test_one_release_of_several_that_fails_does_not_strand_the_rest(self):
+        # Slot 2 holds #20, so a release from a stale id is refused -- and
+        # its own #21 is released all the same.
+        a = self.cli("--claim", "20", slot="2").stdout.strip()
+        b = self.cli("--claim", "21").stdout.strip()
+        got = self.cli("--release-claim", "20", B, "21", b)
+        self.assertEqual(got.returncode, 2)
+        self.assertIn(HOST + ":2", got.stderr)
+        self.assertEqual(got.stdout.split(), ["21"])
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/*").split(),
+                         [a, "refs/ralph/claims/20"])
+
+    def test_claimed_issues_reads_every_claim_with_one_fetch(self):
+        # Claims another clone wrote are not local: they are fetched all at
+        # once, not one fetch per Claim on every selection.
+        for issue in ("30", "31", "32"):
+            got = self.cli("--claim", issue, slot="2", cwd=self.world.upstream)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        log = os.path.join(self.tmp.name, "git-calls")
+        shim = os.path.join(self.tmp.name, "count-git")
+        os.makedirs(shim)
+        _write_exec(os.path.join(shim, "git"), '#!/usr/bin/env bash\necho "$1" >> "%s"\n'
+                    'exec "%s" "$@"\n' % (log, shutil.which("git")))
+        env = dict(self.world.env(), RALPH_SLOT="1",
+                   PATH=shim + os.pathsep + self.world.env()["PATH"])
+        got = subprocess.run([RALPH, "--claimed-issues"], cwd=self.world.checkout, env=env,
+                             text=True, capture_output=True, timeout=30)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.split(), ["30", "31", "32"])
+        with open(log) as fh:
+            calls = fh.read().split()
+        self.assertEqual(calls.count("fetch"), 1, calls)
+        self.assertEqual(calls.count("ls-remote"), 1, calls)
+        # Selection reads the same set itself, with no process of its own.
+        backlog = self.story_json(ready_story(30))
+        with open(backlog, "w") as fh:
+            json.dump([ready_story(30), ready_story(33)], fh)
+        picked = self.cli("--dry-run", backlog, "--remote-claims")
+        self.assertEqual(picked.returncode, 0, picked.stderr)
+        self.assertEqual(picked.stdout.strip(), "start #33")
+
+    def test_one_heartbeat_renews_every_claim_of_the_unit(self):
+        config = self.config(1)
+        first = self.cli("--claim", "40", config).stdout.strip()
+        second = self.cli("--claim", "41", config).stdout.strip()
+        out = os.path.join(self.tmp.name, "oids-many")
+        with open(out, "w") as sink:
+            proc = subprocess.Popen([RALPH, "--heartbeat-claims", config, "40", first,
+                                     "41", second], cwd=self.world.checkout,
+                                    env=dict(self.world.env(), RALPH_SLOT="1"),
+                                    stdout=sink, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, proc)
+
+        def latest():
+            with open(out) as fh:
+                return dict(line.split() for line in fh if line.strip())
+        self.until(lambda: len(latest()) == 2, "both Claims were renewed")
+        proc.terminate()
+        proc.wait(timeout=30)
+        for number, oid in latest().items():
+            self.assertEqual(self.world.git("ls-remote", "origin",
+                                            "refs/ralph/claims/" + number).split()[0], oid)
+        self.assertNotIn(first, latest().values())
 
     def test_tick_holds_claim_during_iteration_and_detaches_on_release(self):
         self.world.set_backlog([ready_story()])
@@ -620,16 +762,92 @@ exec "$SLOW_REAL_GIT" "$@"
         listing = self.world.git("ls-remote", "origin", "refs/ralph/claims/7")
         return listing.split()[0] if listing else ""
 
-    def test_a_mutation_by_the_claim_holder_passes_and_advances_the_lease(self):
+    def test_a_mutation_by_the_holder_of_a_fresh_claim_pushes_no_renewal(self):
+        # #181: the lease was just written, so the fence verifies the holder by
+        # reading it -- the ref stays exactly where the claim left it.
         self.assertEqual(self.cli("--claim", "7").returncode, 0)
         taken = self.claim_oid()
         got = self.park()
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertTrue(self.mutated(), "the subcommand ran")
+        self.assertEqual(self.claim_oid(), taken)
+
+    def own_lease(self, issue, seconds_left, holder=None):
+        """Force this Slot's lease on `issue` to `seconds_left` from now."""
+        ref = "refs/ralph/claims/%s" % issue
+        tree = self.world.git("hash-object", "-t", "tree", "/dev/null")
+        lease = json.dumps({"holder": holder or HOST + ":1",
+                            "expiry": time.time() + seconds_left})
+        oid = self.world.git("commit-tree", tree, "-m", lease)
+        self.world.git("push", "-q", "--force", "origin", oid + ":" + ref)
+        return oid
+
+    def test_a_mutation_by_the_holder_near_expiry_renews_the_lease(self):
+        taken = self.own_lease(7, 60)   # well under half of the 600s default
+        got = self.park()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(self.mutated(), "the subcommand ran")
         # The fence verified the Claim *by renewing* it, so the ref moved on.
         self.assertNotEqual(self.claim_oid(), taken)
-        self.assertEqual(json.loads(self.world.git(
-            "show", "-s", "--format=%B", self.claim_oid()))["holder"], HOST + ":1")
+        lease = json.loads(self.world.git("show", "-s", "--format=%B", self.claim_oid()))
+        self.assertEqual(lease["holder"], HOST + ":1")
+        self.assertGreater(lease["expiry"], time.time() + 300)
+
+    def git_shim(self, script):
+        """A `git` on the PATH running `script` (bash, with $REAL the real git
+        and $MARK a once-only marker file) before every real call."""
+        shim = os.path.join(self.tmp.name, "shim-git")
+        os.makedirs(shim, exist_ok=True)
+        _write_exec(os.path.join(shim, "git"), "#!/usr/bin/env bash\n"
+                    'REAL="%s"; MARK="%s"\n%s\nexec "$REAL" "$@"\n'
+                    % (shutil.which("git"), os.path.join(self.tmp.name, "mark"), script))
+        return {"PATH": shim + os.pathsep + self.world.env()["PATH"]}
+
+    def test_a_takeover_between_the_check_and_the_renewal_is_refused(self):
+        # #137's guarantee, on the path that still renews: the fence read this
+        # Slot's lease near expiry, and Slot 2 takes it over before the
+        # renewal lands. The compare-and-swap fails, the mutation is refused,
+        # and Slot 2's lease is left exactly as it wrote it.
+        self.own_lease(7, 60)
+        env = self.git_shim("""
+if [[ "$1" == push && "$*" == *refs/ralph/claims/7* && ! -e "$MARK" ]]; then
+  : > "$MARK"
+  tree="$("$REAL" mktree </dev/null)"
+  lease="$(printf '{"expiry":%s,"holder":"%s:2"}\\n' "$(( $(date +%s) + 600 ))" \
+           "$(hostname)" | "$REAL" commit-tree "$tree")"
+  "$REAL" push -q --force origin "$lease:refs/ralph/claims/7"
+  echo "$lease" > "$MARK"
+fi""")
+        got = self.park(env=env)
+        self.assertEqual(got.returncode, ralph_claim.EXIT_CLAIM_LOST, got.stderr)
+        self.assertIn(HOST + ":2", got.stderr)
+        self.assertEqual(self.mutated(), [])
+        with open(os.path.join(self.tmp.name, "mark")) as fh:
+            self.assertEqual(self.claim_oid(), fh.read().strip())
+
+    def test_no_takeover_can_land_between_the_check_and_the_write_of_a_fresh_claim(self):
+        # #137's guarantee, on the path that renews nothing: right after the
+        # fence reads this Slot's fresh lease, Slot 2 tries to take it over.
+        # A takeover needs an expired lease, so it is refused, and the
+        # mutation that follows is still the holder's.
+        self.assertEqual(self.cli("--claim", "7").returncode, 0)
+        taken = self.claim_oid()
+        env = self.git_shim("""
+if [[ "$1" == ls-remote && "$*" == *refs/ralph/claims/7* && ! -e "$MARK" ]]; then
+  : > "$MARK"
+  "$REAL" "$@"; rc=$?
+  RALPH_SLOT=2 PATH="${PATH#*:}" "%s" --claim 7 >/dev/null 2>"$MARK.stderr"
+  echo "takeover=$?" > "$MARK"
+  exit "$rc"
+fi""" % RALPH)
+        got = self.park(env=env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        with open(os.path.join(self.tmp.name, "mark")) as fh:
+            self.assertEqual(fh.read().strip(), "takeover=2")
+        with open(os.path.join(self.tmp.name, "mark.stderr")) as fh:
+            self.assertIn(HOST + ":1", fh.read())
+        self.assertTrue(self.mutated(), "the holder's mutation ran")
+        self.assertEqual(self.claim_oid(), taken)
 
     def test_a_mutation_after_another_slot_took_the_claim_is_refused(self):
         self.assertEqual(self.cli("--claim", "7", slot="2").returncode, 0)

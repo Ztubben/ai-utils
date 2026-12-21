@@ -442,7 +442,7 @@ class OrchestrationTest(unittest.TestCase):
 
     def test_a_claim_refusal_skips_the_story_without_spending_an_attempt(self):
         h = self.harness()
-        h.break_subcommand("--claim")
+        h.break_subcommand("--claim-unit")
         h.set_backlogs([story(7, "ready")], [])
         proc = h.run()
         self.assertEqual(proc.returncode, 0, proc.stdout)
