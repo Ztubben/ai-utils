@@ -34,7 +34,7 @@
       }
     },
     "review": {
-      "wait_minutes": 0.1,
+      "wait_minutes": 2,
       "poll_seconds": 0.05
     }
   },

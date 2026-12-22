@@ -201,6 +201,20 @@ for the code it touches. Add a new learning here, in the file that owns it.
   branch and reviewed remote head, and tests response, arbitration, checkout
   refusal and retry after refused or failed arbitration against real git.
 
+- **Parallel green gate** (#179). `test/run.sh` defaults to one test worker per
+  available CPU, using the process's CPU affinity when available. Unit and
+  scenario jobs share that pool with bats. A job runs in its own process with
+  a private `TMPDIR`. Keep test-owned files under that directory, and use
+  OS-assigned ports for tests that need a listener. Unit tests run by class.
+  Independent scenario methods can run separately, while classes and modules
+  with shared fixtures stay together. The gate prints failed job output and
+  reports which tiers ran. Use `RALPH_TEST_JOBS=1 test/run.sh` to debug with the
+  original serial discovery order, or set a positive worker count to match the
+  machine running the gate. A scenario that prepares a complete Negotiation
+  Round sequence in a single Tick needs enough review-window time for its
+  Git and fake GitHub calls when other tests run alongside it.
+  An empty Python tier fails the gate, and an interrupt stops running jobs and
+  exits 130.
 - Harness barriers (#180) use `test/scenarios/fakes/support.py`'s `wait_until`
   with a monotonic deadline; `SCENARIO_WAIT_TIMEOUT` bounds fake resume waits
   (default 300 seconds). A harness pause names its Slot and requested pause

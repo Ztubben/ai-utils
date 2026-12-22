@@ -47,7 +47,7 @@ adds a test; no harness code is needed.
   "description": "One AFK Orphan Story goes from state:ready to Passing.",
   "config": { "version": 1, "gating": [{"name": "test", "run": "true"}],
               "notify": {"github": "maintainer"},
-              "review": {"wait_minutes": 0.1, "poll_seconds": 0.05},
+              "review": {"wait_minutes": 2, "poll_seconds": 0.05},
               "models": { "...": "a catalog, as in .ralph.yml" } },
   "github": {
     "ci": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}],
@@ -61,8 +61,10 @@ adds a test; no harness code is needed.
 }
 ```
 
-- `config` becomes the world's committed `.ralph.yml`. Keep the review window
-  small (`wait_minutes: 0.1`) so a scenario finishes in seconds.
+- `config` becomes the world's committed `.ralph.yml`. The review
+  window (`wait_minutes: 2`) is an upper bound: a Tick leaves it as soon as the
+  negotiation settles. Keep it long enough for a whole negotiation on a loaded
+  machine, since a window that closes early leaves the Story open.
 - `github.issues` is the starting backlog; the canonical labels are seeded for
   you. `github.ci` is the CI rollup every head reports.
 - `agents` names a behaviour profile per **role** (`implementation`, `review`)

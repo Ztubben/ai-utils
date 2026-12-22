@@ -588,7 +588,7 @@ exec "%s.real" "$@"
         proc.wait()
         proc.stderr.close()
 
-    def until(self, condition, what, timeout=10):
+    def until(self, condition, what, timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if condition():
@@ -963,22 +963,55 @@ fi""" % RALPH)
         # oid the heartbeat swaps from and the one the release deletes
         # against. Both must recover, or every fenced mutation would kill the
         # heartbeat and strand the Claim until it expired.
-        config = self.config(2)
+        config = self.config(10)
         got = self.cli("--claim", "7", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
-        proc, out = self.heartbeat("7", oid, config)
-        self.until(lambda: os.path.getsize(out), "the heartbeat renewed once")
-        fenced = self.park()
-        self.assertEqual(fenced.returncode, 0, fenced.stderr)
-        self.assertNotEqual(self.claim_oid(), self.renewed(out)[-1],
-                            "the fence moved the ref under the heartbeat")
+
+        # Pause after the heartbeat selects its expected OID but before pushing
+        # it. The fence can then advance the remote ref while that OID is in use.
+        shim = os.path.join(self.tmp.name, "pause-heartbeat")
+        os.mkdir(shim)
+        _write_exec(os.path.join(shim, "git"), """#!/usr/bin/env bash
+if [[ "$1" == push ]]; then
+  if [[ -e "$RENEWED_ONCE" && ! -e "$RESUME_RENEWAL" ]]; then
+    touch "$BLOCKED_RENEWAL"
+    while [[ ! -e "$RESUME_RENEWAL" && "$SECONDS" -lt 60 ]]; do
+      sleep 0.05
+    done
+    [[ -e "$RESUME_RENEWAL" ]] || exit 1
+  fi
+  touch "$RENEWED_ONCE"
+fi
+exec "$HEARTBEAT_REAL_GIT" "$@"
+""")
+        env = {
+            "PATH": shim + os.pathsep + self.world.env()["PATH"],
+            "RENEWED_ONCE": os.path.join(shim, "first-renewal"),
+            "BLOCKED_RENEWAL": os.path.join(shim, "blocked-renewal"),
+            "RESUME_RENEWAL": os.path.join(shim, "resume-renewal"),
+            "HEARTBEAT_REAL_GIT": shutil.which("git"),
+        }
+        proc, out = self.heartbeat("7", oid, config, env=env)
+        try:
+            self.until(lambda: os.path.exists(env["BLOCKED_RENEWAL"]),
+                       "the heartbeat reached its second push")
+            fenced = self.park()
+            self.assertEqual(fenced.returncode, 0, fenced.stderr)
+            self.assertNotEqual(self.claim_oid(), self.renewed(out)[-1],
+                                "the fence moved the ref under the heartbeat")
+        finally:
+            open(env["RESUME_RENEWAL"], "w").close()
         self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
         self.until(lambda: self.renewed(out)[-1] == self.claim_oid(),
                    "the heartbeat caught up with the fence's renewals")
         proc.terminate()
         proc.wait(timeout=30)
-        released = self.cli("--release-claim", "7", self.renewed(out)[-1])
+        stopped_oid = self.renewed(out)[-1]
+        fenced = self.park()
+        self.assertEqual(fenced.returncode, 0, fenced.stderr)
+        self.assertNotEqual(self.claim_oid(), stopped_oid)
+        released = self.cli("--release-claim", "7", stopped_oid)
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertEqual(self.claim_oid(), "")
 
