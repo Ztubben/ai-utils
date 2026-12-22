@@ -419,9 +419,10 @@ usage: ralph --init [CONFIG]
                           halves of the gate and was completed, 22 when only a
                           human approval is missing (the Story stays In Review;
                           the caller may go on to other Stories), 23 when the
-                          base conflicts with the Story, which is then parked on
-                          needs-human, 1 when a step
-                          failed, 2 on bad config or input.
+                          base conflicts with the Story and the Implementation
+                          Agent's one attempt did not resolve it, so the Story
+                          is parked on needs-human, 1 when a step failed, 2 on
+                          bad config or input.
   --escalate-review STORY End automated negotiation for one deadlocked Story.
        [CONFIG] [ROOT]    Summarizes every unsettled blocking finding on the
        [--pr PATH]        pull request with both sides' arguments, requests a

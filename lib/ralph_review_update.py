@@ -354,9 +354,10 @@ def update(story, pull_request, config, root, protected=(), comments=None):
     """Merge the base into this pull request's head and push it.
 
     Returns 0 when the next poll should look again, `PARKED` when the base
-    conflicts and that was not resolved, `EXIT_RETRY` when origin did not answer or another worktree holds
-    the branch, 1 when GitHub refused a write, there is no local Story ref to
-    publish (`ensure_branch`), or that ref holds commits the pull request lacks.
+    conflicts and that was not resolved, `EXIT_RETRY` when origin did not
+    answer or another worktree holds the branch, 1 when GitHub refused a write,
+    there is no local Story ref to publish (`ensure_branch`), or that ref holds
+    commits the pull request lacks.
     *protected* are the control-plane paths of the current head.
     `ClaimLost` is not caught: it ends the window.
     """
