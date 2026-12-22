@@ -183,6 +183,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings. |
+| `criteria-mapping` | Iteration and response only: the cooperative work plus a Criteria Mapping, which the fix changes. |
 | `needs-human` | Iteration only: says what a human must do and ends with the `RALPH-NEEDS-HUMAN:` signal, changing nothing. |
 | `evidence` | Iteration only: the cooperative work plus an image and a text file under the Evidence folder. Asks a human to attach them, as golf_practice #45 did, when its prompt names no Evidence folder. |
 | `idle-handoff` | Iteration only: writes another Handoff through `ralph --checkpoint` and changes nothing else, as autopilot_controller #162 did over a bench measurement. |

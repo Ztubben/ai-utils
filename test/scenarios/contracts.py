@@ -27,18 +27,20 @@ CONTRACTS = {
     "iteration": {
         "required": ["# Ralph Iteration Prompt", "Next action:", "RALPH-STORY-COMPLETE",
                      "**Never rewrite history.**", "failed **Attempt**",
-                     "**Evidence folder**"],
+                     "**Evidence folder**", "**Criteria Mapping**"],
         "forbidden": NO_READ_ONLY,
     },
     "review": {
         "required": ["# Ralph Review Prompt", REVIEW_READ_ONLY, REVIEW_NO_CREDENTIAL,
                      BUNDLE_READ_ONLY, BUNDLE_NO_MUTATION, "Exact head commit:",
-                     "Review round:", "**Evidence folder**"],
+                     "Review round:", "**Evidence folder**",
+                     "## Criteria Mapping"],
         "forbidden": ["RALPH-STORY-COMPLETE"],
     },
     "response": {
         "required": ["# Ralph Response Prompt", "## Append-only, always", "**new commits**",
-                     "## Open findings", "Exact head commit:", "answers nothing"],
+                     "## Open findings", "Exact head commit:", "answers nothing",
+                     "## Criteria Mapping"],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
     "arbitration": {

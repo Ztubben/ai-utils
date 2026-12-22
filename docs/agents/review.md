@@ -44,7 +44,18 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Evidence folder (`evidence.folder`) from `refs/heads/<branch>`, and `pull_request_body` adds
   the section, for create and edit alike. The repository URL is asked for only when there are
   files. A failed lookup fails the promotion before anything is pushed. A review round's fix
-  does not rewrite the body, so its links stay on the head that was promoted.
+  does not rewrite this section, so its links stay on the head that was promoted.
+- **Criteria Mapping** (#206): `ralph_review_criteria` parses and renders `criteria.yml` from
+  the Story's Evidence folder, always from an exact commit (`git show`), never the checkout.
+  `bundle_for(..., config=)` puts the text in every bundle and returns it as
+  `ContextResult.mapping`; `run_round` replaces the marked section of the pull request's body
+  with that same text before it launches the reviewer, so the two cannot differ. A failed edit
+  ends the round (exit 1) having spent no invocation. It gates nothing: a malformed file is
+  shown as a problem in the rendering, and a Story without one keeps its body unchanged and
+  reads "(none recorded for this Story)" in the bundle. GOTCHAS: (1) its `LIMIT` and
+  `ralph_implementation.EVIDENCE_LIMIT` share GitHub's 65,536-character body, so raise neither
+  alone. (2) quoted text goes through `_inert`/`_prose`: a criterion saying `Closes #5` or
+  `Refs #8` must not close an issue or make the pull request look like another Story's.
 - **Decoding on the review path** (#110): every git/gh call and file read in
   `ralph_review_context`, `ralph_review_round` and `ralph_review_respond` passes
   `ralph_review_context.TEXT` (`encoding="utf-8", errors="replace"`), never `text=True` or a

@@ -107,6 +107,33 @@ class EvidenceReachesThePullRequest(unittest.TestCase):
                           c["argv"][c["argv"].index("--add-label") + 1]])
 
 
+class CriteriaMappingFollowsTheHead(unittest.TestCase):
+    """#206: the reviewer and the pull request read the mapping of one revision."""
+
+    def test_the_bundle_and_the_pull_request_show_each_heads_own_mapping(self):
+        result = harness.run_scenario(
+            harness.load("criteria_mapping_follows_the_head"), keep=True)
+        self.addCleanup(result.world.cleanup)
+        calls = result.world.calls()
+        body, reviewed = "", []
+        for call in calls:
+            if call["tool"] == "gh" and "--body" in call["argv"] and (
+                    call["argv"][:2] in (["pr", "create"], ["pr", "edit"])):
+                body = call["argv"][call["argv"].index("--body") + 1]
+            elif call.get("phase") == "review":
+                reviewed.append((call["head"], call["prompt"], body))
+        self.assertEqual(len(reviewed), 2)
+        self.assertNotEqual(reviewed[0][0], reviewed[1][0])
+        for (head, prompt, shown), command in zip(
+                reviewed, ("`cat story-1.txt`", "`cat test-story-1.txt`")):
+            mapping = shown.split("## Criteria Mapping\n")[1].split("<!--")[0].strip()
+            self.assertIn("- Command: " + command, mapping)
+            self.assertIn("/blob/%s/docs/evidence/1/criteria.yml" % head, mapping)
+            self.assertIn(mapping, prompt)
+        (pr,) = result.world.state()["pulls"].values()
+        self.assertEqual(pr["body"], reviewed[1][2])
+
+
 class RunnerGoesRed(unittest.TestCase):
     def test_a_story_short_of_its_expected_state_fails_the_scenario(self):
         spec = harness.load("afk_happy_path")
