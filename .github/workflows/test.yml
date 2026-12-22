@@ -15,8 +15,11 @@
 name: test
 
 on:
+  # Story pull requests target their Feature branch (branching.feature_pattern),
+  # and the completion gate refuses a head without this check, so it runs there
+  # too (#173).
   pull_request:
-    branches: [main]
+    branches: [main, 'feature/**']
   push:
     branches: [main]
 

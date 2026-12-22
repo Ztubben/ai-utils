@@ -54,6 +54,12 @@ def child(number, parent=18, type_="afk", state="OPEN",
     }
 
 
+def head_config(*steps):
+    """A minimal valid `.ralph.yml` with these (name, run) gating steps."""
+    return json.dumps(dict(version=1, notify=dict(github="octocat"),
+                           gating=[dict(name=n, run=r) for n, r in steps]))
+
+
 def _flat(commands):
     return [tok for cmd in commands for tok in cmd]
 
@@ -135,14 +141,13 @@ class FeatureCompletePlanHappyPath(unittest.TestCase):
     def _plan(self, **kwargs):
         kwargs.setdefault("base", "develop")
         kwargs.setdefault("feature_pattern", "feature/{issue}-{slug}")
-        kwargs.setdefault("gating", [{"name": "test", "run": "make test"}])
         return ralph_feature.feature_complete_plan(prd_issue(), **kwargs)
 
     def test_steps_run_in_order(self):
         # #120: the pass syncs the Feature branch first and pushes what it
         # gated before the pull request is opened, so what merges was gated.
         self.assertEqual([step["name"] for step in self._plan().steps],
-                         ["sync", "autosquash", "rebase", "gating", "push",
+                         ["sync", "autosquash", "rebase", "config", "gating", "push",
                           "pr-create", "prd-close", "cleanup"])
 
     def _step(self, name, **kwargs):
@@ -215,11 +220,10 @@ class RebaseConflictOrRedGate(unittest.TestCase):
     def _plan(self):
         return ralph_feature.feature_complete_plan(
             prd_issue(), base="develop",
-            feature_pattern="feature/{issue}-{slug}",
-            gating=[{"name": "test", "run": "make test"}])
+            feature_pattern="feature/{issue}-{slug}")
 
     def _blocking(self, plan):
-        return [s for s in plan.steps if s["name"] in ("rebase", "gating")]
+        return [s for s in plan.steps if s["name"] in ("rebase", "config", "gating")]
 
     def test_blocker_commands_comment_on_prd(self):
         plan = self._plan()
@@ -257,8 +261,7 @@ class AcceptMainBase(unittest.TestCase):
     def _plan(self, base):
         return ralph_feature.feature_complete_plan(
             prd_issue(), base=base,
-            feature_pattern="feature/{issue}-{slug}",
-            gating=[{"name": "test", "run": "make test"}])
+            feature_pattern="feature/{issue}-{slug}")
 
     def test_integrates_into_main(self):
         plan = self._plan("main")
@@ -281,8 +284,7 @@ class RunFeaturePlan(unittest.TestCase):
     def _simple_plan(self):
         return ralph_feature.feature_complete_plan(
             prd_issue(), base="develop",
-            feature_pattern="feature/{issue}-{slug}",
-            gating=[{"name": "test", "run": "true"}])
+            feature_pattern="feature/{issue}-{slug}")
 
     def test_autosquash_conflict_continues(self):
         """Autosquash failure is cosmetic; the pass continues."""
@@ -331,12 +333,14 @@ class TheGatedBranchIsWhatMerges(unittest.TestCase):
             self.git("commit", "-q", "--allow-empty", "-m", "base")
             self.git("push", "-q", "origin", "HEAD:develop")
             plan = ralph_feature.feature_complete_plan(
-                prd_issue(), base="develop", gating=[{"name": "t", "run": "true"}])
+                prd_issue(), base="develop")
             branch = plan.branch
             self.git("switch", "-q", "-c", branch)
             with open(os.path.join(self.repo, "f.txt"), "w") as fh:
                 fh.write("story\n")
-            self.git("add", "f.txt")
+            with open(os.path.join(self.repo, ".ralph.yml"), "w") as fh:
+                fh.write(head_config(("t", "true")))
+            self.git("add", "f.txt", ".ralph.yml")
             self.git("commit", "-q", "-m", "feat: story")
             with open(os.path.join(self.repo, "f.txt"), "a") as fh:
                 fh.write("fix\n")
@@ -378,6 +382,149 @@ class TheGatedBranchIsWhatMerges(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# #190: the rebased Feature head's `.ralph.yml` governs its gating and checks
+# ---------------------------------------------------------------------------
+class TheHeadsConfigGoverns(unittest.TestCase):
+    """Real git, a logging `gh`: the pass starts on the base's checkout."""
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.repo,
+                                       stderr=subprocess.STDOUT, text=True).strip()
+
+    def setUp(self):
+        from unittest.mock import patch
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.root])
+        self.repo = os.path.join(self.root, "repo")
+        self.ran = os.path.join(self.root, "ran.log")
+        self.calls = os.path.join(self.root, "gh.log")
+        mockbin = os.path.join(self.root, "bin")
+        os.makedirs(mockbin)
+        gh = os.path.join(mockbin, "gh")
+        with open(gh, "w") as fh:
+            fh.write('#!/usr/bin/env bash\necho "gh $*" >> "%s"\n' % self.calls)
+        os.chmod(gh, 0o755)
+        env = patch.dict(os.environ, {
+            "PATH": mockbin + os.pathsep + os.environ["PATH"],
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+        env.start()
+        self.addCleanup(env.stop)
+        remote = os.path.join(self.root, "remote.git")
+        subprocess.check_call(["git", "init", "-q", "--bare", "-b", "main", remote])
+        subprocess.check_call(["git", "clone", "-q", remote, self.repo],
+                              stderr=subprocess.DEVNULL)
+
+    def steps(self, *names):
+        return head_config(*((n, "echo %s >> %s" % (n, self.ran)) for n in names))
+
+    def commit_config(self, text):
+        path = os.path.join(self.repo, ".ralph.yml")
+        if text is None:
+            self.git("rm", "-q", ".ralph.yml")
+        else:
+            with open(path, "w") as fh:
+                fh.write(text)
+            self.git("add", ".ralph.yml")
+        self.git("commit", "-q", "-m", "config")
+
+    def complete(self, base, head):
+        """Run the pass; return (result, gating steps run, required checks)."""
+        from unittest.mock import patch
+        self.commit_config(base)
+        self.git("push", "-q", "origin", "HEAD:main")
+        plan = ralph_feature.feature_complete_plan(prd_issue(), base="main")
+        self.branch = plan.branch
+        self.git("switch", "-q", "-c", plan.branch)
+        self.commit_config(head)
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", plan.branch)
+        self.git("checkout", "-q", "--detach", "origin/main")
+        self.git("branch", "-q", "-D", plan.branch)
+        required = []
+
+        def checked(plan, step, names, cwd):
+            required.extend(names)
+            return ralph_feature.PlanResult(True, pending=True)
+        with patch.object(ralph_feature, "_checked_feature_pr", checked):
+            result = ralph_feature.run_feature_plan(plan, cwd=self.repo)
+        ran = []
+        if os.path.exists(self.ran):
+            with open(self.ran) as fh:
+                ran = fh.read().split()
+        return result, ran, required
+
+    def test_a_step_the_head_added_runs_and_is_required(self):
+        result, ran, required = self.complete(
+            self.steps("typecheck", "test"),
+            self.steps("install", "typecheck", "test"))
+        self.assertTrue(result.ok, result.failed_step)
+        self.assertEqual(ran, ["install", "typecheck", "test"])
+        self.assertEqual(required, ["install", "typecheck", "test",
+                                    "ralph/model-review"])
+
+    def test_a_removed_step_is_not_run_and_a_renamed_one_runs_renamed(self):
+        result, ran, required = self.complete(
+            self.steps("lint", "test"), self.steps("unit"))
+        self.assertTrue(result.ok, result.failed_step)
+        self.assertEqual(ran, ["unit"])
+        self.assertEqual(required, ["unit", "ralph/model-review"])
+
+    def assert_blocked(self, result, ran, required, *named):
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failed_step, "config")
+        self.assertTrue(result.on_fail_ran)
+        self.assertEqual((ran, required), ([], []))  # never the base's gating
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/" + self.branch)
+                         .split()[0], self.head)
+        with open(self.calls) as fh:
+            calls = fh.read()
+        self.assertIn("issue comment 18", calls)
+        for text in named:
+            self.assertIn(text, calls)
+        self.assertIn("issue edit 18 --add-label ready-for-human", calls)
+        self.assertNotIn("needs-human", calls)
+
+    def test_an_invalid_head_config_blocks_naming_every_field_path(self):
+        bad = json.loads(self.steps("test"))
+        bad.update(labels={}, limits=dict(max_attempts="many"))
+        self.assert_blocked(*self.complete(self.steps("test"), json.dumps(bad)),
+                            "labels: ", "limits/max_attempts: ")
+
+    def test_a_head_config_that_is_not_yaml_blocks(self):
+        for text in ("gating: [", "version: 2026-99-99\n", "version: !!bool maybe\n",
+                     "version: !!timestamp yesterday\n", "version: !!int ''\n",
+                     "[" * 5000):
+            with self.subTest(text=text):
+                self.doCleanups()
+                self.setUp()
+                self.assert_blocked(*self.complete(self.steps("test"), text),
+                                    ".ralph.yml: invalid YAML")
+
+    def test_a_head_config_with_an_unprintable_or_non_string_key_blocks(self):
+        for key, named in (("1", "1: "), (r'"\0"', r"'\x00': "),
+                           (r'"\ud800"', r"'\ud800': ")):
+            with self.subTest(key=key):
+                self.doCleanups()
+                self.setUp()
+                text = self.steps("test")[:-1] + ", %s: 2}" % key
+                self.assert_blocked(*self.complete(self.steps("test"), text),
+                                    "invalid (" + named)
+
+    def test_an_unprintable_profile_key_blocks(self):
+        bad = json.loads(self.steps("test"))
+        bad["models"] = dict(
+            profiles=[dict(key="\0", provider="claude", model="m")],
+            defaults=dict(implementation="x", review="x"))
+        self.assert_blocked(*self.complete(self.steps("test"), json.dumps(bad)),
+                            r"(catalog: '\x00')")
+
+    def test_a_missing_head_config_blocks(self):
+        self.assert_blocked(*self.complete(self.steps("test"), None),
+                            ".ralph.yml")
+
+
+# ---------------------------------------------------------------------------
 # CLI smoke tests against mocked git/gh
 # ---------------------------------------------------------------------------
 class CliCompleteFeature(unittest.TestCase):
@@ -390,16 +537,17 @@ class CliCompleteFeature(unittest.TestCase):
                 fh.write('#!/usr/bin/env bash\n'
                          'echo "%s $*" >> "$RALPH_LOG"\n'
                          '''if [[ "%s" == git && "$1" == rev-parse ]]; then echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; fi
+if [[ "%s" == git && "$1" == show ]]; then cat "$RALPH_HEAD_CONFIG"; fi
 if [[ "%s" == gh && "$1 $2" == "pr list" ]]; then echo '[]'; fi
 if [[ "%s" == gh && "$1 $2" == "pr view" ]]; then echo '{"headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusCheckRollup":[{"context":"build","state":"SUCCESS"},{"context":"test","state":"SUCCESS"},{"context":"ralph/model-review","state":"SUCCESS"}]}'; fi
 exit %d
-''' % (name, name, name, name, code))
+''' % (name, name, name, name, name, code))
             os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC | stat.S_IXGRP)
         return log
 
     def _run(self, prd, config, tmp, log):
         env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
-                   RALPH_LOG=log)
+                   RALPH_LOG=log, RALPH_HEAD_CONFIG=config)
         prd_path = os.path.join(tmp, "prd.json")
         with open(prd_path, "w") as fh:
             json.dump(prd, fh)
@@ -463,8 +611,7 @@ class RequiredFeatureChecks(unittest.TestCase):
 
     def test_head_change_does_not_merge_and_merge_race_is_pinned(self):
         from unittest.mock import patch
-        plan = ralph_feature.feature_complete_plan(prd_issue(), gating=[dict(name='test', run='true')],
-                                                   backlog=[prd_issue()])
+        plan = ralph_feature.feature_complete_plan(prd_issue(), backlog=[prd_issue()])
         step = next(s for s in plan.steps if s['name'] == 'pr-create')
         for changed in (False, True):
             calls = []
@@ -484,7 +631,8 @@ class RequiredFeatureChecks(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args)
                 return subprocess.CompletedProcess(args, 0, stdout=output)
             with patch.object(ralph_feature.subprocess, 'run', side_effect=run):
-                result = ralph_feature._checked_feature_pr(plan, step, '/tmp')
+                result = ralph_feature._checked_feature_pr(
+                    plan, step, ['test', 'ralph/model-review'], '/tmp')
             merges = [a for a in calls if a[1:3] == ['pr', 'merge']]
             if changed:
                 self.assertTrue(result.pending)
@@ -498,8 +646,7 @@ class RequiredFeatureChecks(unittest.TestCase):
         """#172 F-1: a gh failure reading a Story's comments refuses, never crashes."""
         from unittest.mock import patch
         story = child(20, state="CLOSED")
-        plan = ralph_feature.feature_complete_plan(prd_issue(), gating=[dict(name='test', run='true')],
-                                                   backlog=[prd_issue(), story])
+        plan = ralph_feature.feature_complete_plan(prd_issue(), backlog=[prd_issue(), story])
         step = next(s for s in plan.steps if s['name'] == 'pr-create')
         calls = []
 
@@ -526,7 +673,8 @@ class RequiredFeatureChecks(unittest.TestCase):
                 output = 'p1 ' + '0' * 40
             return subprocess.CompletedProcess(args, 0, stdout=output)
         with patch.object(ralph_feature.subprocess, 'run', side_effect=run):
-            result = ralph_feature._checked_feature_pr(plan, step, '/tmp')
+            result = ralph_feature._checked_feature_pr(
+                    plan, step, ['test', 'ralph/model-review'], '/tmp')
         self.assertFalse(result.ok)
         self.assertEqual(result.failed_step, 'github-checks')
         comments = [a for a in calls if a[1:3] == ['issue', 'comment']]

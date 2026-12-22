@@ -87,6 +87,24 @@ class FeatureChecks(unittest.TestCase):
                 if writes:
                     self.assertIn('repos/{owner}/{repo}/statuses/' + pr['mergedHeadOid'], writes[0])
 
+    def test_the_feature_heads_gating_governs_the_pass_not_the_bases(self):
+        """#190: the base's only step is red; the head replaced it with two."""
+        world = self.world(feature=True, blocker=True, head_gating=[
+            dict(name='install', run='true'), dict(name='check', run='true')])
+        self.set_ci(world, 'SUCCESS')  # only the base's `test` has reported
+        self.tick(world)
+        state = world.state()
+        self.assertNotIn('ready-for-human', state['issues']['10']['labels'])
+        pr, = self.feature_prs(state)
+        self.assertEqual(pr['state'], 'OPEN')  # the head's checks are required
+        state['ci'] = [dict(name=name, status='COMPLETED', conclusion='SUCCESS')
+                       for name in ('install', 'check')]
+        with open(world.state_path, 'w') as fh:
+            json.dump(state, fh)
+        self.tick(world)
+        pr, = self.feature_prs(world.state())
+        self.assertEqual(pr['state'], 'MERGED')
+
     @staticmethod
     def feature_prs(state):
         return [p for p in state['pulls'].values() if p['headRefName'].startswith('feature/')]

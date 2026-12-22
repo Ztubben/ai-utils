@@ -5,7 +5,8 @@ completion pass integrates the feature branch into base: (0) check the feature
 branch out as origin has it, whatever HEAD was; (1) autosquash-collapse fixup!
 commits into their story commits — on rebase conflict, abort and keep the
 linear history (cosmetic fallback only); (2) rebase the cleaned feature branch
-onto `origin/<base>`; (3) run the full gating steps; (4) push the rebased,
+onto `origin/<base>`; (3) read that head's own `.ralph.yml` and run the full
+gating steps it defines; (4) push the rebased,
 gated branch with lease, so what merges is what was gated; (5) create the
 Feature's single PR, require GitHub checks on its published head, and **rebase**-merge it (never a merge commit, never squash),
 then (6) close the PRD with a comment and (7) delete the remote branch. The base branch requires linear history, so
@@ -19,7 +20,16 @@ used to stand at the Story boundary therefore stands here instead. Unverified
 hardware code reaches the Feature branch, never the base branch, and the refusal
 names every Story a human still has to take to the bench.
 
-A rebase conflict in (2) or a red gate in (3) is a Feature-level blocker: push
+**The rebased Feature head's `.ralph.yml` governs its gating and its required
+checks (#190)**, as a Story's does for Story gating. The Slot starts the Tick on
+the base, whose steps may not fit the Feature's code. `.ralph.yml` is a protected
+path, so every change the Feature made to it was human-approved on a Story pull
+request; the base's config is not a second gate, and never a fallback. Only
+`branching` comes from the config the Tick validated: it decides which branch to
+sync in the first place.
+
+A rebase conflict in (2), or a missing or invalid config or a red gate in (3), is
+a Feature-level blocker: push
 the branch as-is, comment the details on the PRD, label it `ready-for-human`,
 and stop — the `needs-human` circuit breaker is NOT tripped (independent features
 don't poison each other). The same is true of the HIL refusal: it stops this
@@ -48,6 +58,7 @@ import ralph_review_round  # noqa: E402
 DEFAULT_BASE = ralph_iterate.DEFAULT_BASE
 READY_FOR_HUMAN_LABEL = "ready-for-human"
 MODEL_REVIEW = ralph_review_complete.CHECK_CONTEXT
+CONFIG_FILE = ".ralph.yml"
 
 
 class Plan:
@@ -252,7 +263,7 @@ def feature_commits(base, branch, cwd):
 
 def feature_complete_plan(prd, base=DEFAULT_BASE,
                           feature_pattern=ralph_iterate.DEFAULT_FEATURE_PATTERN,
-                          gating=None, backlog=None):
+                          backlog=None):
     """Build the ordered step plan to integrate a complete Feature into base.
 
     Pure: computes steps, runs nothing. Each step is a dict with:
@@ -295,7 +306,7 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
     push = ["git", "push", "--force-with-lease=" + ref, "origin", "%s:%s" % (ref, ref)]
 
     # Blocker commands: push the branch, comment on PRD, label ready-for-human.
-    # These are shared by the rebase and gating failure paths.
+    # These are shared by the rebase, config and gating failure paths.
     def _blocker_commands(reason_placeholder):
         return [
             push,
@@ -343,11 +354,19 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
                 ["git", "rebase", "--abort"],
             ],
         },
-        # Step 3: run full gating
+        # Step 3: read the config the rebased head defines (#190), then run
+        # its full gating. Neither is known until the head is, so the runner
+        # supplies the steps and fills `{errors}`.
+        {
+            "name": "config",
+            "commands": [],
+            "on_fail": _blocker_commands(
+                "the Feature head's `%s` is missing or invalid ({errors})"
+                % CONFIG_FILE),
+        },
         {
             "name": "gating",
-            "commands": [],  # filled by the runner from the gating config
-            "gating_steps": gating or [],
+            "commands": [],
             "on_fail": _blocker_commands("gating failure"),
         },
         # Step 4: publish what was gated, so that is what the PR merges (#120).
@@ -362,7 +381,6 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
         # gh deletes the local branch too, which fails after the merge.
         {
             "name": "pr-create",
-            "required_checks": [g["name"] for g in gating or []] + [MODEL_REVIEW],
             "prd_number": prd_number,
             "stories": feature_stories(prd, backlog),
             "commands": [
@@ -422,8 +440,26 @@ def inheritance_status(head, sources):
             "-f", "description=" + inherited_description(sources)]
 
 
-def _checked_feature_pr(plan, step, cwd):
+def head_config(branch, cwd):
+    """Validate the config committed on the local Feature ref (#190).
+
+    Read from the commit, never the checkout: an ignored or leftover file there
+    is not what the Feature head defines.
+    """
+    proc = subprocess.run(
+        ["git", "show", "refs/heads/%s:%s" % (branch, CONFIG_FILE)],
+        cwd=cwd, capture_output=True)
+    if proc.returncode != 0:
+        return ralph_config.ValidationResult(False, [
+            "%s: could not be read: %s" % (
+                CONFIG_FILE, proc.stderr.decode(errors="replace").strip())])
+    return ralph_config.validate_text(proc.stdout, CONFIG_FILE)
+
+
+def _checked_feature_pr(plan, step, required, cwd):
     """Find/create the PR, then merge only the exact published, checked head.
+
+    *required* names the contexts that must pass on that head.
 
     The Feature pull request is never re-reviewed (#172): its
     `ralph/model-review` is inherited from its Story pull requests, which this
@@ -451,7 +487,7 @@ def _checked_feature_pr(plan, step, cwd):
                              "--json", "headRefOid,statusCheckRollup,url"]))
         if pr.get("headRefOid") != head:
             return PlanResult(True, pending=True)
-        failing, pending = required_check_verdict(pr, step["required_checks"])
+        failing, pending = required_check_verdict(pr, required)
         if failing:
             return block("Feature completion blocked: failing checks %s on %s (head %s)."
                          % (", ".join(failing), pr["url"], head))
@@ -491,6 +527,8 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
     inject_failures: set of step names that should simulate failure (testing only).
     """
     inject_failures = inject_failures or set()
+    gating = []  # the Feature head's own, once the config step has read it
+    errors = []
 
     for step in plan.steps:
         name = step["name"]
@@ -498,14 +536,18 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
 
         if not dry_run and not failed:
             if name == "pr-create":
-                result = _checked_feature_pr(plan, step, cwd)
+                required = [g["name"] for g in gating] + [MODEL_REVIEW]
+                result = _checked_feature_pr(plan, step, required, cwd)
                 if not result.ok or result.pending:
                     return result
                 continue
+            if name == "config":
+                config = head_config(plan.branch, cwd)
+                failed, errors = not config.ok, config.errors
+                gating = config.config.get("gating", [])
             # Local gating and GitHub checks are independent requirements.
-            if name == "gating" and step.get("gating_steps"):
-                gres = ralph_iterate.run_gating(step["gating_steps"], cwd=cwd)
-                failed = not gres.ok
+            elif name == "gating":
+                failed = not ralph_iterate.run_gating(gating, cwd=cwd).ok
             else:
                 for args in step["commands"]:
                     proc = subprocess.run(
@@ -532,7 +574,8 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
                 on_fail_ran = True
                 if not dry_run:
                     for args in step["on_fail"]:
-                        subprocess.run(args, cwd=cwd,
+                        subprocess.run([arg.replace("{errors}", "; ".join(errors))
+                                        for arg in args], cwd=cwd,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
             return PlanResult(False, failed_step=name, on_fail_ran=on_fail_ran)
@@ -561,7 +604,6 @@ def _cmd_complete(rest):
             sys.stderr.write("  - %s\n" % err)
         return 2
     branching = result.config["branching"]
-    gating = result.config["gating"]
 
     try:
         prd = _load_prd(prd_path)
@@ -581,8 +623,7 @@ def _cmd_complete(rest):
         return 2
     plan = feature_complete_plan(
         prd, base=branching["base"],
-        feature_pattern=branching["feature_pattern"],
-        gating=gating, backlog=backlog)
+        feature_pattern=branching["feature_pattern"], backlog=backlog)
     if not plan.ok:
         sys.stderr.write("REFUSED: feature completion\n")
         for err in plan.errors:

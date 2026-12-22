@@ -215,14 +215,13 @@ while [[ ! -e "$AGENT_GATE" ]]; do sleep 0.05; done
 echo agent-done >> "$RALPH_LOG"
 """)
         # TERM the unit between the fork of the launcher and the assignment
-        # that records its pid.
+        # that records its pid. `$0` is read in the trap: while bash 5.1 sources
+        # BASH_ENV it is still "bash", not the script.
         hook = os.path.join(self.tmp.name, "hook.bash")
         with open(hook, "w") as fh:
-            fh.write("""if [[ "$0" == */ralph.sh ]]; then
-  set -T
-  trap 'if [[ "$BASH_COMMAND" == "LONG_CHILD=\\$!" && ! -e "$HOOKED" ]]; then
-          : >"$HOOKED"; kill -TERM "$BASHPID"; fi' DEBUG
-fi
+            fh.write("""set -T
+trap 'if [[ "$0" == */ralph.sh && "$BASH_COMMAND" == "LONG_CHILD=\\$!" && ! -e "$HOOKED" ]]; then
+        : >"$HOOKED"; kill -TERM "$BASHPID"; fi' DEBUG
 """)
         hooked = os.path.join(self.tmp.name, "hooked")
         proc, out = self.start_tick(AGENT_GATE=gate, BASH_ENV=hook, HOOKED=hooked)

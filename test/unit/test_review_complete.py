@@ -70,20 +70,20 @@ class TheGate(unittest.TestCase):
     """Both halves, read off the checks the current head actually carries."""
 
     def test_green_ci_and_an_approving_review_open_the_gate(self):
-        gate = ralph_review_complete.gate_for(pull_request(), [])
+        gate = ralph_review_complete.gate_for(pull_request(), [], required=("test",))
 
         self.assertTrue(gate.ok, gate.errors)
 
     def test_a_failing_review_check_holds_the_gate_shut(self):
         gate = ralph_review_complete.gate_for(
-            pull_request(checks=[check(), status(state="FAILURE")]), [])
+            pull_request(checks=[check(), status(state="FAILURE")]), [], required=("test",))
 
         self.assertFalse(gate.ok)
         self.assertIn(ralph_review_render.CHECK_CONTEXT, " ".join(gate.errors))
 
     def test_red_ci_holds_the_gate_shut_even_with_review_satisfied(self):
         gate = ralph_review_complete.gate_for(
-            pull_request(checks=[check(conclusion="FAILURE"), status()]), [])
+            pull_request(checks=[check(conclusion="FAILURE"), status()]), [], required=("test",))
 
         self.assertFalse(gate.ok)
         self.assertIn("test", " ".join(gate.errors))
@@ -92,12 +92,12 @@ class TheGate(unittest.TestCase):
         pending = {"__typename": "CheckRun", "name": "test",
                    "status": "IN_PROGRESS", "conclusion": None}
         gate = ralph_review_complete.gate_for(
-            pull_request(checks=[pending, status()]), [])
+            pull_request(checks=[pending, status()]), [], required=("test",))
 
         self.assertFalse(gate.ok)
 
     def test_no_review_check_at_all_is_not_a_satisfied_gate(self):
-        gate = ralph_review_complete.gate_for(pull_request(checks=[check()]), [])
+        gate = ralph_review_complete.gate_for(pull_request(checks=[check()]), [], required=("test",))
 
         self.assertFalse(gate.ok)
 
@@ -105,15 +105,95 @@ class TheGate(unittest.TestCase):
         # AC (#59): the gate is satisfied by an approving review *or* by human
         # approval -- a human's decision stands on its own.
         gate = ralph_review_complete.gate_for(
-            pull_request(checks=[check()]), human_approval())
+            pull_request(checks=[check()]), human_approval(), required=("test",))
 
         self.assertTrue(gate.ok, gate.errors)
 
     def test_a_human_approval_of_an_earlier_head_does_not_carry_over(self):
         gate = ralph_review_complete.gate_for(
-            pull_request(checks=[check()]), human_approval(head="0" * 40))
+            pull_request(checks=[check()]), human_approval(head="0" * 40), required=("test",))
 
         self.assertFalse(gate.ok)
+
+
+class EveryGatingStepNeedsItsOwnCheck(unittest.TestCase):
+    """#173: a check that never reported is not a check that passed."""
+
+    def gate(self, checks, required=("test",), comments=()):
+        return ralph_review_complete.gate_for(
+            pull_request(checks=checks), list(comments), required=required)
+
+    def assert_not_green(self, gate, *named):
+        self.assertFalse(gate.ok)
+        self.assertFalse(gate.ci_green)
+        for name in named:
+            self.assertIn("checks/%s:" % name, " ".join(gate.errors))
+
+    def test_an_empty_check_list_is_not_green(self):
+        self.assert_not_green(self.gate([], comments=human_approval()), "test")
+
+    def test_a_review_alone_does_not_stand_in_for_ci(self):
+        gate = self.gate([status()])
+
+        self.assert_not_green(gate, "test")
+        self.assertTrue(gate.review_ok)
+
+    def test_a_step_named_after_the_review_context_is_not_met_by_the_review(self):
+        # One status must never satisfy both halves of the gate.
+        context = ralph_review_render.CHECK_CONTEXT
+        for comments in ((), human_approval()):
+            gate = self.gate([status()], required=(context,), comments=comments)
+
+            self.assert_not_green(gate, context)
+            self.assertTrue(gate.review_ok)
+
+    def test_an_unrelated_green_check_does_not_stand_in_for_a_missing_one(self):
+        self.assert_not_green(self.gate([check("lint"), status()]), "test")
+
+    def test_each_configured_step_is_required(self):
+        gate = self.gate([check("build"), status()], required=("build", "test"))
+
+        self.assert_not_green(gate, "test")
+        self.assertNotIn("checks/build", " ".join(gate.errors))
+        self.assertTrue(self.gate([check("build"), check(), status()],
+                                  required=("build", "test")).ok)
+
+    def test_a_required_check_must_have_run_not_been_skipped(self):
+        # The Feature completion gate reads its required checks the same way.
+        for conclusion in ("SKIPPED", "NEUTRAL"):
+            self.assert_not_green(
+                self.gate([check(conclusion=conclusion), status()]), "test")
+
+    def test_a_skipped_check_no_step_names_is_harmless(self):
+        self.assertTrue(self.gate(
+            [check(), check("deploy", "SKIPPED"), status()]).ok)
+
+    def test_a_commit_status_satisfies_a_step_too(self):
+        self.assertTrue(self.gate([status("test"), status()]).ok)
+
+    def test_a_status_only_expected_has_not_reported(self):
+        self.assert_not_green(
+            self.gate([status("test", "EXPECTED"), status()]), "test")
+
+    def test_not_naming_the_required_checks_fails_closed(self):
+        for required in (None, ()):
+            gate = self.gate([check(), status()], required=required)
+            self.assertFalse(gate.ok)
+            self.assertIn("gating", " ".join(gate.errors))
+
+    def test_a_protected_change_is_not_held_for_a_human_before_ci_reports(self):
+        gate = ralph_review_complete.gate_for(
+            pull_request(checks=[status()]), [], protected=("schema/x",),
+            required=("test",))
+
+        self.assertFalse(gate.held_for_human)
+
+    def test_the_required_checks_are_the_configured_gating_steps(self):
+        self.assertEqual(
+            ralph_review_complete.required_checks(
+                {"gating": [{"name": "build", "run": "x"},
+                            {"name": "test", "run": "y"}]}),
+            ("build", "test"))
 
 
 class CompletingAnAfkStory(unittest.TestCase):
@@ -121,6 +201,7 @@ class CompletingAnAfkStory(unittest.TestCase):
         kwargs.setdefault("story", story())
         kwargs.setdefault("pull_request", pull_request())
         kwargs.setdefault("comments", [])
+        kwargs.setdefault("required", ("test",))
         return ralph_review_complete.completion_plan(**kwargs)
 
     def flat(self, **kwargs):
@@ -252,6 +333,7 @@ class CompletingAHilStory(unittest.TestCase):
         kwargs.setdefault("story", story(type_="hil"))
         kwargs.setdefault("pull_request", pull_request())
         kwargs.setdefault("comments", [])
+        kwargs.setdefault("required", ("test",))
         return ralph_review_complete.completion_plan(**kwargs)
 
     def flat(self, **kwargs):
@@ -398,6 +480,20 @@ class CliCompleteStory(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn("pr merge", calls)
         self.assertNotIn("issue close", calls)
+
+    def test_a_head_no_ci_ran_on_reaches_github_not_at_all(self):
+        # #173: Story pull requests into a Feature branch ran no CI, and the
+        # empty check list read as green.
+        self._write("pr.json", json.dumps(pull_request(checks=[status()])))
+
+        for type_ in ("afk", "hil"):
+            proc, calls = self.run_cli(story(type_=type_))
+
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("checks/test: missing", proc.stderr)
+            self.assertNotIn("pr merge", calls)
+            self.assertNotIn("issue close", calls)
+            self.assertNotIn("state:awaiting-bench", calls)
 
 
 if __name__ == "__main__":

@@ -124,6 +124,10 @@ if [[ "$1" == "show" && "$*" == *aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa* ]]; t
          "$(hostname)" "${RALPH_SLOT:-1}"
   exit 0
 fi
+if [[ "$1" == "show" && "$2" == refs/heads/*:.ralph.yml ]]; then
+  cat "$RALPH_MOCK_SUPERPROJECT/.ralph.yml"  # the Feature head's config (#190)
+  exit 0
+fi
 if [[ "$1" == "worktree" ]]; then
   case "$2" in
     list) echo "worktree $RALPH_MOCK_SUPERPROJECT" ;;

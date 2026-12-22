@@ -116,6 +116,26 @@ class CiPublishesTheCheckTheGateRequires(unittest.TestCase):
                         "model review and CI run concurrently on the pull "
                         "request Ralph opens against %r" % base)
 
+    def test_the_gating_check_runs_on_story_pull_requests_into_a_feature_branch(self):
+        # #173: a Story pull request targets its Feature branch, and a check
+        # that never runs there is one the completion gate waits on forever.
+        import fnmatch
+        import ralph_iterate
+        feature = ralph_iterate.branch_name(
+            {"number": 173, "title": "PRD: some feature"},
+            self.config["branching"]["feature_pattern"])
+        for step in self.config["gating"]:
+            publishing = [doc for doc in self.documents()
+                          if step["name"] in [job.get("name") or job_id for job_id, job
+                                              in (doc.get("jobs") or {}).items()]]
+            self.assertTrue(publishing, step["name"])
+            for doc in publishing:
+                triggers = doc.get("on", doc.get(True)) or {}
+                branches = triggers["pull_request"]["branches"]
+                self.assertTrue(
+                    any(fnmatch.fnmatch(feature, pattern) for pattern in branches),
+                    "%s runs no CI against %r" % (step["name"], feature))
+
 
 class OnlyPullRequestsRalphDoesNotOwnMayWaiveModelReview(unittest.TestCase):
     """`ralph_review.owned_by_ralph`, the decision ai-utils' model-review waiver

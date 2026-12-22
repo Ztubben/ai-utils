@@ -510,10 +510,12 @@ usage: ralph --init [CONFIG]
   --complete-feature PRD  Integrate a complete Feature (gh --json PRD issue;
        [CONFIG]           path or - for stdin) into base (ADR-0006).
                           Autosquash-collapses fixup! commits (cosmetic
-                          fallback on conflict), rebases onto base, runs full
-                          gating, opens a single PR and merges with a merge
+                          fallback on conflict), rebases onto base, runs the
+                          full gating the rebased head's own .ralph.yml
+                          defines, opens a single PR and merges with a merge
                           commit (never squash), then closes the PRD. A rebase
-                          conflict or red gate pushes the branch, comments
+                          conflict, a missing or invalid .ralph.yml on that
+                          head, or a red gate pushes the branch, comments
                           details on the PRD, and labels it ready-for-human
                           (no needs-human). Exits 0 on
                           success, 1 on a blocker, 2 on bad config or refusal.

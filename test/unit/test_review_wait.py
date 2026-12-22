@@ -181,14 +181,16 @@ class NextStep(unittest.TestCase):
     def test_an_approval_already_acted_on_completes_the_story(self):
         # AC (#58/#59): the gate is satisfied, so the Story is finished even
         # though a blocking model finding is still on the record.
-        reviewed = pull_request(reviews=[
-            {"body": ralph_review.review_marker(HEAD)}, self.approving()])
+        reviewed = dict(pull_request(reviews=[
+            {"body": ralph_review.review_marker(HEAD)}, self.approving()]),
+            statusCheckRollup=[
+                {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}])
 
         self.assertEqual(
             ralph_review_wait.next_step(
                 reviewed,
                 comments=[self.changes_requested(), self.acted_on()],
-                max_rounds=2),
+                max_rounds=2, required=("test",)),
             ralph_review_wait.COMPLETE)
 
     def test_an_approval_of_an_older_head_does_not_carry_to_the_new_one(self):
@@ -208,7 +210,8 @@ class NextStep(unittest.TestCase):
                 {"context": "ralph/model-review", "state": "SUCCESS"}])
 
         self.assertEqual(
-            ralph_review_wait.next_step(approved, comments=[], max_rounds=2),
+            ralph_review_wait.next_step(approved, comments=[], max_rounds=2,
+                                        required=("test",)),
             ralph_review_wait.COMPLETE)
 
     def test_a_satisfied_review_but_pending_ci_keeps_waiting(self):
@@ -220,7 +223,20 @@ class NextStep(unittest.TestCase):
                 {"context": "ralph/model-review", "state": "SUCCESS"}])
 
         self.assertEqual(
-            ralph_review_wait.next_step(pending, comments=[], max_rounds=2),
+            ralph_review_wait.next_step(pending, comments=[], max_rounds=2,
+                                        required=("test",)),
+            ralph_review_wait.WAIT)
+
+    def test_a_satisfied_review_but_no_ci_at_all_keeps_waiting(self):
+        # #173: a head no workflow ran on is not a green one.
+        unchecked = dict(pull_request(reviews=[
+            {"body": ralph_review.review_marker(HEAD)}]),
+            statusCheckRollup=[
+                {"context": "ralph/model-review", "state": "SUCCESS"}])
+
+        self.assertEqual(
+            ralph_review_wait.next_step(unchecked, comments=[], max_rounds=2,
+                                        required=("test",)),
             ralph_review_wait.WAIT)
 
     def test_an_ordinary_human_comment_changes_nothing(self):
