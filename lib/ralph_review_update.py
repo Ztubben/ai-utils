@@ -61,7 +61,9 @@ def merge(root, head, base, message):
     proc = ralph_review_context.run_git(
         ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
          head, base], root)
-    if proc.returncode not in (0, 1):
+    # A conflict still prints its tree. A commit git cannot read exits 1 as well,
+    # and prints nothing: that is a failure, and must never park the Story.
+    if proc.returncode not in (0, 1) or not proc.stdout:
         raise RuntimeError("git merge-tree: %s"
                            % proc.stderr.decode(**TEXT).strip())
     tree, *paths = [part.decode(**TEXT)

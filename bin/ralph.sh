@@ -503,7 +503,8 @@ assign_story_models() {
 # to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
 # only a human Approve is missing: the Story stays In Review and the tick moves
 # on. RC_REVIEW_PARKED (23) when its base conflicts with it: the Story is on
-# needs-human and the tick moves on. Any other non-zero leaves the Story In Review for the next tick.
+# needs-human and the tick moves on. Any other non-zero leaves the Story In
+# Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
 RC_REVIEW_COMPLETED=16

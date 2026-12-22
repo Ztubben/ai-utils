@@ -41,6 +41,12 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `ralph --branch-name` and, until the Feature branch exists, cuts from the
   configured base's *fresh* tip -- not the Tick's earlier cut -- because the
   fake GitHub refuses (as unemulated) merging a head that is behind its base.
+- Base updates (#168): the fake GitHub now has `mergeable`, starts no CI on a conflicting
+  head, and reports `baseRefOid` as it was when the head last moved, like GitHub. The world
+  options `ci_pending_reads` and `base_moves` make a base move while CI runs
+  (`docs/scenario-harness.md`). `test_base_update.py` runs every case for an Orphan and a
+  Feature Story. `test_review_update.py` uses real git repositories, because whether a merge
+  conflicts and which patches are equal are git's answers.
 
 - Fencing a takeover in a scenario (#139) needed three harness seams. (1) A **step**
   may carry its own `agents`, merged over the world's for that Tick: an agent reads its

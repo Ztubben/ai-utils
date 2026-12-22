@@ -261,6 +261,72 @@ class NextStep(unittest.TestCase):
         self.assertEqual(ralph_review_wait.next_step(pull_request(state="MERGED")),
                          ralph_review_wait.FINISH)
 
+    def ready(self, **changes):
+        """A Story whose two gate halves both hold."""
+        return dict(pull_request(reviews=[
+            {"body": ralph_review.review_marker(HEAD)}]), statusCheckRollup=[
+                {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"context": "ralph/model-review", "state": "SUCCESS"}], **changes)
+
+    def step(self, pr, behind=True, **options):
+        return ralph_review_wait.next_step(
+            pr, required=("test",), behind=lambda: behind, **options)
+
+    def test_a_ready_story_is_updated_before_it_completes(self):
+        # AC (#168): what merges was tested against the base it lands on.
+        self.assertEqual(self.step(self.ready()), ralph_review_wait.UPDATE)
+        self.assertEqual(self.step(self.ready(), behind=False),
+                         ralph_review_wait.COMPLETE)
+
+    def test_a_conflicting_story_is_updated_without_waiting_for_ci(self):
+        # GitHub starts no CI on it, so it could never become ready (#168).
+        conflicting = pull_request()
+        conflicting["mergeable"] = "CONFLICTING"
+        self.assertEqual(self.step(conflicting), ralph_review_wait.UPDATE)
+        # A stale report about a head that contains its base decides nothing.
+        self.assertEqual(self.step(conflicting, behind=False),
+                         ralph_review_wait.REVIEW)
+
+    def test_a_human_decision_is_acted_on_before_an_update(self):
+        conflicting = self.ready(mergeable="CONFLICTING")
+        conflicting["reviews"].append(self.approving())
+        self.assertEqual(self.step(conflicting), ralph_review_wait.ARBITRATE)
+
+    def test_only_a_story_about_to_complete_asks_origin_for_its_base(self):
+        def asked():
+            raise AssertionError("asked origin on an ordinary poll")
+
+        self.assertEqual(
+            ralph_review_wait.next_step(pull_request(), behind=asked),
+            ralph_review_wait.REVIEW)
+
+    def test_rounds_before_an_approval_are_not_charged_to_an_updated_head(self):
+        # Approved in its last round, then changed by a base update (#168).
+        new = "c" * 40
+        approved = {"body": ralph_review.result_record(
+            {"head": HEAD, "round": 2, "verdict": "approve", "findings": []})}
+        for settled in (approved, self.acted_on()):
+            with self.subTest(settled):
+                self.assertEqual(
+                    ralph_review_wait.next_step(
+                        pull_request(head=new),
+                        comments=[self.changes_requested(),
+                                  self.changes_requested(round_no=2), settled],
+                        max_rounds=2),
+                    ralph_review_wait.REVIEW)
+
+    def test_a_carried_review_is_not_repeated(self):
+        for review, step in ((HEAD, ralph_review_wait.WAIT),
+                             (None, ralph_review_wait.REVIEW)):
+            with self.subTest(review=review):
+                record = ralph_review.base_update_record(
+                    {"head": "c" * 40, "from": HEAD, "review": review})
+                self.assertEqual(
+                    ralph_review_wait.next_step(
+                        pull_request(head="c" * 40),
+                        comments=[{"body": record}], max_rounds=2),
+                    step)
+
 
 class Backoff(unittest.TestCase):
     def test_polls_back_off_from_the_configured_interval(self):

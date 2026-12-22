@@ -433,6 +433,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `RALPH_MAX_ITERATIONS`: Stories held for days would otherwise starve ready work. Nothing
   wakes the Loop on the Approve; the next scheduled tick finds it.
   `test/scenarios/test_human_hold.py` covers all three ticks.
+- **A Story parked because its base conflicts** (#168). `--await-review` exits 23
+  (`EXIT_PARKED`, mirrored as `RC_REVIEW_PARKED`). The tick logs it, counts the pass and
+  continues, with no Handoff, no Attempt and no `check_breaker`. It needs no entry in
+  `skipped`: the `needs-human` label already keeps selection off it.
 - **Reconciliation runs however the story loop ends** (#120). `tick()` validates, then calls
   `work_backlog` (the story loop; every early end of the tick -- a Story left in review, a
   session limit, a failed promotion, a halt, a launcher refusal -- is a `return` from it), and

@@ -52,6 +52,36 @@ def human_approval(head=HEAD):
          "head": head, "overrode": []})}]
 
 
+class ACarriedProtectedApproval(unittest.TestCase):
+    """A base update keeps an approval of the protected part alone (#168)."""
+
+    def gate(self, compared, protected, approved="0" * 40, pr=None):
+        record = ralph_review.base_update_record(
+            {"head": HEAD, "from": "0" * 40, "protected_approval": approved,
+             "protected": compared})
+        return ralph_review_complete.gate_for(
+            pr or pull_request(), [{"body": record}], protected=protected,
+            required=("test",))
+
+    def test_it_lifts_the_hold_for_the_paths_it_compared(self):
+        gate = self.gate(["prompts/a.md"], ["prompts/a.md"])
+        self.assertTrue(gate.ok, gate.errors)
+
+    def test_any_other_protected_path_still_needs_a_human(self):
+        gate = self.gate(["prompts/a.md"], ["prompts/a.md", "prompts/b.md"])
+        self.assertTrue(gate.held_for_human)
+
+    def test_a_record_without_an_approval_lifts_nothing(self):
+        gate = self.gate(["prompts/a.md"], ["prompts/a.md"], approved=None)
+        self.assertTrue(gate.held_for_human)
+
+    def test_it_never_stands_in_for_the_review(self):
+        unreviewed = pull_request()
+        unreviewed["statusCheckRollup"].pop()
+        gate = self.gate(["prompts/a.md"], ["prompts/a.md"], pr=unreviewed)
+        self.assertFalse(gate.ok or gate.review_ok)
+
+
 class DeclaringTheControlPlane(unittest.TestCase):
     """AC: the config accepts protected patterns, validated by --check-config."""
 
