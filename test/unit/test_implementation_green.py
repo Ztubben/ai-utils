@@ -288,6 +288,86 @@ class ImplementationGreenPlan(unittest.TestCase):
         self.assertTrue(plan.ok, plan.errors)
 
 
+class EvidenceOnThePullRequest(unittest.TestCase):
+    """The orchestrator shows committed Evidence on the Story's PR (#194)."""
+
+    HEAD = "a" * 40
+    REPO = "https://github.com/acme/widget"
+
+    def _evidence(self, *files):
+        return ralph_implementation.Evidence(
+            "docs/evidence/49", list(files), self.HEAD, self.REPO)
+
+    def test_images_render_inline_and_other_files_are_linked_at_the_head(self):
+        body = ralph_implementation.pull_request_body(49, self._evidence(
+            "docs/evidence/49/after.PNG", "docs/evidence/49/logs/run.txt"))
+        at = "%s/blob/%s/docs/evidence/49/" % (self.REPO, self.HEAD)
+        self.assertIn("## Evidence\n", body)
+        self.assertIn("![after.PNG](%safter.PNG?raw=true)" % at, body)
+        self.assertIn("- [logs/run.txt](%slogs/run.txt)" % at, body)
+        self.assertNotIn("![logs/run.txt]", body)
+        self.assertTrue(body.startswith(ralph_review.MANAGED_PR_MARKER))
+        self.assertIn("Refs #49\n", body)
+
+    def test_no_files_means_no_section(self):
+        plain = ralph_implementation.pull_request_body(49)
+        self.assertNotIn("Evidence", plain)
+        self.assertEqual(
+            ralph_implementation.pull_request_body(49, self._evidence()), plain)
+
+    def test_awkward_file_names_cannot_break_the_markdown(self):
+        body = ralph_implementation.pull_request_body(
+            49, self._evidence("docs/evidence/49/a [b] (1)#.png"))
+        self.assertIn("![a \\[b\\] (1)\\#.png]", body)
+        self.assertIn("/a%20%5Bb%5D%20%281%29%23.png?raw=true)", body)
+
+    def test_a_body_github_would_refuse_links_the_folder_for_the_rest(self):
+        files = ["docs/evidence/49/%04d.txt" % n for n in range(2000)]
+        body = ralph_implementation.pull_request_body(49, self._evidence(*files))
+        self.assertLess(len(body), 65536)
+        self.assertIn("more in [the Evidence folder](%s/tree/%s/docs/evidence/49)"
+                      % (self.REPO, self.HEAD), body)
+
+    def test_create_and_edit_both_carry_the_section(self):
+        for existing in (None, {"number": 88,
+                                "body": ralph_review.MANAGED_PR_MARKER}):
+            plan = ralph_implementation.implementation_green_plan(
+                story(), existing_pr=existing,
+                evidence=self._evidence("docs/evidence/49/a.png"))
+            self.assertIn("## Evidence", "\n".join(flattened(plan)))
+
+    def test_files_are_read_from_the_story_branch_not_the_checkout(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t"] + list(args),
+                    cwd=repo, check=True, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            git("checkout", "-q", "-b", "story")
+            for name in ("49/\u00e5.png", "49/sub/run.txt", "491/other.png"):
+                path = os.path.join(repo, "docs", "evidence", name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fh:
+                    fh.write("x")
+            git("add", "-A")
+            git("commit", "-q", "-m", "evidence")
+            head = git("rev-parse", "HEAD")
+            git("checkout", "-q", "main")
+            found = ralph_implementation.collect_evidence(
+                "story", "./docs/evidence/{issue}/", 49, cwd=repo,
+                repository_url=lambda cwd: self.REPO)
+            self.assertEqual(found, ralph_implementation.Evidence(
+                "docs/evidence/49",
+                ["docs/evidence/49/sub/run.txt", "docs/evidence/49/\u00e5.png"],
+                head, self.REPO))
+            # Without evidence the repository is never looked up.
+            self.assertIsNone(ralph_implementation.collect_evidence(
+                "story", "docs/evidence/{issue}/", 50, cwd=repo,
+                repository_url=lambda cwd: self.fail("looked up")))
+
+
 class CliImplementationGreen(unittest.TestCase):
     def _run(self, pr_list, story_json=None, prd_json=None,
              feature_on_remote=True):

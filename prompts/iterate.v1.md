@@ -83,7 +83,13 @@ iteration begins.
    test. Exercise device-coupled code against a **fake/mock HAL** so the whole slice is
    verifiable in CI. Only genuinely hardware-coupled behavior is deferred to a HIL
    story's `## Bench Test Procedure`.
-5. Every story is independently verifiable: the code you add must be reached and
+5. When a criterion asks for evidence (screenshots, captured output, a measurement log),
+   commit the files to this branch under the story's **Evidence folder**: `evidence.folder`
+   in `.ralph.yml`, by default `docs/evidence/{issue}/`, with `{issue}` replaced by the
+   story's number. Tick the criterion once the files are committed. Do this even if the
+   criterion says "attached to the PR": the orchestrator shows the folder on the pull
+   request when it opens it, so never wait for a pull request or park the story over one.
+6. Every story is independently verifiable: the code you add must be reached and
    exercised by a test, never orphaned.
 
 ## 2a. Bench-failed HIL rework

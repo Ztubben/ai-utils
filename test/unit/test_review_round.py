@@ -890,6 +890,11 @@ class ReviewPromptV1(unittest.TestCase):
         self.assertIn("never** blockers", low)
         self.assertIn("if and only if", low)
 
+    def test_tells_the_reviewer_to_open_the_evidence_files(self):
+        text = " ".join(self.text.split())
+        self.assertIn("Evidence folder", text)
+        self.assertIn("open the files", text)
+
     def test_requires_evidence_for_every_finding(self):
         for field in ("claim", "evidence", "requirement", "verification",
                       "location", "id"):

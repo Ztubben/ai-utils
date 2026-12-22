@@ -6,6 +6,7 @@ subprocess checks of `bin/ralph --check-config` exit codes.
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -111,6 +112,17 @@ class ValidConfigTests(unittest.TestCase):
         self.assertEqual(result.config["branching"]["feature_pattern"],
                          "feature/{issue}-{slug}")
 
+    def test_evidence_folder_default_when_omitted(self):
+        result = ralph_config.load_and_validate(valid("minimal.yml"))
+        self.assertEqual(result.config["evidence"]["folder"],
+                         "docs/evidence/{issue}/")
+        self.assertIn("evidence folder: docs/evidence/{issue}/", result.summary())
+
+    def test_evidence_folder_can_be_configured(self):
+        result = ralph_config.load_and_validate(valid("evidence-folder.yml"))
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.config["evidence"]["folder"], "proof/story-{issue}")
+
     def test_explicit_values_override_defaults(self):
         result = ralph_config.load_and_validate(valid("full.yml"))
         self.assertEqual(result.config["limits"]["max_attempts"], 5)
@@ -150,6 +162,20 @@ class InvalidConfigTests(unittest.TestCase):
 
     def test_feature_pattern_missing_issue_placeholder_is_rejected(self):
         self._assert_invalid_mentioning("bad-feature-pattern.yml", "feature_pattern")
+
+    def test_an_unusable_evidence_folder_is_rejected(self):
+        """One folder per Story, inside the repository it is evidence for."""
+        with open(valid("minimal.yml")) as fh:
+            minimal = fh.read()
+        for folder in ("docs/evidence/", "docs/{issue}-{slug}/", "/tmp/{issue}/",
+                       "../evidence/{issue}/"):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, ".ralph.yml")
+                with open(path, "w") as fh:
+                    fh.write(minimal + "\nevidence:\n  folder: '%s'\n" % folder)
+                result = ralph_config.load_and_validate(path)
+                self.assertFalse(result.ok)
+                self.assertIn("evidence/folder", result.errors[0])
 
     def test_a_committed_rescue_pattern_is_now_an_unknown_key(self):
         """PRD #69: reset-on-block no longer creates a rescue branch.

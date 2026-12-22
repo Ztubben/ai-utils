@@ -26,13 +26,14 @@ NO_READ_ONLY = [BUNDLE_READ_ONLY, BUNDLE_NO_MUTATION, REVIEW_READ_ONLY]
 CONTRACTS = {
     "iteration": {
         "required": ["# Ralph Iteration Prompt", "Next action:", "RALPH-STORY-COMPLETE",
-                     "**Never rewrite history.**", "failed **Attempt**"],
+                     "**Never rewrite history.**", "failed **Attempt**",
+                     "**Evidence folder**"],
         "forbidden": NO_READ_ONLY,
     },
     "review": {
         "required": ["# Ralph Review Prompt", REVIEW_READ_ONLY, REVIEW_NO_CREDENTIAL,
                      BUNDLE_READ_ONLY, BUNDLE_NO_MUTATION, "Exact head commit:",
-                     "Review round:"],
+                     "Review round:", "**Evidence folder**"],
         "forbidden": ["RALPH-STORY-COMPLETE"],
     },
     "response": {

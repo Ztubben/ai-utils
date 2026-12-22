@@ -8,6 +8,12 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (labels as `{"name": ...}` objects); `lib/ralph_story.py` normalizes labels (accepts
   objects or plain strings) and is the canonical story-format checker the selection engine
   builds on. Fixtures for story-shaped logic live under `test/fixtures/stories/`.
+- **Criteria never wait on the pull request** (#194): `validate_story` reports a criterion that
+  depends on the pull request as an error on an AFK Story and as `StoryResult.warnings` (which
+  never change `ok` or the exit code) on a HIL Story. Only checkbox items under
+  `## Acceptance Criteria` are read, so the Bench Test Procedure may say "attach to the PR".
+  Quoted and backticked wording is ignored, as are code names such as "the PR body builder":
+  this repository's own Stories talk about pull requests all the time.
 - `lib/ralph_select.py` is the pure selection engine (`normalize` → `select_next` →
   `Action`). It reuses `ralph_story`'s field extraction but owns ordering (optional prio
   ascending — absent prio sorts last — ties by lowest issue number, FIFO) and dependency

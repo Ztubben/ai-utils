@@ -215,6 +215,19 @@
         }
       }
     },
+    "evidence": {
+      "description": "Where a Story's Evidence (screenshots, captured output) is committed on its own branch, so the orchestrator can show it on the Story Pull Request.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "Repository-relative folder, one per Story; {issue} is the Story's issue number and the only placeholder.",
+          "type": "string",
+          "pattern": "^[^{}]*(\\{issue\\}[^{}]*)+$",
+          "default": "docs/evidence/{issue}/"
+        }
+      }
+    },
     "notify": {
       "description": "Who to tag when the circuit breaker trips (needs-human).",
       "type": "object",
