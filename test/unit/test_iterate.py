@@ -341,6 +341,7 @@ class AgentPromptV1(unittest.TestCase):
             "after targeted tests pass",
             "re-run the failing tests",
             "run the full gate once more",
+            "repeat that cycle until the gate is green",
             "do not commit red",
         ):
             with self.subTest(directive=directive):
@@ -361,6 +362,26 @@ class AgentPromptV1(unittest.TestCase):
     def test_gating_runs_serially_and_checks_only_failures_on_base(self):
         self.assertIn("never run two full gates at once", self.gating)
         self.assertIn("re-run only the failing tests on the base branch", self.gating)
+
+    def test_gating_leaves_nothing_behind(self):
+        for directive in (
+            "a temporary file outside the checkout",
+            "stop it, including its child processes",
+            "before you hand off, signal done or exit",
+            "git worktree add --detach <tmp-dir> origin/<base>",
+            "git worktree remove --force <tmp-dir>",
+        ):
+            with self.subTest(directive=directive):
+                self.assertIn(directive, self.gating)
+
+    def test_gating_has_a_way_out_of_a_hang_or_a_pre_existing_failure(self):
+        for directive in (
+            "set an overall deadline before you start",
+            "past the deadline, stop the gate",
+            "end with `ralph-needs-human:",
+        ):
+            with self.subTest(directive=directive):
+                self.assertIn(directive, self.gating)
 
     # --- Feature-workflow directives (ADR-0006, #31) ---
 
