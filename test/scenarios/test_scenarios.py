@@ -195,8 +195,13 @@ class ResponseRounds(unittest.TestCase):
         state, calls = self.run_world("negotiation_dispute")
         (pr,) = state["pulls"].values()
         heads = [r["commit_id"] for r in pr["reviews"]]
-        self.assertEqual(len(heads), 2)
-        self.assertEqual(heads[0], heads[1])                # re-reviewed, same head
+        self.assertEqual(len(heads), 3)
+        self.assertEqual(len(set(heads)), 1)                # re-reviewed, same head
+        # The default budget: two answers, and the third review escalates (#163).
+        self.assertEqual([(c["phase"], c["round"]) for c in calls
+                          if c["tool"] not in ("gh", "git")],
+                         [("iteration", None), ("review", 1), ("response", 1),
+                          ("review", 2), ("response", 2), ("review", 3)])
 
 
 class AStoryWithoutCi(unittest.TestCase):

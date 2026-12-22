@@ -1,6 +1,6 @@
 """Contract tests for deadlocked negotiation (#57).
 
-Two rounds that settle nothing end automated negotiation for one Story: it
+A round budget spent settling nothing ends automated negotiation for one Story: it
 moves to state:blocked, a native GitHub review is requested from the configured
 human, and the pull request carries a summary of every unsettled finding with
 both sides' arguments. Nothing here halts the loop -- unrelated Stories keep
