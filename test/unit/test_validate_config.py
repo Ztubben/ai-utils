@@ -27,6 +27,18 @@ def invalid(name):
     return os.path.join(FIXTURES, "invalid", name)
 
 
+class ImportCost(unittest.TestCase):
+    def test_importing_the_module_does_not_load_jsonschema(self):
+        # #175: most short CLI calls import this module and validate nothing,
+        # and jsonschema is most of what such a call costs to start.
+        proc = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; import ralph_config; "
+             "sys.exit('jsonschema' in sys.modules)"],
+            cwd=LIB_DIR, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 class ValidConfigTests(unittest.TestCase):
     def test_claim_ttl_is_defaulted_to_ten_minutes(self):
         result = ralph_config.load_and_validate(valid("minimal.yml"))

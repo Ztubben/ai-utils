@@ -29,6 +29,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A normal run takes 7-12 minutes. Without a limit, a hung test holds the
+    # runner for GitHub's default 6 hours (#175).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
