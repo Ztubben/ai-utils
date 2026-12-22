@@ -133,6 +133,27 @@ def missing_checks(pull_request, required):
     return [name for name in dict.fromkeys(required) if name not in reported]
 
 
+def failing_checks(pull_request, required=()):
+    """The CI checks waiting cannot turn green, as ``(name, link, result)`` (#228).
+
+    Every check that finished red, required or not, because each one blocks
+    completion. A *required* check that finished skipped or neutral blocks it
+    too, and is just as final. A pending or missing check is not failing: it may
+    still report. Ralph's own review context is not CI.
+    """
+    failing = []
+    for entry in _rollup(pull_request):
+        name, verdict = _name(entry), _verdict(entry)
+        result = entry.get("conclusion") or entry.get("state") or "FAILURE"
+        if name == CHECK_CONTEXT or verdict == "pending":
+            continue
+        if verdict == "failing" or (name in (required or ())
+                                    and result != "SUCCESS"):
+            failing.append((name, entry.get("detailsUrl")
+                            or entry.get("targetUrl") or "", result))
+    return failing
+
+
 def _required_errors(pull_request, required):
     """What keeps the required checks from being green on this head (#173).
 

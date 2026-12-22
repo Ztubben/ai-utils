@@ -328,6 +328,77 @@ class NextStep(unittest.TestCase):
                     step)
 
 
+class RedCheck(unittest.TestCase):
+    """A check that finished red is work to do, not something to wait on (#228)."""
+
+    LINK = "https://github.com/a/b/actions/runs/1/job/2"
+
+    def red(self, reviewed=True, **entry):
+        check = dict({"name": "test", "status": "COMPLETED",
+                      "conclusion": "FAILURE", "detailsUrl": self.LINK}, **entry)
+        pr = pull_request(reviews=[{"body": ralph_review.review_marker(HEAD)}]
+                          if reviewed else [])
+        return dict(pr, statusCheckRollup=[check])
+
+    def verdict(self, verdict, round_no=1):
+        return {"body": ralph_review.result_record(
+            {"head": HEAD, "round": round_no, "verdict": verdict,
+             "findings": [{"id": "F-1", "blocking": True}]
+             if verdict == "request_changes" else []})}
+
+    def step(self, pr, *comments, **kwargs):
+        return ralph_review_wait.next_step(pr, comments=list(comments),
+                                           required=("test",), **kwargs)
+
+    def test_a_red_check_on_an_approved_head_is_repaired(self):
+        self.assertEqual(self.step(self.red(), self.verdict("approve")),
+                         ralph_review_wait.REPAIR)
+
+    def test_a_pending_or_missing_check_still_waits(self):
+        pending = self.red(status="IN_PROGRESS", conclusion="")
+        self.assertEqual(self.step(pending, self.verdict("approve")),
+                         ralph_review_wait.WAIT)
+        missing = dict(pending, statusCheckRollup=[])
+        self.assertEqual(self.step(missing, self.verdict("approve")),
+                         ralph_review_wait.WAIT)
+
+    def test_a_red_check_is_repaired_before_a_review_starts(self):
+        self.assertEqual(self.step(self.red(reviewed=False)),
+                         ralph_review_wait.REPAIR)
+
+    def test_a_requested_change_is_answered_before_the_repair(self):
+        self.assertEqual(self.step(self.red(), self.verdict("request_changes")),
+                         ralph_review_wait.RESPOND)
+
+    def test_a_disputed_red_head_is_repaired_before_it_is_judged_again(self):
+        answer = {"body": ralph_review.response_record(
+            {"head": HEAD, "round": 1, "dispositions": []})}
+        self.assertEqual(
+            self.step(self.red(), self.verdict("request_changes"), answer),
+            ralph_review_wait.REPAIR)
+
+    def test_a_spent_negotiation_goes_to_a_human_before_a_repair(self):
+        self.assertEqual(
+            self.step(self.red(), self.verdict("request_changes"), max_rounds=1),
+            ralph_review_wait.ESCALATE)
+
+    def test_a_repair_is_acted_on_and_counted_as_an_invocation(self):
+        clock, steps = Clock(), []
+        prs = [self.red(), None]
+
+        def act(step, _pr):
+            steps.append(step)
+            return True, [], False
+
+        result = ralph_review_wait.await_review(
+            ralph_review_wait.WaitPolicy(window_seconds=60, first_poll=1),
+            fetch=lambda: prs.pop(0), act=act, sleep=clock.sleep, now=clock.now,
+            read_comments=lambda: [self.verdict("approve")], required=("test",))
+
+        self.assertEqual(steps, [ralph_review_wait.REPAIR])
+        self.assertEqual(result.invocations, 1)
+
+
 class Backoff(unittest.TestCase):
     def test_polls_back_off_from_the_configured_interval(self):
         policy = ralph_review_wait.WaitPolicy(window_seconds=600, first_poll=30)

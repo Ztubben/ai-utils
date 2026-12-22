@@ -26,6 +26,7 @@ import ralph_review_update  # noqa: E402
 # What the tick may do about this pull request right now.
 REVIEW = "review"      # the head has no review yet: launch a Negotiation Round
 RESPOND = "respond"    # the review requested changes: answer it with a fix round
+REPAIR = "repair"      # a check finished red on this head: launch a fix for it
 ESCALATE = "escalate"  # the rounds are spent and it is still unsettled: ask a human
 ARBITRATE = "arbitrate"  # a human decided; act on it before anything else
 COMPLETE = "complete"  # both halves of the gate are satisfied: finish the Story
@@ -177,8 +178,12 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     elif (ralph_review.latest_result(comments, head) or {}).get("verdict") \
             == "request_changes":
         owed = RESPOND
+    # A check that finished red stays red however long the window is (#228). Only
+    # a requested change goes first: its answer usually moves the head anyway. A
+    # review does not, since the repair would leave its verdict on a dead head.
+    red = ralph_review_complete.failing_checks(pull_request, required)
     if owed is None:
-        return WAIT
+        return REPAIR if red else WAIT
     # The budget is spent in *rounds*, counted against this **Story**: a review
     # of an amended head and a re-review after a dispute both cost one, because
     # both spend an invocation on the same disagreement.  Counted on the Story
@@ -188,7 +193,7 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     spent = ralph_review.rounds_disputed(comments)
     if max_rounds is not None and spent >= max_rounds:
         return ESCALATE
-    return owed
+    return REPAIR if red and owed == REVIEW else owed
 
 
 class WaitPolicy:
@@ -264,11 +269,11 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
             return WaitResult(step, polls=polls, invocations=invocations,
                               elapsed=elapsed, retries=retries)
         if step in (REVIEW, RESPOND, ESCALATE, ARBITRATE, COMPLETE, FINISH,
-                    HOLD, UPDATE):
+                    HOLD, UPDATE, REPAIR):
             # Escalation is Ralph's own bookkeeping -- a comment, a review
             # request, a label -- so it costs no model invocation. Arbitration
             # may or may not launch one, depending on what the human decided.
-            if step in (REVIEW, RESPOND):
+            if step in (REVIEW, RESPOND, REPAIR):
                 invocations += 1
             ok, errors, retryable = act(step, pull_request)
             if stopping() and not ok:

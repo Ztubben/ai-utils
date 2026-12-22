@@ -496,5 +496,39 @@ class CliCompleteStory(unittest.TestCase):
             self.assertNotIn("state:awaiting-bench", calls)
 
 
+class FailingChecks(unittest.TestCase):
+    """What a repair is launched for: finished red, never pending (#228)."""
+
+    def failing(self, *entries, required=("test",)):
+        return ralph_review_complete.failing_checks(
+            {"statusCheckRollup": list(entries)}, required)
+
+    def test_both_rollup_shapes_give_name_link_and_result(self):
+        self.assertEqual(
+            self.failing({"name": "test", "status": "COMPLETED",
+                          "conclusion": "FAILURE", "detailsUrl": "https://x/1"},
+                         {"context": "lint", "state": "ERROR",
+                          "targetUrl": "https://x/2"}),
+            [("test", "https://x/1", "FAILURE"), ("lint", "https://x/2", "ERROR")])
+
+    def test_pending_missing_and_green_checks_are_not_failing(self):
+        self.assertEqual(
+            self.failing({"name": "a", "status": "QUEUED", "conclusion": ""},
+                         {"context": "b", "state": "PENDING"},
+                         {"name": "c", "status": "COMPLETED",
+                          "conclusion": "SUCCESS"}), [])
+
+    def test_ralphs_own_review_check_is_never_ci(self):
+        self.assertEqual(
+            self.failing({"context": ralph_review_complete.CHECK_CONTEXT,
+                          "state": "FAILURE"}), [])
+
+    def test_a_skipped_check_fails_only_when_a_gating_step_needs_it(self):
+        skipped = {"name": "test", "status": "COMPLETED",
+                   "conclusion": "SKIPPED", "detailsUrl": ""}
+        self.assertEqual(self.failing(skipped), [("test", "", "SKIPPED")])
+        self.assertEqual(self.failing(skipped, required=("other",)), [])
+
+
 if __name__ == "__main__":
     unittest.main()
