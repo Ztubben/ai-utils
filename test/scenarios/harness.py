@@ -193,7 +193,7 @@ def initial_state(spec):
                  "labels": canonical, "issues": {}, "pulls": {}, "statuses": {},
                  "ci": github.get("ci", []), "next_number": 1, "next_id": 1000,
                  "clock": 0}
-    for option in ("ci_pending_reads", "ci_red_heads", "base_moves"):
+    for option in ("ci_pending_reads", "ci_red_heads", "ci_log", "base_moves"):
         if option in github:
             state[option] = json.loads(json.dumps(github[option]))
     for issue in github.get("issues", []):

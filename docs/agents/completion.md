@@ -87,7 +87,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Attempt only for invalid output (exit 17 -- a model that answered nothing usable; an
   infrastructure failure, exit 12, stays a free retry per #61) via
   `ralph_failure.record_attempt`, and a blocking one ends the wait `BLOCKED` (exit **19**),
-  which the tick handles like an escalation. Before this, autopilot_controller #72 ran 41
+  which the tick handles like an escalation. A head whose CI finished red is the other
+  Attempt spent in a window (#228): one per head, recorded by `ralph_review_repair`
+  itself whether or not the repair worked. Before this, autopilot_controller #72 ran 41
   handoff-less iterations and 15 empty reviews with nothing recorded.
   The same rule covers the other ways a run can stop short without being forgotten: a
   done-signal whose promotion fails (#98, tick), and a response refused as not append-only

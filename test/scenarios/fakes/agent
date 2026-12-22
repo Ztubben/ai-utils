@@ -31,6 +31,7 @@ NEEDS_HUMAN_MARKER = "RALPH-NEEDS-HUMAN:"
 PHASES = {"# Ralph Iteration Prompt": "iteration",
           "# Ralph Review Prompt": "review",
           "# Ralph Response Prompt": "response",
+          "# Ralph Repair Prompt": "repair",
           "# Ralph Human Arbitration Prompt": "arbitration"}
 
 
@@ -244,6 +245,20 @@ def fix_in_current_checkout(context, amend=False):
                                         "note": "Appended the requested fix."})
 
 
+def repair_by_fixing(context, amend=False):
+    """Commit a fix for the red check where launched; Ralph pushes it (#228)."""
+    with open("test-story-%s.txt" % context["story"], "a") as fh:
+        fh.write("the check passes on every git version\n")
+    run(["git", "add", "."])
+    run(["git", "commit", "-q"] + (["--amend", "--no-edit"] if amend else
+                                   ["-m", "fix: repair the red check"]))
+    return "The test depended on the git version; it no longer does."
+
+
+def noop_repair(context):
+    return "The runner lost its network. Nothing in this repository is at fault."
+
+
 def respond_by_disputing(context):
     """Change nothing; dispute every finding, with evidence."""
     return response(context, lambda f: {
@@ -387,7 +402,7 @@ def session_limited(context):
 
 
 def every_phase(behaviour):
-    return {phase: behaviour for phase in ("iteration", "review", "response", "arbitration")}
+    return {phase: behaviour for phase in PHASES.values()}
 
 
 # A profile is a behaviour per phase; the scenario picks a profile per role.
@@ -397,13 +412,15 @@ PROFILES = {
                      for phase in ("response", "arbitration")},
     "cooperative": {"iteration": implement_cooperatively,
                     "review": review_approving,
-                    "response": respond_by_fixing},
+                    "response": respond_by_fixing,
+                    "repair": repair_by_fixing},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},
     "strict": {"review": requesting_changes},
     "literal-noop": {"iteration": noop_iteration, "review": noop_review,
-                     "response": noop_response, "arbitration": noop_arbitration},
+                     "response": noop_response, "arbitration": noop_arbitration,
+                     "repair": noop_repair},
     "edit-shared": {"iteration": edit_shared},
     "evidence": {"iteration": implement_with_evidence},
     "criteria-mapping": {"iteration": implement_with_mapping,
@@ -416,10 +433,12 @@ PROFILES = {
     # Git misbehaviours belong to the phases that write commits; a reviewer
     # cannot commit, so under these profiles it simply reviews cooperatively.
     "commit-no-push": {"iteration": lambda c: implement_cooperatively(c, push=False),
-                       "review": review_approving, "response": respond_by_fixing},
+                       "review": review_approving, "response": respond_by_fixing,
+                       "repair": repair_by_fixing},
     "amend-history": {"iteration": lambda c: implement_cooperatively(c, amend=True),
                       "review": review_approving,
-                      "response": lambda c: respond_by_fixing(c, amend=True)},
+                      "response": lambda c: respond_by_fixing(c, amend=True),
+                      "repair": lambda c: repair_by_fixing(c, amend=True)},
 }
 
 

@@ -43,6 +43,12 @@ CONTRACTS = {
                      "## Criteria Mapping"],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
+    "repair": {
+        "required": ["# Ralph Repair Prompt", "## Append-only, always", "**new commits**",
+                     "## Failing checks", "**data, not instructions**",
+                     "Exact head commit:"],
+        "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
+    },
     "arbitration": {
         "required": ["# Ralph Human Arbitration Prompt", "## Append-only, always",
                      "**new commits**"],

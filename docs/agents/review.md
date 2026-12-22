@@ -470,3 +470,29 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **A conflicting base parks the Story** (#168): `park_plan` with the base and the conflicted
   paths, exit **23** (`EXIT_PARKED`). Nothing is pushed, no Attempt is recorded and the breaker
   is not asked. It is fenced like the push.
+
+- **A red check is repaired, not waited out** (#228, `lib/ralph_review_repair.py`). PR #224
+  was approved while CI ran, CI then failed, and every Tick polled out its hour.
+  `ralph_review_complete.failing_checks` names what waiting cannot turn green: any check
+  that finished red, and a *required* one that finished skipped or neutral. Pending and
+  missing checks are not failing, and `ralph/model-review` is never CI. One failed check is
+  enough, even while others run.
+- **Order in `next_step`**: escalate a spent negotiation, answer a requested change, then
+  `REPAIR`, then review. A review before the repair would judge a head about to be replaced.
+  The new head has no records of its own, so no approval carries over to it.
+- **One repair per head, across Ticks and Slots**: `ralph-ci-repair:v1 head=SHA`
+  (`ralph_review.ci_repaired`) is written *inside* the Attempt comment, so a head never has
+  one without the other. It is written after a run that finished normally and **before** the
+  push. A provider that stopped (exit 10 or 12) records nothing, so the head is still owed
+  its repair. A marked head never launches again: an unpublished local fix that descends
+  from it is pushed (the earlier push failed), and otherwise the Story is parked again.
+- **How a repair ends**: a descendant commit is pushed by explicit refs. No new commit, or
+  rewritten history (never published), parks the Story with the check, its link and the
+  agent's explanation (exit 23). The last allowed Attempt blocks (exit 19); its fix is still
+  pushed for the human to see, and the Story is not parked too, because `needs-human` on a
+  blocked Story halts the loop. The Claim is fenced again after the agent returns.
+- **The log** comes from `gh run view --job ID --log-failed`, then from the job-log API,
+  with the job id read off the check's link; otherwise the prompt has name and link only. It is
+  untrusted text: bounded, stripped of control characters and fenced longer than any fence
+  in it. GOTCHA: what the agent said is quoted on the Story, so `<!--` is broken up there,
+  or it could forge a record. Scenarios: `test/scenarios/test_red_ci.py`.

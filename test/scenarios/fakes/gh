@@ -517,7 +517,23 @@ def cmd_repo(state, args):
 ROUTE_PREFIX = "repos/{owner}/{repo}/"
 
 
+def cmd_run(state, args):
+    """`gh run view --job ID --log-failed`: the world's `ci_log`, if any."""
+    if (args[:2] != ["view", "--job"] or args[3:] != ["--log-failed"]
+            or not args[2].isdigit()):
+        raise Unemulated("run %s" % " ".join(args))
+    job_log(state)
+
+
+def job_log(state):
+    if not state.get("ci_log"):
+        raise Refused("log not found")
+    sys.stdout.write(state["ci_log"])
+
+
 def cmd_api(state, args):
+    if re.fullmatch(r"repos/\{owner\}/\{repo\}/actions/jobs/\d+/logs", " ".join(args)):
+        return job_log(state)
     positional, opts = parse(args, ("--method", "--input", "--jq"), multi=("-f", "-F"),
                              bools=("--paginate",))
     if len(positional) != 1:
@@ -618,7 +634,7 @@ def post_review(state, pr, fields):
 
 
 COMMANDS = {"issue": cmd_issue, "pr": cmd_pr, "label": cmd_label,
-            "repo": cmd_repo, "api": cmd_api}
+            "repo": cmd_repo, "api": cmd_api, "run": cmd_run}
 
 
 def main(argv):

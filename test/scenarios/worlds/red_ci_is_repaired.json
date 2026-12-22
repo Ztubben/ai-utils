@@ -34,7 +34,7 @@
       }
     },
     "review": {
-      "wait_minutes": 0.1,
+      "wait_minutes": 2,
       "poll_seconds": 0.05
     }
   },
@@ -61,7 +61,8 @@
       }
     ],
     "ci_pending_reads": 3,
-    "ci_red_heads": 1
+    "ci_red_heads": 1,
+    "ci_log": "test\tRun\tAssertionError: git 2.43 orders refs differently\n"
   },
   "agents": {
     "implementation": "cooperative",
@@ -70,10 +71,5 @@
   "ticks": 2,
   "expect": {
     "1": "passing"
-  },
-  "known_defect": {
-    "story": "#228",
-    "invariant": "terminal-within-budget",
-    "why": "next_step answers WAIT for a check that finished red, so every Tick waits out its window."
   }
 }
