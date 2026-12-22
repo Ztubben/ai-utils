@@ -181,8 +181,14 @@ for the code it touches. Add a new learning here, in the file that owns it.
 
 - **The provider gets Ctrl-C back** (#178). The Tick runs `ralph --launch-agent` as a
   background job so it can answer an interrupt at once (`docs/agents/tick.md`), and a
-  non-interactive shell's background job starts with SIGINT ignored. The launcher keeps
-  that ignore -- it must outlive the operator's first Ctrl-C to report what the agent
-  did -- and `_run_process` restores SIGINT to the default in the provider's child
-  (`preexec_fn=_default_interrupt`). GOTCHA: a new launch path must do the same, or its
-  agent would ignore Ctrl-C under the Tick.
+  non-interactive shell's background job starts with SIGINT and SIGQUIT ignored. The
+  launcher keeps that ignore -- it must outlive the operator's first Ctrl-C to report what the agent
+  did -- and `_run_process` restores both to the default in the provider's child
+  (`preexec_fn=_default_interrupt`). Two more things hold there. **The provider inherits
+  every descriptor** (`close_fds=False`), fd 9 with the Slot lock above all: an agent that
+  outlives its launcher keeps the Slot, so the next Tick cannot reclaim the Claims it is
+  still working under. The price: a process the agent leaves running in the background may
+  hold the Slot too, and Ticks then report `already running` until it exits. **A TERM is
+  held until the provider has exited**, because the Tick releases the Claims once the
+  launcher is gone; `--launch-agent` then still reports the run (`term_after`), other
+  callers end as they would have. GOTCHA: launch providers only through `_run_process`.

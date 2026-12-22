@@ -6,6 +6,7 @@ there is work to do.  Idle GitHub time therefore costs no tokens at all.
 """
 import json
 import os
+import signal
 import sys
 import time
 
@@ -36,6 +37,7 @@ GONE = "gone"          # no marked pull request, or it is no longer open
 EXPIRED = "expired"    # the bounded window closed: Handoff and end the tick
 FAILED = "failed"      # a step did not complete; leave it for the next tick
 BLOCKED = "blocked"    # a model kept producing nothing usable: Attempts ran out
+STOPPED = "stopped"    # the tick was interrupted and asked the wait to end
 
 # The tick reads the ending as an exit code. Window expiry is its own code
 # because it is the one ending that obliges the caller to write a Handoff --
@@ -59,6 +61,9 @@ EXIT_BLOCKED = 19
 # backoff is there to stop hammering the API, not to sleep through the arrival
 # of the thing being waited for.
 MAX_POLL_SECONDS = 300
+
+# How often a sleeping wait looks up to see whether it was asked to stop.
+STOP_POLL_SECONDS = 0.2
 
 
 # A step can fail because the negotiation went wrong, or because the provider
@@ -194,7 +199,8 @@ class WaitPolicy:
 
 
 def await_review(policy, fetch, act, sleep, now, read_comments=None,
-                 read_protected=None, approvers=(), record_attempt=None):
+                 read_protected=None, approvers=(), record_attempt=None,
+                 stopping=lambda: False):
     """Poll durable state until the negotiation moves on or the window closes.
 
     ``fetch`` reads the pull request and ``read_comments`` the Story's recorded
@@ -209,6 +215,9 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
     returns True when it blocked the Story. Without it a model that keeps
     returning nothing usable is relaunched every poll of every window
     (autopilot_controller #72: 15 empty reviews).
+
+    ``stopping()`` says whether the tick was interrupted. It is asked between
+    steps only: a step publishes, labels or merges, and is never cut in half.
     """
     read_comments = read_comments or (lambda: [])
     read_protected = read_protected or (lambda pull_request: ())
@@ -233,6 +242,12 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
             if step not in (ESCALATE, ARBITRATE, COMPLETE, FINISH, HOLD):
                 invocations += 1
             ok, errors, retryable = act(step, pull_request)
+            if stopping() and not ok:
+                # Most likely the interrupt itself, which reached the agent
+                # too: no verdict on the step, and no Attempt to charge.
+                return WaitResult(STOPPED, errors=errors, polls=polls,
+                                  invocations=invocations,
+                                  elapsed=now() - started, retries=retries)
             if not ok and not retryable:
                 # Retrying a step that failed on its own terms every poll would
                 # spend an invocation each time; the next tick retries it once.
@@ -256,11 +271,17 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
                 return WaitResult(step, polls=polls, invocations=invocations,
                                   elapsed=now() - started, retries=retries)
             elapsed = now() - started
+        if stopping():
+            return WaitResult(STOPPED, polls=polls, invocations=invocations,
+                              elapsed=elapsed, retries=retries)
         if policy.expired(elapsed):
             return WaitResult(EXPIRED, errors=last_errors, polls=polls,
                               invocations=invocations, elapsed=elapsed,
                               retries=retries)
         sleep(policy.sleep_for(polls - 1, elapsed))
+        if stopping():
+            return WaitResult(STOPPED, polls=polls, invocations=invocations,
+                              elapsed=now() - started, retries=retries)
 
 
 def _load(path):
@@ -415,9 +436,19 @@ def _cmd_await(rest):
             sys.stderr.write("ralph: could not read the reviewed diff: %s\n" % exc)
             return ("(unknown -- the reviewed diff could not be read)",)
 
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
+
+    def sleep(seconds):
+        # In slices: a handler that returns lets `time.sleep` run on.
+        until = time.monotonic() + seconds
+        while not stop and time.monotonic() < until:
+            time.sleep(min(STOP_POLL_SECONDS, max(0, until - time.monotonic())))
+
     policy = WaitPolicy.from_config(validated.config)
     try:
-        result = await_review(policy, fetch=fetch, act=act, sleep=time.sleep,
+        result = await_review(policy, fetch=fetch, act=act, sleep=sleep,
+                              stopping=lambda: bool(stop),
                               now=time.monotonic, read_comments=read_comments,
                               read_protected=read_protected,
                               approvers=ralph_review_human.approvers_from(
@@ -430,6 +461,9 @@ def _cmd_await(rest):
         sys.stderr.write("REFUSED: await-review (%s)\n" % exc)
         return ralph_claim.EXIT_CLAIM_LOST
     number = story.get("number", "?")
+    if result.kind == STOPPED:
+        print("OK: stopped waiting on #%s; the next tick resumes it" % number)
+        return 128 + signal.SIGTERM
     if result.kind == EXPIRED:
         print("OK: review window closed after %.0fs on #%s (%d poll%s, %d "
               "invocation%s); a Handoff is due"

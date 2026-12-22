@@ -36,11 +36,13 @@ pure; `resolve` and `ensure` do the git work:
   ralph_slot.py ensure PATH [COMMITISH] provision/repair; print created|repaired|reused
   ralph_slot.py ceiling [CONFIG]        refuse (exit 2) a Slot over concurrency.max_slots
 """
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 SLOT_ENV = "RALPH_SLOT"
 SLOT_DIR_ENV = "RALPH_SLOT_DIR"
@@ -52,6 +54,7 @@ DEFAULT_SLOT = "1"
 SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 SLOT_SUFFIX = ".ralph-slot-"
 LOCK_NAME = "ralph-tick-slot-%s.lock"
+CLONE_ID_NAME = "ralph-clone-id"
 
 CREATED = "created"
 REPAIRED = "repaired"
@@ -182,6 +185,37 @@ def common_dir(cwd):
     if not found:
         return None
     return os.path.normpath(os.path.join(cwd, found))
+
+
+def clone_id(cwd, env):
+    """Which clone *cwd* belongs to, or None when that cannot be recorded.
+
+    A Slot lock excludes only the Ticks that open the same lock file, and
+    `<host>:<slot>` does not say which file that is: two clones on one host, or
+    two containers sharing a hostname, each run a Slot 1 of their own. So the
+    identity lives where the locks live, as a random token created on first
+    use. The directory's path is hashed in with it, because a copied clone
+    carries the token along."""
+    lock_dir = env.get(LOCK_DIR_ENV) or common_dir(cwd)
+    if not lock_dir:
+        return None
+    path = os.path.join(lock_dir, CLONE_ID_NAME)
+    try:
+        if not os.path.exists(path):
+            # Linked into place whole: two Slots may both be first.
+            with tempfile.NamedTemporaryFile("w", dir=lock_dir) as new:
+                new.write(os.urandom(16).hex())
+                new.flush()
+                try:
+                    os.link(new.name, path)
+                except FileExistsError:
+                    pass
+        with open(path) as fh:
+            token = fh.read()
+    except OSError:
+        return None
+    where = token + "\0" + os.path.realpath(lock_dir)
+    return hashlib.sha256(where.encode()).hexdigest()[:16]
 
 
 def main_worktree(cwd):

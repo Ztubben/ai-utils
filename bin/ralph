@@ -78,7 +78,7 @@ usage: ralph --init [CONFIG]
        ralph --claim-holder ISSUE
        ralph --fence-claim ISSUE [CONFIG]
        ralph --claimed-issues
-       ralph --reclaim-claims
+       ralph --reclaim-claims [LOCK_FD]
        ralph --feature-claim ISSUE_JSON [CONFIG]
        ralph --tooling-commit [CONFIG]
        ralph --tooling-copy COMMIT REPO
@@ -196,9 +196,12 @@ usage: ralph --init [CONFIG]
                           writes it makes with `gh` directly, which no
                           dispatcher fence can see (ADR-0008).
   --claimed-issues        Print issues held by other machines or Slots.
-  --reclaim-claims        Delete this Slot's own live Claims on origin, each by
-                          compare-and-swap from the id observed (#178). Run by
-                          the Tick once it holds the Slot lock, before selection.
+  --reclaim-claims [LOCK_FD]
+                          Delete this Slot's own live Claims on origin, each by
+                          compare-and-swap from the id observed (#178). Takes
+                          the Slot lock, and is refused while a Tick holds it;
+                          the Tick itself, which runs this before selection,
+                          passes the descriptor it holds the lock on.
   --feature-claim ISSUE_JSON [CONFIG]
                           Print the PRD whose Claim a unit of work on the issue
                           also holds (one Slot per Feature, unless

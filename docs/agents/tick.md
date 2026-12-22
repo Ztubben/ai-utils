@@ -69,25 +69,37 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (1) **Reclaim.** `reclaim_own_claims` runs `ralph --reclaim-claims` once the Slot's
   flock is held, after preflight and before the first selection in `work_backlog`.
   `ralph_claim.reclaimable(who, observed, now)` returns every
-  *live* lease whose holder is exactly `<host>:<slot>` (another Slot on this host, the
-  same Slot number on another machine, and an expired lease of our own -- left to
+  *live* lease whose holder is exactly `<host>:<slot>` and whose `clone` is this one
+  (another Slot on this host, the same Slot number on another machine or in another
+  clone, a lease that names no clone, and an expired lease of our own -- left to
   the ordinary takeover -- are untouched). Each delete is `release_plan` from the id
   observed, never retried: a ref that moved belongs to whoever moved it. Each one is
   logged (`reclaimed Claim for #N ...`); any failure (origin unreachable, a moved
   ref) is logged as `could not reclaim ...; continuing` and selection runs exactly as
-  before. **Why the lock makes it safe:** every child of a Tick inherits fd 9,
-  including the `work_backlog` subshell a Tick-only kill orphans, so while any
+  before. An unreadable lease is mentioned but is no failure: it is most likely
+  another Slot's, released since the listing. **Why the lock makes it safe:** every
+  child of a Tick inherits fd 9, including the `work_backlog` subshell a Tick-only
+  kill orphans and the agent itself (`docs/agents/agents.md`), so while any
   process of this Slot is alive the new Tick cannot take the lock and never reaches
   the reclaim; holding it proves a live lease naming this Slot is a leftover.
+  The lock file belongs to one clone, though, and `<host>:<slot>` does not name it: two
+  clones on a host, or containers sharing a hostname, both run a Slot 1. Hence `clone`
+  in the lease (`ralph_slot.clone_id`): a random token kept beside the lock files, hashed
+  with their directory so a copied clone differs. `ralph --reclaim-claims` run by hand
+  takes the lock itself and is refused while it is held; the Tick passes it fd 9.
   (2) **An uninterruptible release.** `work_backlog` and `reconcile_with_claim`
-  install `trap_unit_signals`: the EXIT trap is `release_on_exit`, which ignores INT
-  and TERM before `release_story_claim`, and its children (`--release-claim`, its
+  install `trap_unit_signals`: the EXIT trap is `release_on_exit`, which ignores INT,
+  QUIT and TERM before `release_story_claim`, and its children (`--release-claim`, its
   `git push`) inherit the ignore, so a repeated Ctrl-C or TERM cannot strand a
   Claim. The Tick starts each unit in a background shell (`run_unit`) so Bash can
   run the Tick's trap during `wait`. The trap records the first signal and sends
   TERM to the active unit's PID, including when the original signal targeted the
   Tick PID alone. The Tick waits through release before ending, skips the
-  remaining passes, and exits 130 for INT or 143 for TERM.
+  remaining passes, and exits 130 for INT, 131 for QUIT or 143 for TERM.
+  Where the handler depends on something a child has just produced -- the Claims'
+  object ids, the long child's pid -- `defer_unit_signals` / `resume_unit_signals` note a
+  signal and act on it once that is recorded; `--claim-unit` itself ignores signals, so
+  a Claim it pushed is always reported.
   (3) **Say so at once.** The first INT/TERM runs `unit_interrupted`, which first
   ignores both signals, then logs `interrupted; releasing Claim for #S and Feature
   #F, please wait` (or `interrupted; no Claim to release`), then waits for the
@@ -99,15 +111,19 @@ for the code it touches. Add a new learning here, in the file that owns it.
   SIGINT, so the launcher outlives the first Ctrl-C and keeps waiting for its
   agent, and `ralph_agent._run_process` restores SIGINT to the default in the
   provider's child (`preexec_fn`), so the agent sees Ctrl-C as it did in the
-  foreground (Claude Code still needs its second Ctrl-C). The shorter foreground
-  children (`gh`, `--await-review`) still delay the line until they exit; a Python
-  one dies on the first Ctrl-C at once. Covered by `test_reclaim.py` (pure
+  foreground (Claude Code still needs its second Ctrl-C). The review
+  wait runs through `run_long` too, but may have an hour left, so the handler TERMs it
+  (`LONG_STOPPABLE`): it ends from its sleep at once, and otherwise when the step it is in
+  (a review, a merge) is done. The other foreground children still delay the line until
+  they exit: `gh`, and the arbitration and completion passes, an agent of theirs included.
+  Covered by `test_reclaim.py` (pure
   selection; the CLI on a real remote, a moved ref, an unreachable origin; real
   Ticks: SIGKILL then a new Tick, a Tick-only kill leaving the lock held, another
   Slot's lease left alone, ordering before selection, a reclaim failure, a second
   INT/TERM during the release for Story work and for arbitration, and the line
   appearing while the agent still runs and before any push, for both Tick-only
-  and process-group signals).
+  and process-group signals) and `test_reclaim_safety.py` (the windows in which a
+  reclaim or a release must wait).
 
 - **Mutations are fenced on the caller's Claim** (#139, ADR-0008). A Slot that has lost
   its Claim can no longer change the issue. When `RALPH_SLOT` is set and the subcommand

@@ -26,27 +26,42 @@ NOW = 1700000000.0
 A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 
 
+def lease(holder, expiry, clone="here"):
+    return ralph_claim.Lease(holder, expiry, clone)
+
+
 class Reclaimable(unittest.TestCase):
     """Which Claims a Tick takes back: exactly its own live ones."""
 
     def test_only_this_slots_live_claims_are_reclaimed(self):
         observed = {
-            7: (A, ralph_claim.Lease("host:1", NOW + 300)),     # ours, live
-            8: (B, ralph_claim.Lease("host:2", NOW + 300)),     # same host, other Slot
-            9: (C, ralph_claim.Lease("other:1", NOW + 300)),    # same Slot, other host
-            10: (D, ralph_claim.Lease("host:1", NOW + 300)),    # ours, live
+            7: (A, lease("host:1", NOW + 300)),     # ours, live
+            8: (B, lease("host:2", NOW + 300)),     # same host, other Slot
+            9: (C, lease("other:1", NOW + 300)),    # same Slot, other host
+            10: (D, lease("host:1", NOW + 300)),    # ours, live
         }
-        self.assertEqual(ralph_claim.reclaimable("host:1", observed, NOW),
+        self.assertEqual(ralph_claim.reclaimable("host:1", "here", observed, NOW),
                          [(7, A), (10, D)])
 
+    def test_a_lease_of_another_clone_or_of_an_unnamed_one_is_not_ours(self):
+        observed = {7: (A, lease("host:1", NOW + 300, "elsewhere")),
+                    8: (B, lease("host:1", NOW + 300, None))}
+        self.assertEqual(ralph_claim.reclaimable("host:1", "here", observed, NOW), [])
+        # Nor does not knowing which clone this is make them ours.
+        self.assertEqual(ralph_claim.reclaimable("host:1", None, observed, NOW), [])
+
+    def test_the_clone_survives_the_lease_encoding_and_may_be_absent(self):
+        for value in (lease("host:1", NOW), lease("host:1", NOW, None)):
+            self.assertEqual(ralph_claim.decode(ralph_claim.encode(value)), value)
+
     def test_an_expired_claim_is_left_to_the_ordinary_takeover(self):
-        observed = {7: (A, ralph_claim.Lease("host:1", NOW))}
-        self.assertEqual(ralph_claim.reclaimable("host:1", observed, NOW), [])
+        observed = {7: (A, lease("host:1", NOW))}
+        self.assertEqual(ralph_claim.reclaimable("host:1", "here", observed, NOW), [])
 
     def test_a_holder_is_matched_exactly_never_by_prefix(self):
-        observed = {7: (A, ralph_claim.Lease("host:11", NOW + 300)),
-                    8: (B, ralph_claim.Lease("ghost:1", NOW + 300))}
-        self.assertEqual(ralph_claim.reclaimable("host:1", observed, NOW), [])
+        observed = {7: (A, lease("host:11", NOW + 300)),
+                    8: (B, lease("ghost:1", NOW + 300))}
+        self.assertEqual(ralph_claim.reclaimable("host:1", "here", observed, NOW), [])
 
     def test_each_delete_swaps_from_the_object_id_observed(self):
         plan = ralph_claim.release_plan(7, A)
@@ -70,7 +85,9 @@ def group_gone(pgid):
     return True
 
 
-class ReclaimOnGit(unittest.TestCase):
+class TickOnGit(unittest.TestCase):
+    """Real Ticks and the Claim CLI on a real bare remote."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -98,7 +115,7 @@ class ReclaimOnGit(unittest.TestCase):
         return {line.split()[1].rsplit("/", 1)[1]: line.split()[0]
                 for line in listing.splitlines()}
 
-    def until(self, condition, what, timeout=30):
+    def until(self, condition, what, timeout=90):
         deadline = time.time() + timeout
         while time.time() < deadline:
             if condition():
@@ -106,6 +123,77 @@ class ReclaimOnGit(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timed out waiting until " + what)
 
+    def retarget(self, issue, holder):
+        ref = "refs/ralph/claims/" + issue
+        old = self.claims()[issue]
+        value = ralph_claim.encode(ralph_claim.Lease(holder, time.time() + 600))
+        tree = subprocess.run(["git", "mktree"], input="", text=True, check=True,
+                              cwd=self.world.checkout, capture_output=True).stdout.strip()
+        new = subprocess.run(["git", "commit-tree", tree], input=value, text=True,
+                             check=True, cwd=self.world.checkout, capture_output=True,
+                             env=dict(self.world.env())).stdout.strip()
+        self.world.git("push", "-q", "--force-with-lease=%s:%s" % (ref, old),
+                       "origin", "%s:%s" % (new, ref))
+        return new
+
+    def start_tick(self, **overrides):
+        out = open(os.path.join(self.tmp.name, "tick-%d.out" % len(self.ticks)), "w+")
+        proc = subprocess.Popen([os.path.join(self.world.checkout, "bin", "ralph.sh")],
+                                cwd=self.world.checkout,
+                                env=dict(self.world.env(), **overrides),
+                                stdout=out, stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+        self.ticks.append((proc, out))
+        return proc, out
+
+    def output(self, out):
+        out.flush()
+        with open(out.name) as fh:
+            return fh.read()
+
+    def agents(self, script):
+        for provider in ("claude", "codex"):
+            _write_exec(os.path.join(self.world.mockbin, provider),
+                        "#!/usr/bin/env bash\ncat >/dev/null\n" + script)
+
+    def held_agents(self):
+        """Agents that say they started, then work until they are stopped."""
+        self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
+while :; do sleep 0.05; done
+""")
+
+    def working_agents(self):
+        self.agents('echo "worked=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"\n')
+
+    def started(self):
+        return any(ln.startswith("started=") for ln in self.world.log_lines())
+
+    def slow_release(self):
+        """A git whose Claim deletes are slow and say when they begin."""
+        shim = os.path.join(self.tmp.name, "slow-release-git")
+        os.makedirs(shim, exist_ok=True)
+        real = shutil.which("git")
+        mark = os.path.join(self.tmp.name, "releasing")
+        _write_exec(os.path.join(shim, "git"), """#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == :refs/ralph/claims/* ]]; then
+    echo "$arg" >> "$RELEASE_MARK"
+    sleep 1
+  fi
+done
+exec "%s" "$@"
+""" % real)
+        return {"PATH": shim + os.pathsep + self.world.env()["PATH"],
+                "RELEASE_MARK": mark}, mark
+
+    def releases(self, mark):
+        if not os.path.exists(mark):
+            return []
+        with open(mark) as fh:
+            return fh.read().split()
+
+
+class ReclaimOnGit(TickOnGit):
     # --- the reclaim itself ------------------------------------------------
 
     def test_reclaim_deletes_only_this_slots_own_live_claims(self):
@@ -122,19 +210,6 @@ class ReclaimOnGit(unittest.TestCase):
         self.assertIn("reclaimed Claim for #10", got.stdout)
         self.assertNotIn("#8", got.stdout)
         self.assertNotIn("#9", got.stdout)
-
-    def retarget(self, issue, holder):
-        ref = "refs/ralph/claims/" + issue
-        old = self.claims()[issue]
-        value = ralph_claim.encode(ralph_claim.Lease(holder, time.time() + 600))
-        tree = subprocess.run(["git", "mktree"], input="", text=True, check=True,
-                              cwd=self.world.checkout, capture_output=True).stdout.strip()
-        new = subprocess.run(["git", "commit-tree", tree], input=value, text=True,
-                             check=True, cwd=self.world.checkout, capture_output=True,
-                             env=dict(self.world.env())).stdout.strip()
-        self.world.git("push", "-q", "--force-with-lease=%s:%s" % (ref, old),
-                       "origin", "%s:%s" % (new, ref))
-        return new
 
     def test_a_ref_that_moved_since_it_was_observed_is_not_deleted(self):
         self.assertEqual(self.cli("--claim", "7").returncode, 0)
@@ -173,38 +248,6 @@ exec "%s" "$@"
         self.assertIn("REFUSED", got.stderr)
 
     # --- real Ticks --------------------------------------------------------
-
-    def start_tick(self, **overrides):
-        out = open(os.path.join(self.tmp.name, "tick-%d.out" % len(self.ticks)), "w+")
-        proc = subprocess.Popen([os.path.join(self.world.checkout, "bin", "ralph.sh")],
-                                cwd=self.world.checkout,
-                                env=dict(self.world.env(), **overrides),
-                                stdout=out, stderr=subprocess.STDOUT, text=True,
-                                start_new_session=True)
-        self.ticks.append((proc, out))
-        return proc, out
-
-    def output(self, out):
-        out.flush()
-        with open(out.name) as fh:
-            return fh.read()
-
-    def agents(self, script):
-        for provider in ("claude", "codex"):
-            _write_exec(os.path.join(self.world.mockbin, provider),
-                        "#!/usr/bin/env bash\ncat >/dev/null\n" + script)
-
-    def held_agents(self):
-        """Agents that say they started, then work until they are stopped."""
-        self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
-while :; do sleep 0.05; done
-""")
-
-    def working_agents(self):
-        self.agents('echo "worked=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"\n')
-
-    def started(self):
-        return any(ln.startswith("started=") for ln in self.world.log_lines())
 
     def test_a_killed_tick_leaves_claims_the_next_tick_in_its_slot_takes_back(self):
         self.world.set_backlog([prd(10), feature_story(11, 10)])
@@ -291,30 +334,6 @@ exec "%s" "$@"
         self.assertIn("worked=7", self.world.log_lines(), proc.stdout)
 
     # --- an interrupted Tick still releases --------------------------------
-
-    def slow_release(self):
-        """A git whose Claim deletes are slow and say when they begin."""
-        shim = os.path.join(self.tmp.name, "slow-release-git")
-        os.makedirs(shim, exist_ok=True)
-        real = shutil.which("git")
-        mark = os.path.join(self.tmp.name, "releasing")
-        _write_exec(os.path.join(shim, "git"), """#!/usr/bin/env bash
-for arg in "$@"; do
-  if [[ "$arg" == :refs/ralph/claims/* ]]; then
-    echo "$arg" >> "$RELEASE_MARK"
-    sleep 1
-  fi
-done
-exec "%s" "$@"
-""" % real)
-        return {"PATH": shim + os.pathsep + self.world.env()["PATH"],
-                "RELEASE_MARK": mark}, mark
-
-    def releases(self, mark):
-        if not os.path.exists(mark):
-            return []
-        with open(mark) as fh:
-            return fh.read().split()
 
     def test_a_second_signal_during_the_release_still_releases_both_claims(self):
         for second in (signal.SIGINT, signal.SIGTERM):

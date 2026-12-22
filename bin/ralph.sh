@@ -311,22 +311,29 @@ run_iteration() {
   # the implementation model: a resume or a retry runs the model the story was
   # assigned, never whatever the config now defaults to. Best-effort -- if the
   # story cannot be fetched the launcher falls back to the committed defaults.
-  local story_file
-  story_file="$(mktemp)"
+  #
+  # Three temp files, checked: an agent started on a prompt that was cut short
+  # (a full disk, say) would work without knowing its Story.
+  local story_file prompt_file out_file
+  if ! { story_file="$(mktemp)" && UNIT_FILES+=("$story_file") &&
+         prompt_file="$(mktemp)" && UNIT_FILES+=("$prompt_file") &&
+         out_file="$(mktemp)" && UNIT_FILES+=("$out_file") &&
+         printf '%s' "$prompt" >"$prompt_file"; }; then
+    remove_unit_files
+    log "cannot write the prompt for #$issue (is the temp directory full?)"
+    return "$RC_LAUNCH_UNAVAILABLE"
+  fi
   local story_arg=()
   if gh issue view "$issue" --json number,title,labels,body,state >"$story_file" 2>/dev/null; then
     story_arg=(--story "$story_file")
   fi
 
   # In the background, so an interrupt is answered at once (#178, `run_long`).
-  local prompt_file out_file
-  prompt_file="$(mktemp)" out_file="$(mktemp)"
-  printf '%s' "$prompt" >"$prompt_file"
   rc=0
   run_long "$prompt_file" "$out_file" \
     "$RALPH_BIN" --launch-agent implementation "$RALPH_CONFIG" "${story_arg[@]}" || rc=$?
   out="$(cat "$out_file")"
-  rm -f "$story_file" "$prompt_file" "$out_file"
+  remove_unit_files
   [[ -n "$out" ]] && printf '%s\n' "$out"
 
   # Session-limit takes priority over the done-signal: a truncated run is never
@@ -507,8 +514,11 @@ await_review() {
     rm -f "$story_file"
     return 0
   fi
-  "$RALPH_BIN" --await-review "$story_file" "$RALPH_CONFIG" || rc=$?
-  rm -f "$story_file"
+  UNIT_FILES+=("$story_file")
+  LONG_STOPPABLE=yes
+  run_long /dev/null "" "$RALPH_BIN" --await-review "$story_file" "$RALPH_CONFIG" || rc=$?
+  LONG_STOPPABLE=""
+  remove_unit_files
   return "$rc"
 }
 
@@ -918,6 +928,7 @@ tick() {
   # Relay even a signal sent to the Tick PID alone, then wait for the unit
   # to release its Claims before ending the Tick (#178).
   trap 'interrupt_tick 130' INT
+  trap 'interrupt_tick 131' QUIT
   trap 'interrupt_tick 143' TERM
   run_unit work_backlog "$base_branch" || rc=$?
   if tick_interrupted "$rc"; then return "$TICK_SIGNAL"; fi
@@ -929,6 +940,7 @@ tick() {
   # --- unpark pass: a human answered a parked Story between ticks (#111) ---
   "$RALPH_BIN" --unpark-stories 2>/dev/null \
     || log "could not check parked Stories for a human answer; continuing"
+  if tick_interrupted; then return "$TICK_SIGNAL"; fi
   return "$rc"
 }
 
@@ -960,7 +972,7 @@ run_unit() {
   if (( TICK_SIGNAL != 0 )); then
     # A trapped signal can have interrupted the first wait. Keep waiting
     # through repeated signals until the unit's EXIT trap has finished.
-    trap '' INT TERM
+    trap '' INT QUIT TERM
     wait "$UNIT_PID" 2>/dev/null || true
     rc="$TICK_SIGNAL"
   fi
@@ -970,7 +982,7 @@ run_unit() {
 
 # Whether the Tick was signaled or its unit returned an interrupt status.
 tick_interrupted() {
-  if (( TICK_SIGNAL == 0 )) && [[ "${1:-}" == 130 || "${1:-}" == 143 ]]; then
+  if (( TICK_SIGNAL == 0 )) && [[ "${1:-}" =~ ^(130|131|143)$ ]]; then
     TICK_SIGNAL="$1"
   fi
   (( TICK_SIGNAL != 0 )) || return 1
@@ -1043,7 +1055,11 @@ take_unit_claims() {
   # `-`: the issue is read under its own Claim, never before it (#140) -- a
   # Slot that loses the race reads nothing, and one paused on that read holds
   # the Claim. An unreadable issue exits 3 holding only its own Claim.
-  out="$("$RALPH_BIN" --claim-unit "$issue" - "$RALPH_CONFIG")" || rc=$?
+  # A signal waits until the Claims taken are adopted below: they are on origin
+  # before this shell knows their object ids, so nothing could release them.
+  # The command ignores signals for the same reason.
+  defer_unit_signals
+  out="$(trap '' INT QUIT TERM; exec "$RALPH_BIN" --claim-unit "$issue" - "$RALPH_CONFIG")" || rc=$?
   while read -r number oid; do
     [[ -z "$number" ]] && continue
     if [[ "$number" == "$issue" ]]; then
@@ -1055,6 +1071,7 @@ take_unit_claims() {
       FEATURE_CLAIM_ISSUE="$number" FEATURE_CLAIM_OID="$oid"
     fi
   done <<<"$out"
+  resume_unit_signals
   if (( rc == 0 )); then
     start_claim_heartbeat
     return 0
@@ -1088,15 +1105,18 @@ claim_lost() {
 # Take back every live Claim on origin this Slot's own identity holds (#178).
 # Runs once the Slot's flock is held and before the first selection:
 # the lock proves no other process of this Slot is alive -- every child of a
-# Tick inherits fd 9, an orphaned `work_backlog` subshell included, and while
-# one exists this Tick never gets here -- so such a lease is one an aborted or
-# killed Tick left behind. Selection offers Stories this Slot holds, but
-# `--claim-unit` refuses to take a live Claim. The Slot then skips its own
-# Story and every sibling until the lease runs out.
+# Tick inherits fd 9, an orphaned `work_backlog` subshell and an agent that
+# outlived its launcher included, and while one exists this Tick never gets
+# here -- so such a lease is one an aborted or killed Tick left behind. The
+# lock is this clone's, so only this clone's leases are taken. fd 9 is handed
+# over because the command refuses to run without the lock.
+# Selection offers Stories this Slot holds, but `--claim-unit` refuses to take
+# a live Claim. The Slot then skips its own Story and every sibling until the
+# lease runs out.
 # Best-effort: a failure is logged, and the stale Claim simply expires.
 reclaim_own_claims() {
   local out line rc=0
-  out="$("$RALPH_BIN" --reclaim-claims 2>&1)" || rc=$?
+  out="$("$RALPH_BIN" --reclaim-claims 9 2>&1)" || rc=$?
   while IFS= read -r line; do
     [[ -n "$line" ]] && log "${line#REFUSED: }"
   done <<<"$out"
@@ -1147,19 +1167,21 @@ release_story_claim() {
 # A unit of work's signal handling (#178). `work_backlog` and
 # `reconcile_with_claim` both install it with `trap_unit_signals`.
 #
-# The first INT or TERM says at once what it is about to release -- before it
+# The first INT, QUIT or TERM says at once what it is about to release -- before it
 # waits for the agent or pushes anything to origin -- because the silence while
 # the agent wound down and the release reached origin is what made operators
-# press Ctrl-C again. From then on INT and TERM are ignored, and the children
+# press Ctrl-C again. From then on all three are ignored, and the children
 # the release starts (`ralph --release-claim`, its `git push`) inherit that, so
 # a repeated Ctrl-C or TERM can no longer cut the release short and strand a
 # Claim until it expires. A trap only runs once the foreground child exits, so
 # the agent, the one child that can run for a long time, is waited on in the
 # background (`run_long`): `wait` returns as soon as a trapped signal arrives.
-# The handler then waits the agent out before the EXIT trap releases.
-LONG_CHILD=""
+# The handler then waits the agent out before the EXIT trap releases. A review
+# wait (LONG_STOPPABLE) may have an hour left, so it is asked to stop, which it
+# does at its next safe point.
+LONG_CHILD="" LONG_STOPPABLE="" LONG_OUTPUT=""
 unit_interrupted() {
-  trap '' INT TERM
+  trap '' INT QUIT TERM
   local held=""
   [[ -n "${CLAIM_ISSUE:-}" ]] && held="Claim for #$CLAIM_ISSUE"
   if [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]]; then
@@ -1172,16 +1194,29 @@ unit_interrupted() {
     log "interrupted; no Claim to release"
   fi
   if [[ -n "$LONG_CHILD" ]]; then
+    if [[ -n "$LONG_STOPPABLE" ]]; then
+      kill -TERM "$LONG_CHILD" 2>/dev/null || true
+    fi
     wait "$LONG_CHILD" 2>/dev/null || true
     LONG_CHILD=""
+    # What the agent said still belongs in the Tick's log.
+    if [[ -n "$LONG_OUTPUT" ]]; then cat "$LONG_OUTPUT" || true; fi
   fi
   exit "$1"
+}
+
+# Temp files of the unit's current step, removed when the step ends or the unit
+# does, whichever comes first.
+UNIT_FILES=()
+remove_unit_files() {
+  (( ${#UNIT_FILES[@]} == 0 )) || rm -f "${UNIT_FILES[@]}"
+  UNIT_FILES=()
 }
 
 # A reconciliation unit failed with exit $1: log $2 and go on to the next --
 # unless it was interrupted, which returns 1 so the pass stops there.
 unit_failed() {
-  if [[ "$1" == 130 || "$1" == 143 ]] || (( TICK_SIGNAL != 0 )); then
+  if [[ "$1" =~ ^(130|131|143)$ ]] || (( TICK_SIGNAL != 0 )); then
     (( TICK_SIGNAL != 0 )) || TICK_SIGNAL="$1"
     return 1
   fi
@@ -1189,30 +1224,53 @@ unit_failed() {
 }
 
 release_on_exit() {
-  trap '' INT TERM
+  trap '' INT QUIT TERM
+  remove_unit_files
   release_story_claim
 }
 
 trap_unit_signals() {
   trap 'release_on_exit' EXIT
-  trap 'unit_interrupted 143' TERM
-  trap 'unit_interrupted 130' INT
+  resume_unit_signals
 }
 
-# Run a long child in the background and wait on it, so a trapped INT or TERM
+# Between these two a signal is only noted, and acted on at the second: for a
+# step whose outcome the handler has to know -- a child's pid, a Claim's object
+# id -- and that a signal could otherwise separate from recording it.
+UNIT_SIGNAL=0
+defer_unit_signals() {
+  trap '(( UNIT_SIGNAL )) || UNIT_SIGNAL=143' TERM
+  trap '(( UNIT_SIGNAL )) || UNIT_SIGNAL=131' QUIT
+  trap '(( UNIT_SIGNAL )) || UNIT_SIGNAL=130' INT
+}
+resume_unit_signals() {
+  trap 'unit_interrupted 143' TERM
+  trap 'unit_interrupted 131' QUIT
+  trap 'unit_interrupted 130' INT
+  (( UNIT_SIGNAL == 0 )) || unit_interrupted "$UNIT_SIGNAL"
+}
+
+# Run a long child in the background and wait on it, so a trapped signal
 # reaches `unit_interrupted` at once instead of once the child has exited.
 # stdin and the combined output are files ($1, $2): a background job would
-# otherwise read /dev/null. A background job of a non-interactive shell ignores
-# SIGINT, so the launcher survives the operator's first Ctrl-C and keeps waiting
-# for its agent; the agent itself gets the default back (`ralph_agent`) and sees
+# otherwise read /dev/null; with no output file ("") it writes to the Tick's log
+# as it goes. A background job of a non-interactive shell ignores SIGINT, so the
+# launcher survives the operator's first Ctrl-C and keeps waiting for its agent; the agent itself gets the default back (`ralph_agent`) and sees
 # Ctrl-C exactly as it did in the foreground.
 run_long() {
   local input="$1" output="$2" rc=0
   shift 2
-  "$@" <"$input" >"$output" 2>&1 &
+  defer_unit_signals
+  if [[ -n "$output" ]]; then
+    "$@" <"$input" >"$output" 2>&1 &
+  else
+    "$@" <"$input" &
+  fi
   LONG_CHILD=$!
+  LONG_OUTPUT="$output"
+  resume_unit_signals
   wait "$LONG_CHILD" || rc=$?
-  LONG_CHILD=""
+  LONG_CHILD="" LONG_OUTPUT=""
   return "$rc"
 }
 
