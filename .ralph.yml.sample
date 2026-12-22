@@ -84,6 +84,9 @@ review:
   # then a human. Exhausting them moves that Story alone to state:blocked and
   # requests a native GitHub review from notify.github, with both sides' arguments
   # summarized on the pull request.
+  # Each human decision (Approve or Request changes) starts a fresh budget, so the
+  # fix a person asked for is judged by the Review Agent instead of coming straight
+  # back to them. Models that keep disagreeing never restart the count.
   # Unrelated Stories keep running; whether the loop as a whole halts stays
   # limits.circuit_breaker's decision, which the newly blocked Story counts toward.
   max_rounds: 3        # default: 3 (two responses)

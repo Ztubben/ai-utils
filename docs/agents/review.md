@@ -237,6 +237,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   a human answering a finding directly before escalation is recorded, and the next fresh
   round must not re-litigate what a human already settled. `_author` therefore reads
   `user.login` (REST) as well as `author.login` (`gh --json`).
+  (6) **A human decision starts a fresh budget** (#227). A deadlock has by definition spent
+  the budget, so counting every round ever recorded escalated the human's own fix again at
+  once, never reviewed (#168 / PR #221), and made the human the reviewer of every later
+  commit. `rounds_disputed` is the one count: request-changes reviews after the latest
+  recorded arbitration, either decision, native or marker (`since_arbitration`), and after
+  the latest approving review (#168). Models that keep disagreeing reset nothing, so they
+  still reach a human after `max_rounds` reviews. Only the count restarts: `rounds_spent`,
+  `next_round`, `previous_findings` and `unsettled` still read the whole record, so round
+  numbers never repeat. After an arbitration the notice names the rounds since it.
 - `lib/ralph_review_human.py` is human arbitration through GitHub's own controls (#58,
   PRD #42): pure `human_decision(pr) -> Decision|None`, `approval_for(comments, head)`,
   `approval_plan`, `reopen_plan`, `arbitration_prompt`, plus live
@@ -443,8 +452,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   patch, and None equals nothing. (6) `protected_approval` lifts the control-plane hold only
   for the paths listed in `protected`, only while an `APPROVED` arbitration of the head it
   names is on record too (`gate_for` resolves it), and never stands in for the review half. (7) The round
-  limit is counted by `rounds_disputed`, which restarts at an approving review or a human
-  Approve; `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
+  limit is counted by `rounds_disputed`, which restarts at an approving review or any human
+  decision (#227); `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
   starts at the merge base (`at_own_change`), or a head that fell behind would show the base's
   newer changes reversed. A mock `git` that drives a window to completion must therefore
   answer `ls-remote origin refs/heads/...` and `merge-base`. (9) `update` refuses (1) without a

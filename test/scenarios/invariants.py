@@ -10,7 +10,10 @@ the bare remote, so every new scenario gets every invariant for free.
   invocation-limit          model invocations per Story stay within
                             limits.max_attempts + 2 * review.max_rounds
                             (one implementation run per Attempt, one review
-                            and one response per Negotiation Round)
+                            and one response per Negotiation Round), plus
+                            2 * review.max_rounds per human arbitration (the
+                            last review of a budget is not answered, which
+                            pays for the arbitration's own run)
   branch-only-grows         every branch head descends from the head it had
                             after the previous Tick
   empty-runs-never-count    a run with no output or zero usage never backs a
@@ -158,16 +161,22 @@ def one_response_per_round(obs):
 
 
 def invocation_limit(obs):
-    limit = obs.max_attempts + 2 * obs.max_rounds
     found = []
     for story in obs.stories():
+        # Distinct decisions: a Loop that acted on one twice is a runaway, and
+        # must not raise its own limit by recording it again.
+        decisions = len({record.get("review") for record
+                         in ralph_review.arbitrations(story["comments"])
+                         if record.get("decision")})
+        limit = obs.max_attempts + 2 * obs.max_rounds * (1 + decisions)
         calls = obs.agent_calls(story=story["number"])
         if len(calls) > limit:
             found.append(Violation(
                 "invocation-limit",
                 "#%s launched %d model invocations; limit %d "
-                "(max_attempts %d + 2 x max_rounds %d)"
-                % (story["number"], len(calls), limit, obs.max_attempts, obs.max_rounds),
+                "(max_attempts %d + 2 x max_rounds %d x (1 + %d arbitrations))"
+                % (story["number"], len(calls), limit, obs.max_attempts,
+                   obs.max_rounds, decisions),
                 [{k: c.get(k) for k in ("tool", "phase", "profile", "head", "round")}
                  for c in calls]))
     return found

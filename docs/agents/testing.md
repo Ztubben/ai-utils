@@ -142,7 +142,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Ticks). No scenario declares them. Records are read with `ralph_review`'s own parsers over
   every commit object the remote ever received (`cat-file --batch-all-objects`, so a squashed,
   deleted branch's heads still count). The invocation limit is `limits.max_attempts + 2 *
-  review.max_rounds`, read from the world's `.ralph.yml`. `test_invariants.py` holds one
+  review.max_rounds`, plus `2 * review.max_rounds` per distinct human arbitration (#227), read from the world's `.ralph.yml`. `test_invariants.py` holds one
   hand-built violating world per invariant -- add one with any new invariant.
   Negotiation profiles (#89): reviewers `cooperative` (approve), `strict-once` (request changes in
   round 1, then approve), `strict` (uphold F-1 every round); implementation `cooperative` (fix

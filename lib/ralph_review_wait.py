@@ -184,7 +184,8 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # both spend an invocation on the same disagreement.  Counted on the Story
     # rather than on the pull request, so a Story's budget is its own however
     # many Stories preceded it in the same Feature -- and only since the last
-    # approval, which settled whatever the rounds before it were about.
+    # approving review or human decision, which ended the disagreement the
+    # rounds before it were about.
     spent = ralph_review.rounds_disputed(comments)
     if max_rounds is not None and spent >= max_rounds:
         return ESCALATE
