@@ -126,7 +126,8 @@ class HandBuiltWorld(unittest.TestCase):
 
     def test_a_conflict_allows_only_the_invocations_it_can_need(self):
         self.log(phase="conflict", role="implementation", base="b" * 40, round=None)
-        for _ in range(3 + 2 * 2 + 2):
+        seen = invariants.Observation(self.world, {}, False)
+        for _ in range(seen.max_attempts + 2 * seen.max_rounds + 2):
             self.log(phase="iteration", role="implementation", head=None, round=None)
         self.assertEqual(self.red(), [])
         self.log(phase="iteration", role="implementation", head=None, round=None)
