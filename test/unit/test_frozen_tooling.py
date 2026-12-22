@@ -382,18 +382,6 @@ class SelfHostedTicksRunFrozenTooling(unittest.TestCase):
         self.assertTrue(agent, proc.stdout)
         self.assertTrue(all(ln.endswith("ralph=" + frozen) for ln in agent), agent)
 
-    def test_a_main_failing_preflight_is_refused_naming_commit_and_step(self):
-        w = self.world()
-        w.set_backlog([ready_story()])
-        broken = w.merge_to_main("schema/ralph.schema.json", "not json\n",
-                                 "a schema nobody can read")
-        proc = w.tick()
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("Tooling Commit %s fails preflight at the config check" % broken,
-                      proc.stdout)
-        self.assertFalse([ln for ln in w.log_lines() if ln.startswith("gh issue edit")])
-        self.assertFalse([ln for ln in w.log_lines() if " ralph=" in ln])
-
 
 class FrozenCopiesAreBounded(unittest.TestCase):
     """#147: after an upgrade, the old copy goes once no tick runs from it."""
@@ -485,11 +473,6 @@ class SelfHostedTicksFallBackToLastKnownGood(unittest.TestCase):
         with open(os.path.join(w.checkout, ".git", "ralph-tooling", "last-known-good")) as fh:
             return fh.read().strip()
 
-    def test_a_commit_that_passes_preflight_is_last_known_good(self):
-        w = self.world()
-        self.assertEqual(w.tick().returncode, 0)
-        self.assertEqual(self.lkg(w), w.rev("origin/main"))
-
     def test_a_failing_main_runs_last_known_good_and_works_the_backlog(self):
         w = self.world()
         good = w.rev("origin/main")
@@ -534,6 +517,7 @@ class SelfHostedTicksFallBackToLastKnownGood(unittest.TestCase):
 
     def test_with_no_last_known_good_a_failing_main_is_refused(self):
         w = self.world()
+        w.set_backlog([ready_story()])
         bad = w.merge_to_main(*BREAK_SCHEMA)
         proc = w.tick()
         self.assertEqual(proc.returncode, 2, proc.stdout)
@@ -541,6 +525,8 @@ class SelfHostedTicksFallBackToLastKnownGood(unittest.TestCase):
                       "is no Last-Known-Good" % bad, proc.stdout)
         self.assertFalse(os.path.exists(os.path.join(w.checkout, ".git", "ralph-tooling",
                                                      "last-known-good")))
+        self.assertFalse([ln for ln in w.log_lines() if ln.startswith("gh issue edit")])
+        self.assertFalse([ln for ln in w.log_lines() if " ralph=" in ln])
 
     def test_a_last_known_good_that_fails_too_is_refused_naming_both(self):
         w = self.world()

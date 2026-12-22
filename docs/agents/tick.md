@@ -30,10 +30,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **A Claim expires unless renewed** (#137, ADR-0008). `expired(lease, now)` and
   `heartbeat_interval(ttl)` are pure: a lease is over the instant its `expiry` is
   *reached*, and a Claim is renewed at `claim_ttl / 5` (the ADR's ten minutes, every
-  two), so four renewals may be lost before it lapses. `--renew-claim ISSUE OID
-  [CONFIG]` swaps a fresh expiry in from the last-seen id and prints the new one;
-  `--heartbeat-claim ISSUE OID [CONFIG]` does that on every interval and prints every
-  id it swaps to. `--claim` now *takes over* a Claim whose expiry has passed, by
+  two), so four renewals may be lost before it lapses. `--renew-claims
+  CONFIG ISSUE OID...` swaps a fresh expiry in from the last-seen id and prints the new
+  one; `--heartbeat-claims CONFIG ISSUE OID...` does that on every interval and prints
+  every id it swaps to. `--claim` now *takes over* a Claim whose expiry has passed, by
   compare-and-swap from the id it observed it at, so a crashed or suspended Slot
   releases its issue within one lease and two Slots taking over at once still yield
   one winner; `--claimed-issues` leaves expired Claims out for the same reason. The
@@ -222,23 +222,24 @@ for the code it touches. Add a new learning here, in the file that owns it.
   by is `.ralph.yml`'s in the cwd (`_fence_ttl`), falling back to the schema
   default. Before #181 every fenced subcommand pushed a renewal and a Tick launched
   `bin/ralph` once per Claim operation; now one unit of work costs one process per
-  step whatever it holds: `--claim-unit ISSUE -` takes the issue's and, for
+  step whatever it holds: `--claim-unit ISSUE` takes the issue's and, for
   a Feature Story, the PRD's Claim (prints `ISSUE OID` per Claim, exits 2 having
   claimed nothing or 3 -- unreadable issue, or `PRD -` -- with the issue's Claim
-  still held for the usual release). GOTCHA: the Tick passes `-`, so the issue is
+  still held for the usual release). GOTCHA: the issue is
   read with `gh issue view` *after* its own Claim lands, as `claim_story_feature`
   did: a Slot that loses the race reads nothing, and #140's reconciliation
   scenarios pause a Slot on that read expecting it to hold the Claim. Reading it
-  first (an `ISSUE_JSON` file, the hand/test form) left no Claim to race or expire
+  first would leave no Claim to race or expire
   at that pause. `--heartbeat-claims CONFIG
   ISSUE OID...` renews both (a lost one is dropped, the rest go on),
   `--release-claim ISSUE OID...` releases each in order and prints the issues
   released, and `--renew-claims` backs `fence_reconciliation_claim`. Lease reads are
   local first (`_leases`: the Slot wrote its own leases, so it fetches only on a
   miss, every missing object in one fetch) and `--claimed-issues`/`--remote-claims`
-  read every Claim with one `ls-remote`, one fetch and one `git show`. The single-
-  Claim forms (`--claim`, `--heartbeat-claim`, `--feature-claim`, ...) remain for
-  hand use and the tests. Measured with `strace -f` over
+  read every Claim with one `ls-remote`, one fetch and one `git show`. `--claim`,
+  `--verify-claim` and `--claimed-issues` remain for hand use and the tests; the
+  single-Claim renew and heartbeat forms and `--feature-claim` had no caller and are
+  gone (#182). Measured with `strace -f` over
   `test_needs_human_parks_one_story`: 1315 processes spawned before, 950 after
   (pushes 34 → 15, fetches 24 → 5); the pre-#133 tree spawns 454 by the same count,
   most of the rest being the scenario fakes' own Claim snapshots per write.
@@ -273,8 +274,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `--check-config`, *before* `begin_story` can label anything — that tick left #48 stranded in
   `state:in-progress`. Every knob is an env var so
   tests/superprojects override without editing the script. Covered by
-  `test/bats/orchestration.bats` (bats is required by `test/run.sh`) AND
-  `test/unit/test_orchestrate.py` (driving the
+  `test/unit/test_orchestrate.py`, and for the completion pass after an early end (#120) and
+  the checkout order by `test/bats/orchestration.bats` (both driving the
   script against mock `claude`/`gh`/`git` on PATH via `$RALPH_LOG` + a stateful `gh issue list`
   queue that pops one backlog fixture per call to simulate stories completing).
 - **The Slot a tick runs in** (#134, ADR-0008, PRD #133). `lib/ralph_slot.py` decides it;
@@ -293,8 +294,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   detach+sync. Covered by `test/unit/test_slot.py` (pure decisions, plus the real
   `bin/ralph.sh` on real git in the self-hosted world, which is the only thing that can show
   a worktree, an untouched operator checkout, and a mid-merge Slot told apart from a
-  mid-merge checkout), the lock and mid-merge cases in `test/bats/orchestration.bats` /
-  `test/bats/story_branch.bats`, and the Slot-shaped mock `git` in both tick harnesses.
+  mid-merge checkout), the mid-merge cases in `test/bats/story_branch.bats`, and the Slot-shaped mock `git` in both tick harnesses.
   GOTCHAS: (1) the lock is `<git-common-dir>/ralph-tick-slot-<N>.lock`, in the **common**
   directory, because every worktree of one clone must agree on it; two ticks in the same
   Slot still serialize, and Slot 2 is not blocked by Slot 1. `RALPH_LOCK_DIR` still
@@ -356,7 +356,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   old copy then runs as it always did (a Superproject pinning a pre-freeze ai-utils). (6)
   `ralph_agent.TOOLING_BIN` (the launcher's own `bin/`) is put
   first on every agent's `PATH`, for every adapter and role. Covered by
-  `test/unit/test_frozen_tooling.py` and `test/bats/frozen_tooling.bats` (self-hosted, real
+  `test/unit/test_frozen_tooling.py` (self-hosted, real
   git), and the scenario worlds `pointer_drift` (`mount_ai_utils: moved`: the checkout
   under the pin cannot select work, and the pin still runs) and
   `pointer_pin_fails_preflight` (`broken-pin`).
@@ -538,9 +538,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **One Slot per Feature** (#141, ADR-0008). A Feature Story's unit of work --
   an Iteration, a review wait, an arbitration -- also holds its PRD's Claim
   while `concurrency.feature_exclusive` is on (default true). The pure decision
-  is `ralph_claim.feature_claim(issue, exclusive)` (`ralph --feature-claim
-  ISSUE_JSON [CONFIG]` prints the PRD, or nothing for an Orphan Story, a PRD, or
-  exclusivity lifted). The Tick's `take_unit_claims` (`--claim-unit`, #181) takes
+  is `ralph_claim.feature_claim(issue, exclusive)` (the PRD, or None for an
+  Orphan Story, a PRD, or exclusivity lifted). The Tick's `take_unit_claims` (`--claim-unit`, #181) takes
   it right after the Story's own Claim, keeping it in `FEATURE_CLAIM_*`, renewed by
   the same one heartbeat (`--heartbeat-claims`); `release_story_claim` releases the Story's Claim first and the
   PRD's last, and `fence_reconciliation_claim` renews both. Losing the PRD race,

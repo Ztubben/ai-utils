@@ -462,7 +462,7 @@ notify:
         self.assertEqual(recorded["verdict"], "request_changes")
         self.assertEqual([f["id"] for f in recorded["findings"]], ["F-3"])
 
-    def test_the_reviewing_process_is_handed_no_github_credential(self):
+    def test_the_reviewing_process_is_read_only_and_handed_no_credential(self):
         self._provider("claude", self.review(model="claude-opus-5"))
         self._gh()
 
@@ -472,14 +472,7 @@ notify:
         # The tick's own environment carries both; the reviewer sees neither.
         self.assertIn("claude GH_TOKEN=<unset> GITHUB_TOKEN=<unset>", calls)
         self.assertNotIn("secret-token", calls)
-
-    def test_the_reviewing_process_cannot_write_to_the_checkout(self):
-        self._provider("claude", self.review(model="claude-opus-5"))
-        self._gh()
-
-        proc, calls = self.run_round()
-
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # Nor can it write to the checkout.
         launch = next(line for line in calls.splitlines()
                       if line.startswith("claude --"))
         self.assertIn("--safe-mode", launch)
@@ -793,30 +786,6 @@ class ADisputedHeadIsJudgedAgain(unittest.TestCase):
         return [{"body": ralph_review.result_record(judged)},
                 {"body": ralph_review.response_record(answer)}]
 
-    def test_an_answered_head_is_reviewed_again(self):
-        agent = Recorder(output=json.dumps(dict(fixture("valid-inline.json"),
-                                                round=2)))
-
-        result = ralph_review_round.conduct(
-            story(), self.reviewed(), "# Ralph Review Context v1\n",
-            launch=agent.launch, publish=agent.publish,
-            comments=self.answered())
-
-        self.assertTrue(result.ok, result.errors)
-        self.assertEqual(result.kind, ralph_review_round.PUBLISHED)
-        self.assertEqual(result.round_no, 2)
-        self.assertEqual(len(agent.published), 1)
-
-    def test_an_unanswered_reviewed_head_still_spends_nothing(self):
-        agent = Recorder()
-
-        result = ralph_review_round.conduct(
-            story(), self.reviewed(), "# Ralph Review Context v1\n",
-            launch=agent.launch, publish=agent.publish, comments=[])
-
-        self.assertEqual(result.kind, ralph_review_round.ALREADY_REVIEWED)
-        self.assertEqual(agent.prompts, [])
-
     def late(self, category):
         result = dict(fixture("cross-cutting.json"), head=HEAD, round=2)
         result["findings"] = [dict(result["findings"][0], id="F-7",
@@ -847,6 +816,8 @@ class ADisputedHeadIsJudgedAgain(unittest.TestCase):
             comments=self.answered())
 
         self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.kind, ralph_review_round.PUBLISHED)
+        self.assertEqual(result.round_no, 2)
         self.assertEqual(len(agent.published), 1)
 
     def test_a_second_review_of_the_same_head_is_not_owed_a_third(self):

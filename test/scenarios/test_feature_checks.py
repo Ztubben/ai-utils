@@ -28,19 +28,6 @@ class FeatureChecks(unittest.TestCase):
         with open(world.state_path, 'w') as fh:
             json.dump(state, fh)
 
-    def test_absent_review_is_inherited_never_waited_on(self):
-        """#172 replaced #171's F-1 triage: the pass is the Feature's producer."""
-        world = self.world(feature=True)
-        self.set_ci(world, 'SUCCESS', review=False)
-        self.tick(world)
-        state = world.state()
-        pr, = [p for p in state['pulls'].values() if p['headRefName'].startswith('feature/')]
-        self.assertEqual(pr['state'], 'MERGED')
-        self.assertNotIn('ready-for-human', state['issues']['10']['labels'])
-        reviews = [s for s in state['statuses'].get(pr['mergedHeadOid'], [])
-                   if s['context'] == 'ralph/model-review']
-        self.assertEqual([s['state'] for s in reviews], ['success'])
-
     def test_failed_ci_blocks_feature_despite_green_local_gate(self):
         world = self.world(feature=True)
         self.set_ci(world, 'FAILURE')

@@ -2,11 +2,9 @@
 # Orchestration tests for the Ralph tick loop (US-011, ADR-0002/0004).
 #
 # These drive bin/ralph.sh against a fake binary for every provider plus mocked
-# `gh` and `git` on PATH. bats is auto-detected by test/run.sh; the same contract
-# is also exercised by the stdlib-unittest gate test/unit/test_orchestrate.py
-# (the executed gate where bats is not installed), which additionally covers
-# selecting each provider adapter from the model catalog (#45) and role
-# alternation across newly started stories (#47).
+# `gh` and `git` on PATH. They cover the completion pass and the checkout at
+# iteration start; selection, session limits, launch failures and promotion are
+# test/unit/test_orchestrate.py's, which drives the same script (#182).
 
 setup() {
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -182,185 +180,11 @@ teardown() {
   fi
 }
 
-# How many agent iterations the tick launched, whichever provider ran.
-agent_calls() {
-  grep -cE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null || true
-}
-
 # A story issue in `gh --json` shape. $1=number $2=state $3=type(default afk).
 story() {
   local n="$1" state="$2" type="${3:-afk}"
   printf '{"number":%d,"title":"Story %d","labels":[{"name":"type:%s"},{"name":"prio:1"},{"name":"state:%s"}],"body":"## Acceptance Criteria\\n- [ ] x\\n\\nParent: None\\nDepends on: None\\n","state":"OPEN"}' \
     "$n" "$n" "$type" "$state"
-}
-
-@test "an overlapping tick in the same slot exits immediately" {
-  echo "[$(story 7 ready)]" > "$SP/ghq/0.json"
-  exec 8>"$SP/.git/ralph-tick-slot-1.lock"
-  flock -n 8
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  flock -u 8
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"already running in slot 1"* ]]
-  ! grep -qE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null
-}
-
-@test "resume-first: an in-progress story is resumed before ready work" {
-  echo "[$(story 5 in-progress),$(story 7 ready)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(agent_calls)" -eq 1 ]
-  grep -q 'action=resume issue=5' "$RALPH_LOG"
-}
-
-@test "works multiple eligible stories in sequence" {
-  # Queue: dry-run -> freshness -> dry-run -> freshness -> dry-run(no-work)
-  echo "[$(story 7 ready),$(story 8 ready)]" > "$SP/ghq/0.json"
-  echo "[$(story 7 ready),$(story 8 ready)]" > "$SP/ghq/1.json"
-  echo "[$(story 8 ready)]" > "$SP/ghq/2.json"
-  echo "[$(story 8 ready)]" > "$SP/ghq/3.json"
-  echo "[]" > "$SP/ghq/4.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(agent_calls)" -eq 2 ]
-}
-
-@test "session-limit exhaustion checkpoints via Handoff and ends cleanly" {
-  echo "[$(story 5 in-progress)]" > "$SP/ghq/0.json"
-  story 5 in-progress > "$SP/ghq/story.json"
-  RALPH_AGENT_EXIT=91 run bash -c "cd '$SP' && RALPH_AGENT_EXIT=91 '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(agent_calls)" -eq 1 ]
-  grep -q 'issue comment 5' "$RALPH_LOG"
-  [[ "$output" == *"session limit"* ]]
-}
-
-@test "current claude session-limit wording ends the tick without retrying" {
-  # #65: the CLI signals the limit only in its output, with an ordinary failure
-  # exit code rather than the legacy 91. One launch, then a Handoff.
-  echo "[$(story 5 in-progress)]" > "$SP/ghq/0.json"
-  story 5 in-progress > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && RALPH_AGENT_EXIT=1 RALPH_AGENT_EMIT=\"You've hit your session limit · resets 9pm (Europe/Stockholm)\" '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(grep -c '^claude ' "$RALPH_LOG")" -eq 1 ]
-  grep -q 'issue comment 5' "$RALPH_LOG"
-  [[ "$output" == *"session limit"* ]]
-}
-
-@test "legacy usage-limit marker still ends the tick" {
-  echo "[$(story 5 in-progress)]" > "$SP/ghq/0.json"
-  story 5 in-progress > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && RALPH_AGENT_EMIT='Claude usage limit reached.' '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(grep -c '^claude ' "$RALPH_LOG")" -eq 1 ]
-  grep -q 'issue comment 5' "$RALPH_LOG"
-}
-
-# Point $RALPH_CLI at a `ralph` that has lost one subcommand; everything else
-# delegates to the real bin/ralph. $2=hide it from --help too (what the tick's
-# preflight reads). lib/schema/prompts are linked beside it because bin/ralph
-# and read_base_branch resolve them relative to their own location.
-break_subcommand() {
-  local sub="$1" hide="${2:-false}" home="$SP/fakehome"
-  mkdir -p "$home/bin"
-  local shared
-  for shared in lib schema prompts; do
-    [[ -e "$home/$shared" ]] || ln -s "$REPO_ROOT/$shared" "$home/$shared"
-  done
-  cat >"$home/bin/ralph" <<EOF
-#!/usr/bin/env bash
-if [[ "\$1" == "$sub" ]]; then
-  echo "ralph: unknown command: $sub" >&2
-  exit 2
-fi
-out="\$("$REPO_ROOT/bin/ralph" "\$@")"; rc=\$?
-if $hide && [[ "\$1" == "--help" || "\$1" == "-h" || -z "\${1:-}" ]]; then
-  printf '%s\n' "\$out" | grep -vF -- "$sub"
-else
-  printf '%s\n' "\$out"
-fi
-exit "\$rc"
-EOF
-  chmod +x "$home/bin/ralph"
-  export RALPH_CLI="$home/bin/ralph"
-}
-
-@test "a ralph missing --launch-agent refuses to tick before labelling a story" {
-  break_subcommand --launch-agent true
-  echo "[$(story 7 ready)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"--launch-agent"* ]]
-  [[ "$output" == *"refusing to tick"* ]]
-  ! grep -qE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null
-  ! grep -q 'gh issue edit' "$RALPH_LOG" 2>/dev/null
-}
-
-@test "a launcher that cannot run an agent ends the tick instead of spinning" {
-  break_subcommand --launch-agent
-  echo "[$(story 5 in-progress)]" > "$SP/ghq/0.json"
-  echo "[$(story 5 in-progress)]" > "$SP/ghq/1.json"
-  echo "[]" > "$SP/ghq/2.json"
-  story 5 in-progress > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"ending tick"* ]]
-  ! grep -qE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null
-  [ "$(grep -c 'ralph: resume #5' <<<"$output")" -eq 1 ]
-}
-
-@test "halt on needs-human without launching an iteration" {
-  # The circuit breaker's mark: needs-human on a state:blocked story (#114).
-  printf '[{"number":9,"title":"S","labels":[{"name":"type:afk"},{"name":"prio:1"},{"name":"state:blocked"},{"name":"needs-human"}],"body":"## Acceptance Criteria\\n- [ ] x\\n\\nParent: None\\nDepends on: None\\n","state":"OPEN"},%s]' "$(story 10 ready)" > "$SP/ghq/0.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"halt"* ]]
-  ! grep -qE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null
-}
-
-@test "start moves a ready story to state:in-progress before iterating" {
-  echo "[$(story 7 ready afk)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  grep -q 'gh issue edit 7 --add-label state:in-progress --remove-label state:ready' "$RALPH_LOG"
-}
-
-@test "resume does not re-label an already in-progress story" {
-  echo "[$(story 5 in-progress afk)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  ! grep -q 'gh issue edit' "$RALPH_LOG"
-}
-
-@test "a green AFK story opens a marked PR and enters In Review" {
-  echo "[$(story 7 ready afk)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  story 7 in-progress afk > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && RALPH_AGENT_EMIT=RALPH-STORY-COMPLETE '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(agent_calls)" -eq 1 ]
-  grep -q 'gh pr create.*ralph-managed-pr:v1' "$RALPH_LOG"
-  grep -q 'state:in-review' "$RALPH_LOG"
-  ! grep -q 'gh pr merge' "$RALPH_LOG"
-  ! grep -q 'gh issue close 7' "$RALPH_LOG"
-}
-
-@test "a green HIL story opens a marked PR and enters In Review" {
-  echo "[$(story 5 in-progress hil)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  story 5 in-progress hil > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && RALPH_AGENT_EMIT=RALPH-STORY-COMPLETE '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  grep -q 'gh pr create' "$RALPH_LOG"
-  grep -q 'ralph-managed-pr:v1' "$RALPH_LOG"
-  grep -q 'state:in-review' "$RALPH_LOG"
-  ! grep -q 'state:awaiting-bench' "$RALPH_LOG"
-  ! grep -q 'gh pr merge' "$RALPH_LOG"
-  ! grep -q 'gh issue close' "$RALPH_LOG"
 }
 
 # -- Completion pass (ADR-0006, US-029) --
@@ -382,35 +206,6 @@ EOF
   cat > "$SP/ghq/merged-prs.json" <<'EOF'
 [{"number":111,"body":"<!-- ralph-managed-pr:v1 -->\n\nRefs #11\n","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","statusCheckRollup":[{"context":"ralph/model-review","state":"SUCCESS"}]}]
 EOF
-}
-
-@test "tick with an eligible PRD runs the completion pass end-to-end" {
-  mock_feature_checks
-  # Queue 0: no stories (dry-run → no-work)
-  echo "[]" > "$SP/ghq/0.json"
-  # Queue 1: backlog with eligible PRD #10 (ready-features scan)
-  echo "[$(prd 10),$(story 11 ready afk | sed 's/"state":"OPEN"/"state":"CLOSED"/;s/Parent: None/Parent: #10/')]" \
-    > "$SP/ghq/1.json"
-  # Queue 2: the same backlog again -- --complete-feature reads it to check
-  # the Feature's HIL Stories before integrating (PRD #69).
-  cp "$SP/ghq/1.json" "$SP/ghq/2.json"
-  # issue view returns the PRD for --complete-feature
-  prd 10 > "$SP/ghq/story.json"
-  # Mock make for gating steps
-  cat >"$MB/make" <<'MKEOF'
-#!/usr/bin/env bash
-echo "make $*" >> "$RALPH_LOG"
-exit 0
-MKEOF
-  chmod +x "$MB/make"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"no eligible work"* ]]
-  [[ "$output" == *"completion pass"* ]]
-  # The completion pass should invoke gh pr create + gh pr merge + gh issue close
-  grep -q 'gh pr create' "$RALPH_LOG"
-  grep -q 'gh pr merge' "$RALPH_LOG"
-  grep -q 'gh issue close 10' "$RALPH_LOG"
 }
 
 # #120: the story loop ends early far more often than it runs dry (a Story
@@ -460,18 +255,6 @@ MKEOF
   [[ "$output" == *"eligible PRD #10"* ]]
 }
 
-@test "tick with no eligible PRD behaves exactly as today" {
-  # Queue 0: no stories (dry-run → no-work)
-  echo "[]" > "$SP/ghq/0.json"
-  # Queue 1: no eligible PRDs (ready-features scan returns empty)
-  echo "[]" > "$SP/ghq/1.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"no eligible work"* ]]
-  ! grep -q 'gh pr create' "$RALPH_LOG" 2>/dev/null
-  ! grep -q 'complete-feature' "$RALPH_LOG" 2>/dev/null
-}
-
 @test "the Story's own branch is fetched and checked out at iteration start" {
   echo "[$(story 7 ready)]" > "$SP/ghq/0.json"
   echo "[]" > "$SP/ghq/1.json"
@@ -488,15 +271,4 @@ MKEOF
   [ -n "$fetch" ] && [ -n "$checkout" ] && [ -n "$agent" ]
   [ "$fetch" -lt "$checkout" ] && [ "$checkout" -lt "$agent" ]
   ! grep -q '^git reset --hard' "$RALPH_LOG"
-}
-
-@test "a partial iteration (no done-signal) is not promoted" {
-  echo "[$(story 7 ready afk)]" > "$SP/ghq/0.json"
-  echo "[]" > "$SP/ghq/1.json"
-  story 7 ready afk > "$SP/ghq/story.json"
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  [ "$status" -eq 0 ]
-  [ "$(agent_calls)" -eq 1 ]
-  ! grep -q 'gh pr merge' "$RALPH_LOG"
-  ! grep -q 'gh pr create' "$RALPH_LOG"
 }

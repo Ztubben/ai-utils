@@ -213,17 +213,13 @@ class SlotTest(unittest.TestCase):
 
 
 class TheTickProvisionsItsSlot(SlotTest):
-    def test_a_first_tick_creates_the_slot_as_a_worktree(self):
+    def test_a_first_tick_creates_the_slot_and_a_later_one_reuses_it(self):
         w = self.world()
         self.assertFalse(os.path.exists(w.slot()))
         proc = self.ticked(w)
         self.assertIn("slot 1: created %s" % w.slot(), proc.stdout)
         self.assertIn(w.slot(), w.worktrees())
         self.assertTrue(os.path.isfile(os.path.join(w.slot(), ".ralph.yml")))
-
-    def test_a_later_tick_reuses_the_slot(self):
-        w = self.world()
-        self.ticked(w)
         created = w.git_dir_of(w.slot())
         proc = self.ticked(w)
         self.assertIn("slot 1: reused %s" % w.slot(), proc.stdout)
@@ -250,16 +246,19 @@ class TheTickProvisionsItsSlot(SlotTest):
         self.assertIn("slot 1: repaired %s" % w.slot(), proc.stdout)
         self.assertIn(w.slot(), w.worktrees())
 
-    def test_a_second_slot_gets_its_own_worktree_and_lock(self):
+    def test_a_second_slot_under_the_ceiling_works_in_its_own_worktree_and_lock(self):
         w = self.world()
         self.addCleanup(lambda: shutil.rmtree(w.slot("2"), ignore_errors=True))
         w.merge_to_main(".ralph.yml", "concurrency:\n  max_slots: 2\n", "a burst ceiling")
         self.ticked(w)
+        w.set_backlog([ready_story()])
         proc = self.ticked(w, RALPH_SLOT="2")
         self.assertIn("slot 2: created %s" % w.slot("2"), proc.stdout)
         self.assertIn(w.slot(), w.worktrees())
         self.assertIn(w.slot("2"), w.worktrees())
         self.assertTrue(os.path.exists(w.lock("2")))
+        self.assertTrue([ln for ln in w.log_lines() if ln.startswith("gh issue edit")],
+                        proc.stdout)
 
 
 class TheOperatorsCheckoutIsLeftAlone(SlotTest):
@@ -299,36 +298,13 @@ class TheOperatorsCheckoutIsLeftAlone(SlotTest):
                           w.tree_of(w.checkout)), before, proc.stdout)
         self.assertNotIn("start #7", proc.stdout)
 
-    def test_a_mid_merge_checkout_no_longer_stops_a_tick(self):
-        w = self.world()
-        w.set_backlog([ready_story(7)])
-        with open(os.path.join(w.common(), "MERGE_HEAD"), "w") as fh:
-            fh.write(w.head_of(w.checkout) + "\n")
-        proc = self.ticked(w)
-        self.assertNotIn("refusing to tick", proc.stdout)
-        self.assertIn("start #7", proc.stdout)
-
-    def test_a_mid_merge_slot_is_still_refused_naming_the_cause(self):
-        w = self.world()
-        self.ticked(w)
-        with open(os.path.join(w.git_dir_of(w.slot()), "MERGE_HEAD"), "w") as fh:
-            fh.write(w.head_of(w.slot()) + "\n")
-        proc = w.tick()
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("mid-merge", proc.stdout)
-        self.assertIn("refusing to tick", proc.stdout)
-        self.assertIn(w.slot(), proc.stdout)
-
 
 class TheTickLockIsPerSlot(SlotTest):
-    def test_the_lock_file_is_in_the_git_common_directory(self):
-        w = self.world()
-        self.ticked(w)
-        self.assertTrue(os.path.exists(w.lock()), os.listdir(w.common()))
 
     def test_an_overlapping_tick_in_the_same_slot_exits_immediately(self):
         w = self.world()
         self.ticked(w)
+        self.assertTrue(os.path.exists(w.lock()), os.listdir(w.common()))
         w.set_backlog([ready_story(7)])
         held = open(w.lock(), "w")
         self.addCleanup(held.close)
@@ -339,6 +315,7 @@ class TheTickLockIsPerSlot(SlotTest):
         self.assertIn("already running", proc.stdout)
         self.assertIn("slot 1", proc.stdout)
         self.assertNotIn("start #7", proc.stdout)
+        self.assertFalse([ln for ln in w.log_lines() if " ralph=" in ln])
 
 
 class TheSlotStartsDetached(SlotTest):
@@ -353,13 +330,6 @@ class TheSlotStartsDetached(SlotTest):
         proc = self.ticked(w)
         self.assertIn("slot 1: detached", proc.stdout)
         self.assertIsNone(w.branch_of(w.slot()))
-
-    def test_a_branch_a_crashed_tick_held_can_be_checked_out_elsewhere(self):
-        w = self.world()
-        w.set_backlog([ready_story(7)])
-        self.ticked(w)
-        w.set_backlog([])
-        self.ticked(w)
         # Detached, the Slot holds no branch: the operator can take it.
         w.git("checkout", "-q", "ralph/7-s7")
         self.assertEqual(w.branch_of(w.checkout), "ralph/7-s7")
@@ -458,14 +428,6 @@ class TheTickHonoursTheSlotCeiling(SlotTest):
         self.assertFalse(self.edits(w), w.log_lines())
         self.assertFalse([ln for ln in w.log_lines() if " ralph=" in ln])
 
-    def test_a_slot_under_the_committed_ceiling_works_the_backlog(self):
-        w = self.world()
-        self.addCleanup(lambda: shutil.rmtree(w.slot("2"), ignore_errors=True))
-        w.merge_to_main(".ralph.yml", "concurrency:\n  max_slots: 2\n", "a burst ceiling")
-        w.set_backlog([ready_story()])
-        proc = self.ticked(w, RALPH_SLOT="2")
-        self.assertTrue(self.edits(w), proc.stdout)
-
     def test_the_ceiling_is_the_committed_one_not_the_checkouts(self):
         # The operator raising the ceiling in their own checkout lifts nothing:
         # the Tick reads the config its Slot was reset to, the base's.
@@ -478,12 +440,6 @@ class TheTickHonoursTheSlotCeiling(SlotTest):
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn("concurrency.max_slots", proc.stdout)
         self.assertFalse(self.edits(w), w.log_lines())
-
-    def test_slot_one_runs_under_the_default_ceiling(self):
-        w = self.world()
-        w.set_backlog([ready_story()])
-        proc = self.ticked(w)
-        self.assertTrue(self.edits(w), proc.stdout)
 
 
 if __name__ == "__main__":

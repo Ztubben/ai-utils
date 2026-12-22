@@ -227,21 +227,6 @@ class FeatureClaims(unittest.TestCase):
     def test_lifting_exclusivity_takes_only_the_storys_own_claim(self):
         self.assertIsNone(ralph_claim.feature_claim(feature_story(11, 10), False))
 
-    def test_the_cli_reads_the_story_and_the_configs_rule(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            story = os.path.join(tmp, "story.json")
-            with open(story, "w") as fh:
-                json.dump(feature_story(11, 10), fh)
-            lifted = os.path.join(tmp, "lifted.yml")
-            with open(FULL_CONFIG) as src, open(lifted, "w") as fh:
-                fh.write(src.read() + "concurrency:\n  feature_exclusive: false\n")
-            for config, expected in ((FULL_CONFIG, "10"), (lifted, "")):
-                with self.subTest(config=config):
-                    proc = subprocess.run([RALPH, "--feature-claim", story, config],
-                                          text=True, capture_output=True)
-                    self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertEqual(proc.stdout.strip(), expected)
-
 
 class ClaimsOnGit(unittest.TestCase):
     def setUp(self):
@@ -308,10 +293,15 @@ class ClaimsOnGit(unittest.TestCase):
         # #181: the Tick's bookkeeping for one unit of work is one process per
         # step, however many Claims the unit holds (a Feature Story: two).
         config = os.path.join(self.world.checkout, ".ralph.yml")
-        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)), config)
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         taken = self.pairs(got.stdout)
         self.assertEqual([n for n, _ in taken], ["11", "10"])
+        # The issue was read, and only under its own Claim (#140's ordering):
+        # this gh refuses to answer before that Claim is on origin.
+        with open(os.path.join(bindir, "calls")) as fh:
+            self.assertIn("issue view 11", fh.read())
         for number, oid in taken:
             self.assertEqual(self.world.git("ls-remote", "origin",
                                             "refs/ralph/claims/" + number).split()[0], oid)
@@ -327,7 +317,7 @@ class ClaimsOnGit(unittest.TestCase):
 
     def test_a_unit_whose_prd_is_held_elsewhere_keeps_only_its_own_claim(self):
         self.assertEqual(self.cli("--claim", "10", slot="2").returncode, 0)
-        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        got = self.cli_with_gh(self.fake_gh(feature_story(11, 10)), "--claim-unit", "11")
         self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
         self.assertIn(HOST + ":2", got.stderr)
         (own, oid), prd_line = self.pairs(got.stdout)
@@ -357,20 +347,10 @@ class ClaimsOnGit(unittest.TestCase):
                               text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=30)
 
-    def test_a_unit_reads_its_issue_only_under_its_own_claim(self):
-        # #181 (#140's ordering): `-` reads the issue with `gh issue view` after
-        # its own Claim is taken, so a Slot paused on that read holds the Claim.
-        bindir = self.fake_gh(feature_story(11, 10))
-        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
-        self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual([n for n, _ in self.pairs(got.stdout)], ["11", "10"])
-        with open(os.path.join(bindir, "calls")) as fh:
-            self.assertIn("issue view 11", fh.read())
-
     def test_a_unit_whose_issue_cannot_be_read_keeps_only_its_own_claim(self):
         bindir = self.fake_gh(feature_story(11, 10))
         os.unlink(os.path.join(bindir, "story.json"))
-        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        got = self.cli_with_gh(bindir, "--claim-unit", "11")
         self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
         self.assertIn("cannot tell which Feature #11 belongs to", got.stderr)
         (own, oid), = self.pairs(got.stdout)
@@ -378,20 +358,14 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/10"), "")
         self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
 
-    def test_a_unit_that_loses_its_own_claim_reads_nothing(self):
+    def test_a_unit_that_loses_its_own_claim_reads_and_claims_nothing(self):
         self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
         bindir = self.fake_gh(feature_story(11, 10))
-        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
-        self.assertEqual(got.returncode, 2, got.stdout)
-        self.assertFalse(os.path.exists(os.path.join(bindir, "calls")))
-
-    def test_a_unit_that_loses_its_own_claim_claims_nothing(self):
-        self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
-        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11")
         self.assertEqual(got.returncode, 2, got.stdout)
         self.assertEqual(got.stdout, "")
-        self.assertEqual(self.world.git("ls-remote", "origin",
-                                        "refs/ralph/claims/10"), "")
+        self.assertFalse(os.path.exists(os.path.join(bindir, "calls")))
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/10"), "")
 
     def test_one_release_of_several_that_fails_does_not_strand_the_rest(self):
         # Slot 2 holds #20, so a release from a stale id is refused -- and
@@ -474,6 +448,7 @@ echo "claim-held branch=$(git branch --show-current)" >> "$RALPH_LOG"
 
     def test_tick_skips_another_holders_story_and_works_the_next(self):
         self.assertEqual(self.cli("--claim", "7", slot="2").returncode, 0)
+        held = self.claim_oid()
         self.world.set_backlog([ready_story(7), ready_story(8)])
         for provider in ("claude", "codex"):
             _write_exec(os.path.join(self.world.mockbin, provider), """#!/usr/bin/env bash
@@ -485,8 +460,9 @@ echo "worked=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
         self.assertIn("worked=8", self.world.log_lines(), proc.stdout)
         self.assertNotIn("worked=7", self.world.log_lines())
         refs = self.world.git("ls-remote", "origin", "refs/ralph/claims/*")
-        self.assertIn("refs/ralph/claims/7", refs)
-        self.assertNotIn("refs/ralph/claims/8", refs)
+        # Neither the reclaim (#178) nor the unit touched the other's Claim.
+        self.assertNotIn("reclaimed", proc.stdout)
+        self.assertEqual(refs.split(), [held, "refs/ralph/claims/7"])
 
     def verifying_agents(self):
         """Agents that log which Claims their Slot holds while they work."""
@@ -573,7 +549,7 @@ exec "%s.real" "$@"
         """The heartbeat as the Tick runs it: a child writing the oids it swaps
         to, so whoever releases the Claim can name the lease last written."""
         out = os.path.join(self.tmp.name, "oids-%s" % issue)
-        argv = [RALPH, "--heartbeat-claim", str(issue), oid, config]
+        argv = [RALPH, "--heartbeat-claims", config, str(issue), oid]
         with open(out, "w") as sink:
             proc = subprocess.Popen((wrap or []) + argv, cwd=cwd or self.world.checkout,
                                     env=dict(self.world.env(), RALPH_SLOT="1",
@@ -599,7 +575,7 @@ exec "%s.real" "$@"
     def renewed(self, path):
         """The object ids a heartbeat has reported swapping to, oldest first."""
         with open(path) as fh:
-            return fh.read().split()
+            return fh.read().split()[1::2]   # "ISSUE OID" per renewal
 
     def expire(self, issue):
         """Replace the observed lease by CAS, without waiting out its TTL."""
@@ -632,9 +608,9 @@ exec "%s.real" "$@"
              mock.patch.object(ralph_claim, '_tick_alive', side_effect=advance), \
              mock.patch.object(ralph_claim.signal, 'signal'), \
              mock.patch.dict(os.environ, GIT_ENV):
-            ralph_claim.heartbeat(136, taken['holder'], 600, oid,
-                                  self.world.checkout, out)
-        oids = out.getvalue().split()
+            ralph_claim.heartbeat_claims([(136, oid)], taken['holder'], 600,
+                                         self.world.checkout, out)
+        oids = out.getvalue().split()[1::2]
         renewals = [json.loads(self.world.git('show', '-s', '--format=%B', oid))
                     for oid in oids]
         self.assertEqual(len(renewals), 6)
@@ -669,7 +645,7 @@ exec "%s.real" "$@"
                                                    cwd=self.world.upstream))["holder"],
                          HOST + ":2")
         # The old holder's heartbeat must not resurrect its lease.
-        stale = self.cli("--renew-claim", "136", oid, config)
+        stale = self.cli("--renew-claims", config, "136", oid)
         self.assertEqual(stale.returncode, 2, stale.stdout)
         self.assertIn(HOST + ":2", stale.stderr)
         self.assertIn(taken.stdout.strip(),

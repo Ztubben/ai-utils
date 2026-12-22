@@ -41,7 +41,6 @@ IMPLEMENTATION = "implementation"
 REVIEW = "review"
 RESPONSE = "response"
 ARBITRATION = "arbitration"
-PHASES = (IMPLEMENTATION, REVIEW, RESPONSE, ARBITRATION)
 
 # Which provider keys make up each normalized category.  A dotted path reads a
 # nested object.  Several keys are summed; one missing key makes the whole

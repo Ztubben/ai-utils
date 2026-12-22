@@ -62,7 +62,9 @@ while :; do sleep 0.05; done
         before = self.claims()
         self.assertEqual(sorted(before), ["10", "11"])
         again = self.world.tick()
+        self.assertEqual(again.returncode, 0, again.stdout)
         self.assertIn("already running", again.stdout)
+        self.assertNotIn("reclaimed", again.stdout)
         self.assertEqual(self.claims(), before)
         self.assertIn(agent, group_members(proc.pid), self.output(out))
 
@@ -246,6 +248,7 @@ echo "the agent's last words"
         self.until(self.started, "the agent started")
         os.killpg(proc.pid, signal.SIGTERM)
         self.until(lambda: "agent-term" in self.world.log_lines(), "the agent was told")
+        self.until(lambda: ANNOUNCE in self.output(out), "the Tick said so", timeout=5)
         time.sleep(2)
         self.assertEqual(sorted(self.claims()), ["10", "11"], self.output(out))
         self.open_gate(gate)

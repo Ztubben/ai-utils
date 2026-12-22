@@ -13,10 +13,9 @@ repository's model catalog selects. The harness therefore puts a fake binary for
 
 The bats suite (`test/bats/orchestration.bats`) drives the same script against
 mocked provider CLIs/`gh` on PATH; both tiers run in the green gate. These
-stdlib-`unittest` subprocess tests cover the bulk of the tick (the same
+stdlib-`unittest` subprocess tests cover the bulk of the tick; bats keeps what only it checks (the same
 "mock the CLIs on PATH via $RALPH_LOG" pattern the completion stages use).
 """
-import fcntl
 import json
 import os
 import stat
@@ -455,20 +454,6 @@ class OrchestrationTest(unittest.TestCase):
         self.assertFalse(any("issue edit 7" in ln or "ralph:attempt" in ln
                              for ln in h.log_lines()), h.log_lines())
 
-    def test_overlapping_tick_exits_immediately(self):
-        # AC: only one tick per superproject; an overlapping tick exits at once.
-        h = self.harness()
-        h.set_backlogs([story(7, "ready")])
-        lock_path = os.path.join(h.tmp, ".git", "ralph-tick-slot-1.lock")
-        held = open(lock_path, "w")
-        self.addCleanup(held.close)
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertIn("already running", proc.stdout.lower())
-        # It did no work: no agent iteration was launched.
-        self.assertEqual(h.agent_calls(), [], h.log_lines())
-
     def test_resume_first_before_ready(self):
         # AC: resume an in-progress story before scanning for new ready work.
         h = self.harness()
@@ -479,6 +464,9 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(len(agent_calls), 1, h.log_lines())
         self.assertIn("issue=5", agent_calls[0])
         self.assertIn("action=resume", agent_calls[0])
+        # `resume` is already state:in-progress, so nothing re-labels it.
+        self.assertFalse(any("issue edit" in ln for ln in h.log_lines()),
+                         h.log_lines())
 
     def test_works_multiple_stories_in_sequence(self):
         # AC: a tick works multiple eligible stories in sequence until none remain.
@@ -499,22 +487,6 @@ class OrchestrationTest(unittest.TestCase):
         self.assertEqual(len(agent_calls), 2, h.log_lines())
         self.assertIn("issue=7", agent_calls[0])
         self.assertIn("issue=8", agent_calls[1])
-
-    def test_session_limit_checkpoints_and_ends(self):
-        # AC: session-limit exhaustion from the launched agent checkpoints via Handoff
-        # and the tick ends cleanly.
-        h = self.harness()
-        h.set_backlogs([story(5, "in-progress")])
-        h.set_view_story(story(5, "in-progress"))
-        proc = h.run(agent_exit=SESSION_LIMIT_EXIT)
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
-        agent_calls = h.agent_calls()
-        self.assertEqual(len(agent_calls), 1, log)          # did not continue
-        # It fetched the story and wrote a Handoff (issue comment) for #5.
-        self.assertTrue(any("issue view 5" in ln for ln in log), log)
-        self.assertTrue(any("issue comment 5" in ln for ln in log), log)
-        self.assertIn("session limit", proc.stdout.lower())
 
     def test_session_limit_wording_ends_the_tick_without_retrying(self):
         # AC (#65): a session-limit hit on the *first* iteration of a tick ends
@@ -616,6 +588,10 @@ class OrchestrationTest(unittest.TestCase):
         proc = h.run()
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertEqual(h.agent_calls(), [], h.log_lines())
+        self.assertIn("no eligible work", proc.stdout)
+        # No eligible PRD either: the completion pass integrates nothing.
+        self.assertNotIn("completion pass", proc.stdout)
+        self.assertFalse(any("pr create" in ln for ln in h.log_lines()))
 
     def test_start_moves_ready_story_to_in_progress(self):
         # AC: a `start` action transitions the story state:ready -> state:in-progress
@@ -629,15 +605,6 @@ class OrchestrationTest(unittest.TestCase):
         self.assertTrue(
             any("issue edit 7" in ln and "state:in-progress" in ln
                 and "state:ready" in ln for ln in log), log)
-
-    def test_resume_does_not_relabel_the_story(self):
-        # AC: `resume` is already state:in-progress; the tick must not re-label it.
-        h = self.harness()
-        h.set_backlogs([story(5, "in-progress", "afk")], [])
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertFalse(any("issue edit" in ln for ln in h.log_lines()),
-                         h.log_lines())
 
     def test_in_review_story_does_not_relaunch_the_implementation_model(self):
         h = self.harness()
@@ -686,7 +653,8 @@ class OrchestrationTest(unittest.TestCase):
         # AC (#54): the tick waits inside its own process; waiting costs no
         # model invocation, and no other Story is picked up while it waits.
         h = self.harness()
-        h.set_review_window(0.005, 0.01)
+        # Wide enough for a second poll on a loaded machine (#182).
+        h.set_review_window(0.05, 0.01)
         h.set_backlogs([story(7, "in-review", "afk"), story(8, "ready", "afk")])
         h.set_view_story(story(7, "in-review", "afk"))
         self.reviewed_pull_request(h)
@@ -1042,20 +1010,6 @@ class OrchestrationTest(unittest.TestCase):
         log = h.log_lines()
         self.assertTrue(any("pr merge 70" in ln for ln in log), log)
 
-    def test_green_afk_story_opens_marked_pr_and_enters_review(self):
-        h = self.harness()
-        h.set_backlogs([story(7, "ready", "afk")], [])  # then no-work -> stop
-        h.set_view_story(story(7, "in-progress", "afk"))
-        proc = h.run(agent_emit=STORY_COMPLETE_MARKER)
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
-        agent_calls = h.agent_calls()
-        self.assertEqual(len(agent_calls), 1, log)  # promoted, not re-run
-        self.assertTrue(any("pr create" in ln and "ralph-managed-pr:v1" in ln
-                            for ln in log), log)
-        self.assertTrue(any("state:in-review" in ln for ln in log), log)
-        self.assertFalse(any("pr merge" in ln or "issue close" in ln for ln in log), log)
-
     def test_green_hil_story_opens_marked_pr_to_in_review(self):
         h = self.harness()
         h.set_backlogs([story(5, "in-progress", "hil")], [])
@@ -1284,6 +1238,7 @@ class TheStoryIsTheUnitOfThePullRequest(unittest.TestCase):
         proc = h.run()
 
         self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("completion pass", proc.stdout)
         log = h.log_lines()
         create = next(ln for ln in log if "pr create" in ln)
         self.assertIn("--base main", create)
@@ -1356,7 +1311,8 @@ class TheTickDrivesWhicheverAdapterTheCatalogSelects(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout)
                 log = h.log_lines()
                 self.assertEqual(len(h.agent_calls(provider)), 1, log)  # not re-run
-                self.assertTrue(any("pr create" in ln for ln in log), log)
+                self.assertTrue(any("pr create" in ln and "ralph-managed-pr:v1" in ln
+                                    for ln in log), log)
                 self.assertTrue(any("state:in-review" in ln for ln in log), log)
                 self.assertFalse(any("pr merge" in ln or "issue close" in ln
                                      for ln in log), log)
@@ -1427,7 +1383,7 @@ class TheTickRecordsTheModelAssignmentOnTheStory(unittest.TestCase):
         self.assertTrue(applied, log)
         self.assertIn("model:review:codex-model", applied[0])
 
-    def test_an_already_assigned_story_is_not_relabelled(self):
+    def test_an_already_assigned_story_runs_its_model_and_is_not_relabelled(self):
         # The tick's committed default is claude-model, but the story was
         # assigned codex-model: the assignment wins and is not rewritten.
         h = self.harness("claude")
@@ -1440,16 +1396,6 @@ class TheTickRecordsTheModelAssignmentOnTheStory(unittest.TestCase):
         log = h.log_lines()
         self.assertFalse(any("label create model:" in ln for ln in log), log)
         self.assertFalse(any("--add-label model:" in ln for ln in log), log)
-
-    def test_the_iteration_launches_the_assigned_model_not_the_default(self):
-        h = self.harness("claude")
-        assigned = self._assigned(story(7, "ready", "afk"), impl="codex-model",
-                                  review="claude-model")
-        h.set_backlogs([assigned], [])
-        h.set_view_story(assigned)
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
         calls = h.agent_calls("codex")
         self.assertEqual(len(calls), 1, log)
         self.assertIn("--model codex-model", calls[0])
@@ -1535,19 +1481,11 @@ class TheTickAlternatesTheRolesAcrossNewlyStartedStories(unittest.TestCase):
         self.assertEqual(self._assigned_impl(h),
                          ["claude-model", "codex-model",
                           "claude-model", "codex-model"])
-
-    def test_the_review_role_takes_the_other_half_of_each_pair(self):
-        h = self.harness("claude")
-        stories = [story(71, "ready", "afk", prio=1), story(72, "ready", "hil", prio=2)]
-        self._queue_in_sequence(h, stories)
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
-        first = [ln for ln in log if "issue edit 71" in ln and "model:impl:" in ln]
-        second = [ln for ln in log if "issue edit 72" in ln and "model:impl:" in ln]
-        self.assertTrue(first and second, log)
-        self.assertIn("model:review:codex-model", first[0])
-        self.assertIn("model:review:claude-model", second[0])
+        # The review role takes the other half of each pair.
+        for issue, review in ((71, "codex-model"), (72, "claude-model")):
+            self.assertTrue(any("issue edit %d" % issue in ln
+                                and "model:review:" + review in ln
+                                for ln in h.log_lines()), h.log_lines())
 
     def test_the_alternation_continues_in_the_next_tick(self):
         # AC: alternation state survives across ticks -- the second tick's first

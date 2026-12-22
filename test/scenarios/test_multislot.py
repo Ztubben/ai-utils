@@ -71,17 +71,6 @@ class SeveralSlots(unittest.TestCase):
         self.assertTrue(pushes, 'real git pushes must be observed')
         self.assertTrue(all(c.get('claims') for c in pushes if c.get('issues')))
 
-    def test_expire_changes_the_real_lease_without_waiting(self):
-        world = self.world()
-        world.step({'slot': '1', 'action': 'tick', 'pause': 'after-claim'})
-        world.step({'slot': '1', 'action': 'expire'})
-        env = world.slot_env('2')
-        proc = subprocess.run([world.ralph, '--claimed-issues'], cwd=world.checkout,
-                              env=env, capture_output=True, text=True, check=True)
-        self.assertNotIn('1', proc.stdout.split())
-        # Expiry is a control operation, not a simulated product mutation.
-        self.assertEqual(invariants.Watch(world).check(), [])
-
     def test_expire_completes_with_inherited_stdin_held_open(self):
         world = self.world()
         world.step({'slot': '1', 'action': 'tick', 'pause': 'after-claim'})
@@ -109,6 +98,7 @@ class SeveralSlots(unittest.TestCase):
                               env=world.slot_env('2'), capture_output=True,
                               text=True, check=True)
         self.assertNotIn('1', proc.stdout.split())
+        # Expiry is a control operation, not a simulated product mutation.
         self.assertEqual(invariants.Watch(world).check(), [])
 
     def test_unclaimed_github_write_names_the_slot_and_issue(self):

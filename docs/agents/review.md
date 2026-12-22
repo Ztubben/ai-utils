@@ -134,7 +134,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   credential boundary, the six blocking + three non-blocking categories, and the evidence
   fields). GOTCHAS: (1) "exactly one review per head commit" is enforced by a **durable
   marker on the review itself** — `ralph_review.review_marker(head)` is prepended to #52's
-  `review_body`, and `reviewed_heads`/`is_reviewed` read it back off the PR. The fact lives
+  `review_body`, and `reviewed_heads` reads it back off the PR. The fact lives
   where the review does, so a fresh clone, another machine, or a later tick all agree;
   loop-local state would re-review and re-spend an invocation. `next_round` counts those
   markers, so a human review never advances a Negotiation Round. (2) Both refusals — an
