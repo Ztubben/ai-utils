@@ -268,11 +268,14 @@ def attempt(story, pull_request, config, root, base, automatic, paths, slot,
     errors = validate_answer(answer, paths)
     if errors:
         return Attempt(errors, made=new)
+    # A human who takes over is told what was tried, not only why it failed.
+    tried = ["the agent tried: %s" % answer["summary"]]
     if answer["outcome"] == STOPPED:
-        return Attempt(["the agent stopped: %s" % answer["reason"]], made=new)
+        return Attempt(tried + ["the agent stopped: %s" % answer["reason"]],
+                       made=new)
     merge, errors = verify(root, head, base, automatic, paths, new)
     if errors:
-        return Attempt(errors, made=new)
+        return Attempt(tried + errors, made=new)
     return Attempt([], head=new, made=new, conflict={
         "merge": merge, "paths": list(paths), "model": outcome.model,
         "summary": answer["summary"], "resolutions": answer["resolutions"]})
