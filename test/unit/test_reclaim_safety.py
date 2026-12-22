@@ -115,8 +115,9 @@ class TheLauncherOutlivesItsAgent(unittest.TestCase):
         return subprocess.run([sys.executable, "-c", code], text=True,
                               capture_output=True, timeout=60)
 
-    # A provider that TERMs its launcher, then goes on to finish its work.
-    AGENT = "['sh', '-c', 'kill -TERM $PPID; sleep 0.5; echo finished']"
+    # A provider that TERMs its launcher, then goes on to finish its work. Not
+    # at once: a TERM during the launch itself is passed on to the provider.
+    AGENT = "['sh', '-c', 'sleep 2; kill -TERM $PPID; sleep 0.5; echo finished']"
 
     def test_the_term_takes_effect_once_the_provider_is_done(self):
         got = self.launch("", "ralph_agent._run_process(%s, '', dict(os.environ))" % self.AGENT)

@@ -116,7 +116,7 @@ def _run_process(argv, prompt, env, term_after=None):
                               text=True, close_fds=False,
                               preexec_fn=_default_interrupt) as proc:
             if held:
-                # It came before there was a provider to receive it.
+                # It came during the launch, so the provider may have missed it.
                 proc.terminate()
             try:
                 output, _ = proc.communicate(prompt)
