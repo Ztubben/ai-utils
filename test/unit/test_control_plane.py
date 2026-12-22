@@ -302,7 +302,8 @@ class TheWaitEndsOnAHold(unittest.TestCase):
                                          max_rounds=2),
             fetch=lambda: self.pr, act=self.act, sleep=sleep or self.sleep,
             now=lambda: self.clock, read_comments=lambda: self.comments,
-            read_protected=lambda pr: ("prompts/review.v1.md",))
+            read_protected=lambda pr: ("prompts/review.v1.md",),
+            required=("test",))
 
     def test_posting_the_notice_ends_the_wait(self):
         result = self.await_()

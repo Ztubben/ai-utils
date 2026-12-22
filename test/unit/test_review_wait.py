@@ -785,7 +785,7 @@ class CliAwaitReview(unittest.TestCase):
                  {"number": 70, "body": marked, "state": "OPEN",
                   "headRefOid": head, "baseRefOid": "b" * 40,
                   "reviews": [], "comments": [], "statusCheckRollup": [
-                      {"name": "test", "status": "COMPLETED",
+                      {"name": "t", "status": "COMPLETED",
                        "conclusion": "SUCCESS"},
                       {"context": "ralph/model-review", "state": "SUCCESS"}]})
         self._write("comments.json", json.dumps({"comments": [
