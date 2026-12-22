@@ -8,6 +8,10 @@ branching:
   # step. A superproject's submodule pointer bump is the release (ADR-0007).
   base: main
 
+# Ceiling on Slots per machine (ADR-0008); Slots 2 and 3 run only when enabled.
+concurrency:
+  max_slots: 3
+
 gating:
   - name: test
     run: test/run.sh
@@ -19,13 +23,18 @@ models:
   profiles:
     - key: claude-opus
       provider: claude
-      model: claude-opus-5-5
+      model: claude-opus-5-6
+    - key: codex-astra
+      provider: codex
+      model: gpt-6.3-astra
     - key: codex-sol
       provider: codex
-      model: gpt-6.1-sol
+      model: gpt-6.2-sol
   defaults:
     implementation: claude-opus
-    review: codex-sol
+    review: codex-astra
+  # Fixed roles: Opus always implements, Astra always reviews.
+  alternate: false
 
 # ai-utils is its own target repository here, so its control plane is its own
 # review machinery: a Story touching any of this needs a human Approve before it

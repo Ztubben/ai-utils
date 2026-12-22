@@ -689,12 +689,12 @@ that mounts ai-utils as a submodule inherits none of it and supplies its own.
 
 | What | Where | ai-utils' choice |
 | --- | --- | --- |
-| Model profiles + role defaults | `.ralph.yml` | `claude-opus` (`claude-opus-5`) implements, `codex-sol` (`gpt-6.1-sol`) reviews, alternating |
+| Model profiles + role defaults | `.ralph.yml` | `claude-opus` (`claude-opus-5-6`) implements, `codex-astra` (`gpt-6.3-astra`) reviews, in fixed roles (`alternate: false`) |
 | Quality gate | `.ralph.yml` `gating` | one step, `test`, running `test/run.sh` |
 | CI | `.github/workflows/test.yml` | the same `test/run.sh`, on pull requests to `main` and pushes to it; job named `test` so its check matches the gating step |
 | Protected control plane | `.ralph.yml` `control_plane` | the review machinery itself — prompts, schemas, `lib/ralph_review*.py`, the review contract, both entrypoints, `.ralph.yml`, and `.github/workflows/**` |
 | Base branch | `.ralph.yml` `branching.base` | `main`; Ralph may auto-merge into it, and there is no promotion step — a superproject's submodule pointer bump is the release (ADR-0007) |
-| Slots | `.ralph.yml` `concurrency` | the defaults: `max_slots: 1`, so a machine runs Slot 1 alone (`ralph.timer`, or `ralph@1.timer`); a burst first raises the ceiling, which — `.ralph.yml` being protected — takes a person's approval |
+| Slots | `.ralph.yml` `concurrency` | `max_slots: 3`, so a machine runs Slot 1 (`ralph.timer`, or `ralph@1.timer`) and may burst to Slots 2 and 3 (`ralph@2.timer`, `ralph@3.timer`); going further first raises the ceiling, which — `.ralph.yml` being protected — takes a person's approval |
 | Tooling the Loop runs | (none: it follows `origin/main`) | each tick runs a frozen copy of `origin/main` as of its start, never the checkout the agent edits, so ai-utils builds its own tooling and upgrades itself once a Story merges (ADR-0009) |
 
 **Branch protection on `main`.** Two checks are required — `test` (CI) and
