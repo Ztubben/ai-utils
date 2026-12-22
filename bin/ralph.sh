@@ -502,12 +502,14 @@ assign_story_models() {
 # models still disagreeing: that Story is now state:blocked with a human asked
 # to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
 # only a human Approve is missing: the Story stays In Review and the tick moves
-# on. Any other non-zero leaves the Story In Review for the next tick.
+# on. RC_REVIEW_PARKED (23) when its base conflicts with it: the Story is on
+# needs-human and the tick moves on. Any other non-zero leaves the Story In Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
 RC_REVIEW_COMPLETED=16
 RC_REVIEW_BLOCKED=19
 RC_REVIEW_HELD=22
+RC_REVIEW_PARKED=23
 await_review() {
   local issue="$1" story_file rc=0
   story_file="$(mktemp)"
@@ -1427,6 +1429,14 @@ work_backlog() {
               # Stories held for days must not starve the ready ones.
               log "#$issue is held for a human approval; it stays in review and the tick works on"
               skipped="$skipped $issue"
+              continue
+              ;;
+            "$RC_REVIEW_PARKED")
+              # The base conflicts with the Story (#168). needs-human keeps it
+              # from being selected again; nothing failed and nothing is
+              # blocked, so there is no Attempt and the breaker is not asked.
+              log "#$issue conflicts with its base; it is parked on needs-human and the tick works on"
+              n=$(( n + 1 ))
               continue
               ;;
             "$RC_REVIEW_ESCALATED")

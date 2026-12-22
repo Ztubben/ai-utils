@@ -21,6 +21,7 @@ import ralph_review_deadlock  # noqa: E402
 import ralph_review_human  # noqa: E402
 import ralph_review_respond  # noqa: E402
 import ralph_review_round  # noqa: E402
+import ralph_review_update  # noqa: E402
 
 # What the tick may do about this pull request right now.
 REVIEW = "review"      # the head has no review yet: launch a Negotiation Round
@@ -28,6 +29,7 @@ RESPOND = "respond"    # the review requested changes: answer it with a fix roun
 ESCALATE = "escalate"  # the rounds are spent and it is still unsettled: ask a human
 ARBITRATE = "arbitrate"  # a human decided; act on it before anything else
 COMPLETE = "complete"  # both halves of the gate are satisfied: finish the Story
+UPDATE = "update"      # the head lacks its current base: merge the base into it
 FINISH = "finish"      # already merged, Story still open: close it, merge nothing
 HOLD = "hold"          # ready but for a protected control-plane path: ask a human
 HELD = "held"          # that human was asked at this head: end the wait
@@ -62,6 +64,15 @@ EXIT_BLOCKED = 19
 # window is spent on it: the Story stays In Review and the caller goes on to
 # other work (#195). (17, 18, 20 and 21 are other modules' codes.)
 EXIT_HELD = 22
+
+# The base conflicts with the Story, and only a person can merge it (#168). The
+# Story is parked on needs-human; nothing failed, so no Attempt and no breaker.
+EXIT_PARKED = 23
+
+
+class Parked(Exception):
+    """A step parked the Story on a human: the window ends, nothing failed."""
+
 
 # However long the window is, a poll never falls further apart than this: the
 # backoff is there to stop hammering the API, not to sleep through the arrival
@@ -105,7 +116,7 @@ class WaitResult:
 
 
 def next_step(pull_request, comments=None, max_rounds=None, protected=(),
-              approvers=(), required=None):
+              approvers=(), required=None, behind=lambda: False):
     """The one decision a poll makes, from durable state only.
 
     `comments` are the Story's, where Ralph records each round's review result
@@ -114,7 +125,11 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     disagreement is a human's to settle, not a third model's.  `approvers` are
     the handles whose approval marker counts, for the deployments where GitHub's
     native controls are closed to the only human in the loop.  `required` names
-    the checks the head must carry, one per gating step.  Anything Ralph
+    the checks the head must carry, one per gating step.  `behind` says whether
+    the head lacks its base's current tip; it asks origin, so it is a callable
+    and only a Story about to complete, or one that conflicts, pays for it.  A
+    pull request that conflicts goes straight to `UPDATE`: GitHub runs no CI on
+    it, so it would never become ready by waiting.  Anything Ralph
     cannot act on is ``WAIT``, which costs nothing at all -- no context, no
     invocation.
     """
@@ -136,14 +151,17 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     decision = ralph_review_human.human_decision(pull_request, approvers)
     if decision is not None and not ralph_review.arbitrated(comments, decision.id):
         return ARBITRATE
+    if pull_request.get("mergeable") == "CONFLICTING" and behind():
+        return UPDATE
     gate = ralph_review_complete.gate_for(pull_request, comments,
                                           protected=protected,
                                           required=required)
     if gate.ok:
         # Both halves hold at this exact commit: CI is green and the review
         # context is satisfied -- by an approving review, or by a human's
-        # Approve, which open model findings never reopen.
-        return COMPLETE
+        # Approve, which open model findings never reopen. But what merges must
+        # have been tested against the base it lands on.
+        return UPDATE if behind() else COMPLETE
     if gate.held_for_human:
         # Everything a model can settle is settled, and the change touches the
         # control plane, so the last word is a person's. The notice is posted
@@ -165,8 +183,9 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # of an amended head and a re-review after a dispute both cost one, because
     # both spend an invocation on the same disagreement.  Counted on the Story
     # rather than on the pull request, so a Story's budget is its own however
-    # many Stories preceded it in the same Feature.
-    spent = ralph_review.rounds_spent(comments)
+    # many Stories preceded it in the same Feature -- and only since the last
+    # approval, which settled whatever the rounds before it were about.
+    spent = ralph_review.rounds_disputed(comments)
     if max_rounds is not None and spent >= max_rounds:
         return ESCALATE
     return owed
@@ -209,7 +228,7 @@ class WaitPolicy:
 def await_review(policy, fetch, act, sleep, now, read_comments=None,
                  read_protected=None, approvers=(), required=None,
                  record_attempt=None,
-                 stopping=lambda: False):
+                 stopping=lambda: False, behind=lambda pull_request: False):
     """Poll durable state until the negotiation moves on or the window closes.
 
     ``fetch`` reads the pull request and ``read_comments`` the Story's recorded
@@ -238,17 +257,18 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
         step = next_step(pull_request, read_comments(),
                          max_rounds=policy.max_rounds,
                          protected=read_protected(pull_request),
-                         approvers=approvers, required=required)
+                         approvers=approvers, required=required,
+                         behind=lambda: behind(pull_request))
         elapsed = now() - started
         if step in (GONE, HELD):
             return WaitResult(step, polls=polls, invocations=invocations,
                               elapsed=elapsed, retries=retries)
         if step in (REVIEW, RESPOND, ESCALATE, ARBITRATE, COMPLETE, FINISH,
-                    HOLD):
+                    HOLD, UPDATE):
             # Escalation is Ralph's own bookkeeping -- a comment, a review
             # request, a label -- so it costs no model invocation. Arbitration
             # may or may not launch one, depending on what the human decided.
-            if step not in (ESCALATE, ARBITRATE, COMPLETE, FINISH, HOLD):
+            if step in (REVIEW, RESPOND):
                 invocations += 1
             ok, errors, retryable = act(step, pull_request)
             if stopping() and not ok:
@@ -389,6 +409,14 @@ def _cmd_await(rest):
             rc = ralph_review_complete.hold(story, pull_request,
                                             validated.config, root, protected)
             return outcome(rc, "control-plane hold")
+        if step == UPDATE:
+            # No model ran, so a failure here is never charged as an Attempt.
+            rc = last["rc"] = ralph_review_update.update(
+                story, pull_request, validated.config, root,
+                protected=read_protected(pull_request))
+            if rc == ralph_review_update.PARKED:
+                raise Parked()
+            return outcome(rc, "base update")
         if step == COMPLETE:
             rc = ralph_review_complete.complete(story, pull_request,
                                                 validated.config, root)
@@ -449,6 +477,16 @@ def _cmd_await(rest):
             sys.stderr.write("ralph: could not read the reviewed diff: %s\n" % exc)
             return ("(unknown -- the reviewed diff could not be read)",)
 
+    def behind(pull_request):
+        try:
+            return ralph_review_update.behind(pull_request, root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            # Failing open would merge on evidence nobody can vouch for. The
+            # update step reads the same facts, and reports what is wrong.
+            sys.stderr.write("ralph: could not compare the head with its base: "
+                             "%s\n" % exc)
+            return True
+
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
 
@@ -468,13 +506,18 @@ def _cmd_await(rest):
                               approvers=ralph_review_human.approvers_from(
                                   validated.config),
                               required=required,
-                              record_attempt=record_attempt)
+                              record_attempt=record_attempt, behind=behind)
     except ralph_claim.ClaimLost as exc:
         # Another Slot holds the Story and its negotiation with it. The unit of
         # work is over; the Tick reads this code as "Claim lost" and records no
         # Attempt (#139).
         sys.stderr.write("REFUSED: await-review (%s)\n" % exc)
         return ralph_claim.EXIT_CLAIM_LOST
+    except Parked:
+        print("OK: #%s conflicts with its base and is parked on needs-human; it "
+              "stays In Review. Unrelated Stories keep running."
+              % story["number"])
+        return EXIT_PARKED
     number = story.get("number", "?")
     if result.kind == STOPPED:
         print("OK: stopped waiting on #%s; the next tick resumes it" % number)
