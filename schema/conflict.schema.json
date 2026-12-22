@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Ztubben/ai-utils/schema/conflict.schema.json",
+  "title": "Ralph conflict result",
+  "description": "What the Implementation Agent did about the conflict between an In Review Story and its base. Validated whole before anything is published; a result that does not validate is refused, never repaired.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "outcome", "summary"],
+  "properties": {
+    "contract": {
+      "description": "Exactly ralph-conflict/v1.",
+      "const": "ralph-conflict/v1"
+    },
+    "outcome": {
+      "description": "resolved: the merge commit is made and every conflicted path is explained. stopped: the two sides cannot both be kept, or the agent is unsure; nothing is published and a human takes over.",
+      "enum": ["resolved", "stopped"]
+    },
+    "summary": {
+      "description": "What was done, or what was tried before stopping.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "reason": {
+      "description": "Required when stopped: why it stopped, for the human who takes over.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "resolutions": {
+      "description": "Required when resolved: one entry per conflicted path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "story_intent", "base_intent", "result"],
+        "properties": {
+          "path": {
+            "description": "The conflicted path, exactly as Ralph named it.",
+            "type": "string",
+            "minLength": 1
+          },
+          "story_intent": {
+            "description": "What the Story's side of the conflict was for.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "base_intent": {
+            "description": "What the base's side of the conflict was for.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "result": {
+            "description": "How the result keeps both, or why one side had to go.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "outcome": { "const": "stopped" } }, "required": ["outcome"] },
+      "then": { "required": ["reason"] },
+      "else": { "required": ["resolutions"] }
+    }
+  ]
+}

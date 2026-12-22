@@ -236,7 +236,8 @@ def approval_plan(story, pull_request, decision, comments):
         return ralph_review_render.Plan(
             False, ["pull_request: #%s is not Ralph-managed"
                     % pull_request.get("number", "?")], [])
-    head = pull_request.get("headRefOid")
+    head = ralph_review.head_when(comments, decision.submitted_at,
+                                  pull_request.get("headRefOid"))
     overrode = [item.finding["id"]
                 for item in ralph_review_deadlock.unsettled(comments)]
     record = ralph_review.arbitration_record({

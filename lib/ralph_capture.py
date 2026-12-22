@@ -188,8 +188,9 @@ _KEEP_KEYS = {"contract", "version", "verdict", "head", "model", "provider", "id
               "run", "run_id", "time", "event", "decision", "review", "at",
               "recorded_at", "timestamp", "new_head", "reviewed_head", "outcome",
               "login", "author", "source",
-              # A base update names commits only (#168).
-              "from", "base", "approval", "protected_approval"}
+              # A base update names commits only (#168), and what an agent said
+              # about a conflict it resolved is prose (#219).
+              "from", "base", "approval", "protected_approval", "merge"}
 # The ledger's per-category availability flags (ralph_usage).
 _KEEP_VALUES = {"reported", "unavailable"}
 

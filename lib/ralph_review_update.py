@@ -1,12 +1,14 @@
 """Bring an In Review Story up to date with its base (#168, ADR-0011).
 
 The last step before completion: the base is merged into the pull request's own
-head, so what merges was tested against the base it lands on.  Everything is
-computed on git objects, never in the Slot's working tree, so a conflict leaves
-nothing behind there.
+head, so what merges was tested against the base it lands on.  A clean merge is
+computed on git objects, never in the Slot's working tree.  A conflict is given
+to the Implementation Agent once (#219, `ralph_review_conflict`), and parks the
+Story when that does not resolve it.
 
 CI never carries over to the new head.  The model review and a human approval
-do, when the Story's own change is provably the same before and after.
+do, when the Story's own change is provably the same before and after, and never
+over a resolved conflict.
 """
 import os
 import sys
@@ -17,6 +19,7 @@ import ralph_claim  # noqa: E402
 import ralph_failure  # noqa: E402
 import ralph_review  # noqa: E402
 import ralph_review_complete  # noqa: E402
+import ralph_review_conflict  # noqa: E402
 import ralph_review_context  # noqa: E402
 import ralph_review_human  # noqa: E402
 import ralph_review_render  # noqa: E402
@@ -54,9 +57,11 @@ def _contains(root, head, base):
 
 
 def merge(root, head, base, message):
-    """Merge *base* into *head* as objects: ``(commit, conflicted paths)``.
+    """Merge *base* into *head* as objects: ``(commit, tree, conflicted paths)``.
 
-    The first parent is the exact reviewed head, so it stays an ancestor.
+    The first parent is the exact reviewed head, so it stays an ancestor.  On a
+    conflict there is no commit, and the tree is Git's automatic merge with its
+    conflict markers.
     """
     proc = ralph_review_context.run_git(
         ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
@@ -69,10 +74,10 @@ def merge(root, head, base, message):
     tree, *paths = [part.decode(**TEXT)
                     for part in proc.stdout.split(b"\0") if part]
     if proc.returncode == 1:
-        return None, list(dict.fromkeys(paths))
+        return None, tree, list(dict.fromkeys(paths))
     commit = read_git(["commit-tree", tree, "-p", head, "-p", base,
                        "-m", message], root)
-    return commit.decode(**TEXT).strip(), []
+    return commit.decode(**TEXT).strip(), tree, []
 
 
 def own_patch(root, base, head, paths=None):
@@ -109,38 +114,61 @@ def _own_paths(root, base, head):
     return [os.fsdecode(name) for name in names.split(b"\0") if name]
 
 
+def _settled_by_merge(root, conflict, new):
+    """The conflicted protected paths no commit after the merge touched.
+
+    A human is shown the resolution of exactly these.
+    """
+    return [path for path in conflict["protected"]
+            if not read_git(["--literal-pathspecs", "diff", "--name-only",
+                             "--no-renames", conflict["merge"], new, "--", path],
+                            root)]
+
+
 def carried(root, pull_request, new, base, comments, review_ok, patterns,
-            protected):
+            protected, conflict=None):
     """What of the old head's evidence still holds on *new*: the record.
 
     ``review``, ``approval`` and ``protected_approval`` each name the head that
     piece was *originally* given on, or None. ``protected`` is what the new head
     touches of the control plane, which is what the last one speaks for.
+
+    A resolved *conflict* is code nobody reviewed: neither the review nor the
+    general approval holds on it.  What the human approved of the protected
+    paths that did *not* conflict still may; the others are owed an approval of
+    their own (`ralph_review.unapproved_resolutions`).
     """
     old = pull_request["headRefOid"]
     previous = ralph_review.base_update(comments, old) or {}
     approval = ralph_review_human.approval_for(comments, old)
     approved_on = approval["head"] if approval else None
-    same = _same(own_patch(root, base, old), own_patch(root, base, new))
+    same = conflict is None and _same(own_patch(root, base, old),
+                                      own_patch(root, base, new))
     record = {
         "head": new, "from": old, "base": base,
         "review": (previous.get("review") or old) if same and review_ok else None,
         "approval": approved_on if same else None,
         "protected_approval": None, "protected": list(protected)}
+    if conflict is not None:
+        record["conflict"] = conflict
     origin = approved_on or previous.get("protected_approval")
     if origin and protected:
+        shown = []
         # Against the head the person approved, never the last one: a chain of
         # updates must not drift away from what they read.
         try:
             paths = sorted(set(ralph_review_complete.protected_paths(
                 _own_paths(root, base, origin) + _own_paths(root, base, new),
                 patterns)))
+            if conflict is not None:
+                shown = _settled_by_merge(root, conflict, new)
         except (OSError, RuntimeError) as exc:
             sys.stderr.write("ralph: could not compare the approved protected "
                              "paths: %s\n" % exc)
             paths = []
-        if _same(own_patch(root, base, origin, paths),
-                 own_patch(root, base, new, paths)):
+        rest = [path for path in paths if path not in shown]
+        if (paths and not rest) or _same(own_patch(root, base, origin, rest),
+                                         own_patch(root, base, new, rest)):
             record["protected_approval"] = origin
     return record
 
@@ -166,17 +194,21 @@ def publish_commands(story, record):
     return commands
 
 
-def conflict_need(pull_request, base, paths):
-    """What a person must do about a base that conflicts with the Story."""
+def conflict_need(pull_request, base, paths, tried):
+    """What a person must do about a base that conflicts with the Story.
+
+    *tried* says what became of the Implementation Agent's attempt.
+    """
     return (
         "Pull request #%s conflicts with its base `%s` (at %s), so Ralph cannot "
         "bring it up to date and it cannot merge. The conflicted paths:\n\n%s\n\n"
+        "%s\n\n"
         "Merge `%s` into `%s`, resolve the conflicts and push the branch "
         "(without rewriting its history)."
         % (pull_request.get("number", "?"), pull_request["baseRefName"],
            base[:12],
            "\n".join("- `%s`" % path for path in paths)
-           or "- (git named none)",
+           or "- (git named none)", tried,
            pull_request["baseRefName"], pull_request["headRefName"]))
 
 
@@ -212,6 +244,102 @@ def _move_branch(root, branch, commit):
     read_git(["branch", "-f", "--no-track", branch, commit], root)
 
 
+def _quoted(errors):
+    """An agent's words, in a form that can hold no marker of Ralph's own."""
+    return "\n".join("> " + line for error in errors for line in
+                     ("- %s" % error).replace("<!--", "&lt;!--").splitlines())
+
+
+def _unpublishable(root, branch, old, number):
+    """Why the local Story ref cannot take a new head, or None when it can."""
+    ref = "refs/heads/%s" % branch
+    local = _local_ref(root, branch)
+    if local is None:
+        return ("%s: no such local ref, so there is nothing to publish for #%s"
+                % (ref, number))
+    if not _contains(root, old, local):
+        # Moving the ref would drop work that may exist nowhere else.
+        return ("%s: %s holds commits that are not in the pull request of #%s "
+                "(at %s); push them or move them to another branch"
+                % (ref, local, number, old))
+    return None
+
+
+def _resolve(story, pull_request, config, root, base, automatic, paths,
+             comments):
+    """Give a conflict its one attempt: ``(Attempt, None)`` or ``(None, code)``.
+
+    The code is what `update` returns: nothing was resolved.
+    """
+    number = story["number"]
+    old, branch = pull_request["headRefOid"], pull_request["headRefName"]
+    ttl = config["concurrency"]["claim_ttl"]
+
+    def park(tried):
+        ralph_claim.fence_mutation(number, root, ttl)
+        plan = ralph_failure.park_plan(
+            story, conflict_need(pull_request, base, paths, tried),
+            (config.get("notify") or {}).get("github"))
+        return None, PARKED if _run(plan.commands, root, "park-story") else 1
+
+    if ralph_review.conflict_attempted(comments, old, base):
+        return park("The Implementation Agent already had its one attempt at "
+                    "exactly these two commits, and no resolution was "
+                    "published. The same pair is never tried twice.")
+    solved = len(ralph_review_context.resolutions_in(root, comments, old))
+    if solved >= ralph_review_conflict.MAX_RESOLUTIONS:
+        return park("No attempt was made: %d conflicts were already resolved "
+                    "on this Story, which is the limit." % solved)
+    try:
+        # Before anything is spent: a resolution must be publishable.
+        problem = _unpublishable(root, branch, old, number)
+        if problem:
+            sys.stderr.write("REFUSED: base update\n  - %s\n" % problem)
+            return None, 1
+        slot = ralph_review_conflict.Slot(root, branch)
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write("ralph: could not prepare the conflict of #%s: %s\n"
+                         % (number, exc))
+        return None, EXIT_RETRY
+
+    attempted = False
+    try:
+        try:
+            slot.begin_merge(old, base)
+            ralph_claim.fence_mutation(number, root, ttl)
+            # Recorded first: whatever happens from here, this pair is spent.
+            if not _run([["gh", "issue", "comment", str(number), "--body",
+                          ralph_review.conflict_attempt_record(old, base, paths)]],
+                        root, "conflict attempt"):
+                return None, 1
+            attempted = True
+            result = ralph_review_conflict.attempt(
+                story, pull_request, config, root, base, automatic, paths, slot,
+                comments=comments)
+        finally:
+            slot.restore()
+        tip, = ralph_review_context.branch_tips(root, branch)
+    except ralph_claim.ClaimLost:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.stderr.write("ralph: the conflict of #%s was not resolved: %s\n"
+                         % (number, exc))
+        if not attempted:
+            return None, EXIT_RETRY
+        return park("The Implementation Agent was launched, but Ralph could not "
+                    "handle the result:\n\n%s" % _quoted([exc]))
+    if tip not in (old, result.made):
+        print("OK: #%s's head moved to %s during the conflict attempt; looking "
+              "again" % (number, tip))
+        return None, 0
+    if not result.ok:
+        pushed = ([] if tip == old else
+                  ["the agent pushed %s itself, against its instructions" % tip])
+        return park("The Implementation Agent got its one attempt, and Ralph "
+                    "published nothing:\n\n%s" % _quoted(result.errors + pushed))
+    return result, None
+
+
 def _run(commands, root, what):
     run = ralph_review_render.run_plan(commands, cwd=root)
     if run.ok:
@@ -226,7 +354,7 @@ def update(story, pull_request, config, root, protected=(), comments=None):
     """Merge the base into this pull request's head and push it.
 
     Returns 0 when the next poll should look again, `PARKED` when the base
-    conflicts, `EXIT_RETRY` when origin did not answer or another worktree holds
+    conflicts and that was not resolved, `EXIT_RETRY` when origin did not answer or another worktree holds
     the branch, 1 when GitHub refused a write, there is no local Story ref to
     publish (`ensure_branch`), or that ref holds commits the pull request lacks.
     *protected* are the control-plane paths of the current head.
@@ -249,31 +377,35 @@ def update(story, pull_request, config, root, protected=(), comments=None):
             return 0
         if _contains(root, old, base):
             return 0
-        new, conflicts = merge(root, old, base, "Merge %s into %s (#%s)"
-                               % (base_branch, branch, number))
+        new, automatic, paths = merge(root, old, base, "Merge %s into %s (#%s)"
+                                      % (base_branch, branch, number))
     except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not merge the base into #%s's pull "
                          "request: %s\n" % (number, exc))
         return EXIT_RETRY
 
+    conflict = None
     if new is None:
-        ralph_claim.fence_mutation(number, root, ttl)
-        plan = ralph_failure.park_plan(
-            story, conflict_need(pull_request, base, conflicts),
-            (config.get("notify") or {}).get("github"))
-        return PARKED if _run(plan.commands, root, "park-story") else 1
+        resolved, code = _resolve(story, pull_request, config, root, base,
+                                  automatic, paths, comments)
+        if resolved is None:
+            return code
+        new, conflict = resolved.head, resolved.conflict
 
     gate = ralph_review_complete.gate_for(
         pull_request, comments, protected=protected,
         required=ralph_review_complete.required_checks(config))
     patterns = (config.get("control_plane") or {}).get("protected") or []
+    if conflict is not None:
+        conflict["protected"] = ralph_review_complete.protected_paths(
+            conflict["paths"], patterns)
     try:
         # The new head contains the base, so the diff from it is its own change.
         now_protected = ralph_review_complete.protected_for(
             dict(pull_request, headRefOid=new, baseRefOid=base,
                  baseRefName=None), config, root)
         record = carried(root, pull_request, new, base, comments,
-                         gate.review_ok, patterns, now_protected)
+                         gate.review_ok, patterns, now_protected, conflict)
     except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not read the updated change of #%s: %s\n"
                          % (number, exc))
@@ -281,18 +413,17 @@ def update(story, pull_request, config, root, protected=(), comments=None):
 
     ralph_claim.fence_mutation(number, root, ttl)
     ref = "refs/heads/%s" % branch
-    local = _local_ref(root, branch)
-    if local is None:
-        sys.stderr.write("REFUSED: base update\n  - %s: no such local ref, so "
-                         "there is nothing to publish for #%s\n" % (ref, number))
-        return 1
     try:
-        if not _contains(root, old, local):
-            # Moving the ref would drop work that may exist nowhere else.
-            sys.stderr.write(
-                "REFUSED: base update\n  - %s: %s holds commits that are not in "
-                "the pull request of #%s (at %s); push them or move them to "
-                "another branch\n" % (ref, local, number, old))
+        problem = _unpublishable(root, branch, old, number)
+        if problem:
+            sys.stderr.write("REFUSED: base update\n  - %s\n" % problem)
+            return 1
+        local = _local_ref(root, branch)
+        # A resolution is recorded before anyone can see it, so none is ever
+        # published without its evidence. The status of a carried review is the
+        # other way around, and there is none here.
+        recorded = publish_commands(story, record)
+        if conflict is not None and not _run(recorded, root, "base update"):
             return 1
         _move_branch(root, branch, new)
     except (OSError, RuntimeError) as exc:
@@ -310,10 +441,11 @@ def update(story, pull_request, config, root, protected=(), comments=None):
             sys.stderr.write("ralph: could not move %s back to %s: %s\n"
                              % (ref, local, exc))
         return EXIT_RETRY
-    if not _run(publish_commands(story, record), root, "base update"):
+    if conflict is None and not _run(recorded, root, "base update"):
         return 1
     print("OK: merged %s at %s into #%s's pull request; %s" % (
         base_branch, base[:12], number,
-        "its review carries over from %s" % record["review"][:12]
+        "the resolved conflict is owed CI and a review" if conflict is not None
+        else "its review carries over from %s" % record["review"][:12]
         if record["review"] else "its new head is owed a review"))
     return 0
