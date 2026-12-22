@@ -957,11 +957,13 @@ interrupt_tick() {
 }
 
 # Background the unit so `wait` lets the Tick relay a signal immediately.
-# The async shell also scopes the unit's EXIT trap.
+# The async shell also scopes the unit's EXIT trap. It ends in an explicit `exit`
+# because bash 5.1 reports 0 for an async function that returns non-zero with an
+# EXIT trap set, which made a Tick that launched nothing look clean.
 run_unit() {
   local rc=0
   (( TICK_SIGNAL == 0 )) || return "$TICK_SIGNAL"
-  "$@" <&0 &
+  { "$@"; exit; } <&0 &
   UNIT_PID=$!
   if (( TICK_SIGNAL == 0 )); then
     wait "$UNIT_PID" || rc=$?

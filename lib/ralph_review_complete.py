@@ -37,8 +37,9 @@ AWAITING_BENCH_LABEL = "state:awaiting-bench"
 
 CHECK_CONTEXT = ralph_review_render.CHECK_CONTEXT
 
-# A check that did not fail, as read for one no gating step names. GitHub reports a skipped or neutral check
-# with no failure, and a repository is free to have neither.
+# A check that did not fail, as read for one no gating step names. GitHub
+# reports a skipped or neutral check with no failure, and a repository is free
+# to have neither.
 PASSING_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 PASSING_STATES = ("SUCCESS", "EXPECTED")
 
