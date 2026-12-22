@@ -237,7 +237,10 @@ class PullRequestDependentCriteria(unittest.TestCase):
     def test_afk_criteria_that_wait_on_the_pull_request_are_errors(self):
         for text in ("Screenshots are attached to the PR",
                      "Screenshots attached",
+                     "Screenshots of both views are attached.",
+                     "The run's log is attached for the reviewer",
                      "Attach a capture of the run",
+                     "The timings are attached on the PR",
                      "A green run is linked in the PR",
                      "Before/after images in the pull request",
                      "Output is added to the story's PR",
@@ -260,7 +263,13 @@ class PullRequestDependentCriteria(unittest.TestCase):
                      "The lint rejects \"attached to the PR\" and `in the PR`",
                      "A unit test covers the PR body builder",
                      "The orchestrator opens a PR with an Evidence section",
-                     "The click handler is attached to the canvas"):
+                     "The click handler is attached to the canvas",
+                     "The parser returns an error when no debugger is attached",
+                     "The tool logs an error when no debugger is attached",
+                     "The probe reports a fault with the debugger attached",
+                     "The listing reports attached devices",
+                     "The form is refused if no photo is attached",
+                     "A user can attach an image"):
             with self.subTest(text=text):
                 result = self._validate("- [ ] " + text)
                 self.assertTrue(result.ok, result.errors)

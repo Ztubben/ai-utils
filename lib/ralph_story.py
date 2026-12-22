@@ -57,11 +57,24 @@ MODEL_LABEL_PREFIXES = {"implementation": "model:impl:",
 _PR = (r"(?:(?:the|this|that|its|a|an|draft|open|story|story['\u2019]s)\s+)*"
        r"(?:PR|pull[ -]request)\b")
 _PR_DEPENDENT = re.compile(
-    r"\battach(?:ed)?\b(?!\s+to\s+(?!%(pr)s))"
+    r"\battach(?:ed)?\b[^.;]*\b(?:on|with)\s+%(pr)s"
     r"|\b(?:in|to|into)\s+%(pr)s"
     r"(?!\s+(?:branch|head|base|(?:body|description)\s+(?:builder|renderer|parser)))"
     r"|\b(?:PR|pull[ -]request)(?:['\u2019]s)?\s+(?:body|description)\b"
     r"(?!\s+(?:builder|renderer|parser))" % {"pr": _PR}, re.IGNORECASE)
+# Evidence "attached" with no destination can only mean the pull request. Anything
+# else that is attached (a debugger, a handler), a condition ("when no photo is
+# attached") and a feature ("a user can attach an image") are ordinary behavior.
+# The article after the noun tells a verb apart: "logs an error", "reports a fault".
+_EVIDENCE_NOUN = (r"\b(?:screen[ -]?shots?|photos?|pictures?|images?|videos?|recordings?"
+                  r"|captures?|logs?|outputs?|traces?|reports?|results?|measurements?"
+                  r"|evidence)\b(?!\s+(?:an?|the|no|that|every|each|all)\b)")
+_SAME_CLAUSE = r"(?:(?!\b(?:when|if|unless|while|until|without|no|can|may)\b).)*"
+_EVIDENCE_ATTACHED = re.compile(
+    r"^%(clause)s%(noun)s%(clause)s\battached\b"
+    r"(?=\s*(?:[^\w\s]|$)|\s+(?:and|as|for|from|with|by|before|after|here)\b)"
+    r"|^attach\b(?:(?!\bto\b).)*%(noun)s(?!\s+to\b)"
+    % {"clause": _SAME_CLAUSE, "noun": _EVIDENCE_NOUN}, re.IGNORECASE)
 # Quoted wording is what a criterion talks about, not what it asks for.
 _QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d")
 
@@ -126,8 +139,11 @@ def _acceptance_criteria(body):
 
 def _pr_dependent_criteria(body):
     """The acceptance criteria that cannot be met before a pull request exists."""
-    return [c for c in _acceptance_criteria(body)
-            if _PR_DEPENDENT.search(_QUOTED.sub("``", c))]
+    def depends(criterion):
+        text = _QUOTED.sub("``", criterion)
+        return _PR_DEPENDENT.search(text) or _EVIDENCE_ATTACHED.search(text)
+
+    return [c for c in _acceptance_criteria(body) if depends(c)]
 
 
 def _parse_depends_on(body):

@@ -110,8 +110,8 @@ Rules the template encodes (verify with `ralph --lint-story`, below):
 
 - Exactly one `state:` and one `type:` label (except Blockers); at most one (optional) `prio:` label.
 - A `## Acceptance Criteria` heading with at least one `- [ ]` checklist item.
-- No criterion depends on the pull request ("attached", "in the PR", "PR description"): an error
-  on an AFK story, a warning on a HIL story. Quoted or backticked wording is ignored.
+- No criterion depends on the pull request ("screenshots attached", "in the PR", "PR
+  description"): an error on an AFK story, a warning on a HIL story. Quoted or backticked wording is ignored.
 - HIL stories additionally carry a `## Bench Test Procedure` section.
 - A `Parent:` line linking the story to its Feature's PRD issue (`Parent: #N`), or
   `Parent: None` for an Orphan Story (one that belongs to no Feature). The `Parent:` line is
