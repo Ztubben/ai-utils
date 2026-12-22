@@ -213,6 +213,12 @@ for the code it touches. Add a new learning here, in the file that owns it.
   machine running the gate. A scenario that prepares a complete Negotiation
   Round sequence in a single Tick needs enough review-window time for its
   Git and fake GitHub calls when other tests run alongside it.
-  Likewise, give a Claim test a short lease only where the lease must expire,
-  and wait on the event rather than a fixed sleep. An empty Python tier fails
-  the gate, and an interrupt stops running jobs and exits 130.
+  An empty Python tier fails the gate, and an interrupt stops running jobs and
+  exits 130.
+- Harness barriers (#180) use `test/scenarios/fakes/support.py`'s `wait_until`
+  with a monotonic deadline; `SCENARIO_WAIT_TIMEOUT` bounds fake resume waits
+  (default 300 seconds). A harness pause names its Slot and requested pause
+  point on timeout. Claim expiry tests replace leases by compare-and-swap;
+  heartbeat expiry advancement patches the clock in-process while keeping real
+  git renewals. Process tests wait for observable events with deadlines, never
+  sleep out a lease.

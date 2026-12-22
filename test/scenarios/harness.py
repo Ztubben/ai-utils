@@ -27,7 +27,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -39,6 +38,8 @@ WORLDS = os.path.join(HERE, "worlds")
 DEFAULT_MACHINE = 'a'
 
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
+sys.path.insert(0, FAKES)
+import support  # noqa: E402
 import yaml  # noqa: E402
 
 import ralph_agent  # noqa: E402
@@ -482,14 +483,20 @@ class World:
                                     text=True, start_new_session=True)
             self.active[slot] = (proc, output)
             if pause:
-                deadline = time.monotonic() + timeout
-                while not os.path.exists(gate + '.paused'):
+                def paused():
+                    if os.path.exists(gate + '.paused'):
+                        return True
                     if proc.poll() is not None:
                         result = self._finish_tick(slot, timeout)
-                        raise ScenarioFailure('Slot %s exited before pause:\n%s' % (slot, result.stdout))
-                    if time.monotonic() >= deadline:
-                        raise ScenarioFailure('Slot %s never reached after-claim' % slot)
-                    time.sleep(0.01)
+                        raise ScenarioFailure('Slot %s exited before %s:\n%s' %
+                                              (slot, pause, result.stdout))
+                    return False
+
+                try:
+                    support.wait_until(paused, 'Slot %s %s (%s.paused)' %
+                                       (slot, pause, gate), timeout)
+                except TimeoutError as exc:
+                    raise ScenarioFailure(str(exc)) from exc
                 # Stop the whole unit, including its heartbeat. The scripted
                 # agent or issue read is at a barrier before any work.
                 os.killpg(proc.pid, signal.SIGSTOP)

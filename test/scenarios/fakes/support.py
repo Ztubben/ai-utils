@@ -9,6 +9,20 @@ import sys
 import time
 
 
+def wait_until(condition, what, timeout=None):
+    """Poll a harness barrier with a monotonic, diagnostic deadline."""
+    if timeout is None:
+        timeout = float(os.environ.get('SCENARIO_WAIT_TIMEOUT', '300'))
+    if not 0 <= timeout < float('inf'):
+        raise ValueError('SCENARIO_WAIT_TIMEOUT must be finite and nonnegative')
+    deadline = time.monotonic() + timeout
+    while not condition():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('timed out waiting for ' + what)
+        time.sleep(min(0.01, remaining))
+
+
 def git(*args):
     return subprocess.run([os.environ['SCENARIO_GIT']] + list(args),
                           capture_output=True, text=True, check=True).stdout.strip()

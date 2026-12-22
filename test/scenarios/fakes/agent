@@ -16,7 +16,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 
 import yaml
 
@@ -401,8 +400,8 @@ def main(argv):
         with open(gate + '.tmp', 'w') as fh:
             json.dump({'story': context['story']}, fh)
         os.replace(gate + '.tmp', gate + '.paused')
-        while not os.path.exists(gate + '.resume'):
-            time.sleep(0.01)
+        support.wait_until(lambda: os.path.exists(gate + '.resume'),
+                           gate + '.resume')
     rc = 0
     try:
         behaviour = PROFILES[profile][phase]

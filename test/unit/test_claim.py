@@ -1,5 +1,6 @@
 """Story Claims (#136, #137): pure plans and real git against a bare origin."""
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -109,13 +111,44 @@ class ClaimPlans(unittest.TestCase):
         lease = ralph_claim.Lease("another:1", NOW)
         self.assertFalse(ralph_claim.claim_plan(136, B, lease, None, NOW + 1).ok)
 
-    def test_a_mutation_by_the_holder_is_fenced_by_a_renewal(self):
+    def test_a_mutation_by_the_holder_near_expiry_is_fenced_by_a_renewal(self):
         # The renewal *is* the check (#137): a takeover inside the window makes
         # the compare-and-swap fail, so the fence needs no second read.
         decision = ralph_claim.fence_decision(136, "machine:1",
-                                              ralph_claim.Lease("machine:1", NOW))
+                                              ralph_claim.Lease("machine:1", NOW + 299),
+                                              ttl=600, now=NOW)
         self.assertTrue(decision.ok, decision.error)
         self.assertTrue(decision.renew)
+        # An expired lease of its own is renewed too (and the swap refuses it
+        # if another Slot has taken it over meanwhile).
+        self.assertTrue(ralph_claim.fence_decision(
+            136, "machine:1", ralph_claim.Lease("machine:1", NOW), ttl=600, now=NOW).renew)
+
+    def test_a_fresh_lease_verifies_its_holder_without_a_renewal(self):
+        # #181: a takeover needs an expired lease, so with over half a lease
+        # left the read alone guarantees the holder; no push per mutation.
+        decision = ralph_claim.fence_decision(136, "machine:1",
+                                              ralph_claim.Lease("machine:1", NOW + 301),
+                                              ttl=600, now=NOW)
+        self.assertTrue(decision.ok, decision.error)
+        self.assertFalse(decision.renew)
+        # Freshness never lets another holder's lease through.
+        refused = ralph_claim.fence_decision(136, "machine:1",
+                                             ralph_claim.Lease("machine:2", NOW + 600),
+                                             ttl=600, now=NOW)
+        self.assertFalse(refused.ok)
+        # Without a lease length to judge by, the fence renews as before.
+        self.assertTrue(ralph_claim.fence_decision(
+            136, "machine:1", ralph_claim.Lease("machine:1", NOW + 600)).renew)
+
+    def test_a_lease_is_fresh_while_over_half_of_it_is_left(self):
+        lease = ralph_claim.Lease("machine:1", NOW + 300)
+        self.assertTrue(ralph_claim.fresh(lease, 600, NOW - 1))
+        self.assertFalse(ralph_claim.fresh(lease, 600, NOW))
+        self.assertFalse(ralph_claim.fresh(lease, 600, NOW + 400))
+        # A heartbeat renews at a fifth of the lease, so a unit whose
+        # heartbeat keeps up always finds its lease fresh.
+        self.assertGreater(1 - 1 / ralph_claim.RENEWALS_PER_LEASE, ralph_claim.FRESH_SHARE)
 
     def test_a_mutation_by_another_slot_is_refused_naming_the_holder(self):
         decision = ralph_claim.fence_decision(136, "machine:1",
@@ -262,6 +295,168 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertIn(newer.stdout.strip(), self.world.git("ls-remote", "origin",
                                                          "refs/ralph/claims/136"))
 
+    def story_json(self, story):
+        path = os.path.join(self.tmp.name, "unit-%d.json" % story["number"])
+        with open(path, "w") as fh:
+            json.dump(story, fh)
+        return path
+
+    def pairs(self, out):
+        return [line.split() for line in out.splitlines() if line.strip()]
+
+    def test_a_unit_s_claims_are_taken_renewed_and_released_in_one_call_each(self):
+        # #181: the Tick's bookkeeping for one unit of work is one process per
+        # step, however many Claims the unit holds (a Feature Story: two).
+        config = os.path.join(self.world.checkout, ".ralph.yml")
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)), config)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        taken = self.pairs(got.stdout)
+        self.assertEqual([n for n, _ in taken], ["11", "10"])
+        for number, oid in taken:
+            self.assertEqual(self.world.git("ls-remote", "origin",
+                                            "refs/ralph/claims/" + number).split()[0], oid)
+        renewed = self.cli("--renew-claims", config, *sum(taken, []))
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        moved = self.pairs(renewed.stdout)
+        self.assertEqual([n for n, _ in moved], ["11", "10"])
+        self.assertNotEqual(moved, taken)
+        released = self.cli("--release-claim", *sum(moved, []))
+        self.assertEqual(released.returncode, 0, released.stderr)
+        self.assertEqual(released.stdout.split(), ["11", "10"])
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/*"), "")
+
+    def test_a_unit_whose_prd_is_held_elsewhere_keeps_only_its_own_claim(self):
+        self.assertEqual(self.cli("--claim", "10", slot="2").returncode, 0)
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
+        self.assertIn(HOST + ":2", got.stderr)
+        (own, oid), prd_line = self.pairs(got.stdout)
+        self.assertEqual((own, prd_line), ("11", ["10", "-"]))
+        self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
+
+    def fake_gh(self, story):
+        """A `gh` that answers `issue view` only once the issue's own Claim is
+        on origin: a unit reads its issue under that Claim, never before it."""
+        bindir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        with open(os.path.join(bindir, "story.json"), "w") as fh:
+            json.dump(story, fh)
+        script = os.path.join(bindir, "gh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\n"
+                     "echo \"$*\" >>\"%s/calls\"\n"
+                     "git ls-remote --exit-code origin refs/ralph/claims/%d >/dev/null || exit 1\n"
+                     "cat \"%s/story.json\"\n" % (bindir, story["number"], bindir))
+        os.chmod(script, 0o755)
+        return bindir
+
+    def cli_with_gh(self, bindir, *args, slot="1"):
+        env = dict(self.world.env(), RALPH_SLOT=slot)
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", os.environ["PATH"])
+        return subprocess.run([RALPH] + list(args), cwd=self.world.checkout, env=env,
+                              text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+
+    def test_a_unit_reads_its_issue_only_under_its_own_claim(self):
+        # #181 (#140's ordering): `-` reads the issue with `gh issue view` after
+        # its own Claim is taken, so a Slot paused on that read holds the Claim.
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual([n for n, _ in self.pairs(got.stdout)], ["11", "10"])
+        with open(os.path.join(bindir, "calls")) as fh:
+            self.assertIn("issue view 11", fh.read())
+
+    def test_a_unit_whose_issue_cannot_be_read_keeps_only_its_own_claim(self):
+        bindir = self.fake_gh(feature_story(11, 10))
+        os.unlink(os.path.join(bindir, "story.json"))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
+        self.assertIn("cannot tell which Feature #11 belongs to", got.stderr)
+        (own, oid), = self.pairs(got.stdout)
+        self.assertEqual(own, "11")
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/10"), "")
+        self.assertEqual(self.cli("--release-claim", "11", oid).returncode, 0)
+
+    def test_a_unit_that_loses_its_own_claim_reads_nothing(self):
+        self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", "-")
+        self.assertEqual(got.returncode, 2, got.stdout)
+        self.assertFalse(os.path.exists(os.path.join(bindir, "calls")))
+
+    def test_a_unit_that_loses_its_own_claim_claims_nothing(self):
+        self.assertEqual(self.cli("--claim", "11", slot="2").returncode, 0)
+        got = self.cli("--claim-unit", "11", self.story_json(feature_story(11, 10)))
+        self.assertEqual(got.returncode, 2, got.stdout)
+        self.assertEqual(got.stdout, "")
+        self.assertEqual(self.world.git("ls-remote", "origin",
+                                        "refs/ralph/claims/10"), "")
+
+    def test_one_release_of_several_that_fails_does_not_strand_the_rest(self):
+        # Slot 2 holds #20, so a release from a stale id is refused -- and
+        # its own #21 is released all the same.
+        a = self.cli("--claim", "20", slot="2").stdout.strip()
+        b = self.cli("--claim", "21").stdout.strip()
+        got = self.cli("--release-claim", "20", B, "21", b)
+        self.assertEqual(got.returncode, 2)
+        self.assertIn(HOST + ":2", got.stderr)
+        self.assertEqual(got.stdout.split(), ["21"])
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/*").split(),
+                         [a, "refs/ralph/claims/20"])
+
+    def test_claimed_issues_reads_every_claim_with_one_fetch(self):
+        # Claims another clone wrote are not local: they are fetched all at
+        # once, not one fetch per Claim on every selection.
+        for issue in ("30", "31", "32"):
+            got = self.cli("--claim", issue, slot="2", cwd=self.world.upstream)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        log = os.path.join(self.tmp.name, "git-calls")
+        shim = os.path.join(self.tmp.name, "count-git")
+        os.makedirs(shim)
+        _write_exec(os.path.join(shim, "git"), '#!/usr/bin/env bash\necho "$1" >> "%s"\n'
+                    'exec "%s" "$@"\n' % (log, shutil.which("git")))
+        env = dict(self.world.env(), RALPH_SLOT="1",
+                   PATH=shim + os.pathsep + self.world.env()["PATH"])
+        got = subprocess.run([RALPH, "--claimed-issues"], cwd=self.world.checkout, env=env,
+                             text=True, capture_output=True, timeout=30)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.split(), ["30", "31", "32"])
+        with open(log) as fh:
+            calls = fh.read().split()
+        self.assertEqual(calls.count("fetch"), 1, calls)
+        self.assertEqual(calls.count("ls-remote"), 1, calls)
+        # Selection reads the same set itself, with no process of its own.
+        backlog = self.story_json(ready_story(30))
+        with open(backlog, "w") as fh:
+            json.dump([ready_story(30), ready_story(33)], fh)
+        picked = self.cli("--dry-run", backlog, "--remote-claims")
+        self.assertEqual(picked.returncode, 0, picked.stderr)
+        self.assertEqual(picked.stdout.strip(), "start #33")
+
+    def test_one_heartbeat_renews_every_claim_of_the_unit(self):
+        config = self.config(1)
+        first = self.cli("--claim", "40", config).stdout.strip()
+        second = self.cli("--claim", "41", config).stdout.strip()
+        out = os.path.join(self.tmp.name, "oids-many")
+        with open(out, "w") as sink:
+            proc = subprocess.Popen([RALPH, "--heartbeat-claims", config, "40", first,
+                                     "41", second], cwd=self.world.checkout,
+                                    env=dict(self.world.env(), RALPH_SLOT="1"),
+                                    stdout=sink, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, proc)
+
+        def latest():
+            with open(out) as fh:
+                return dict(line.split() for line in fh if line.strip())
+        self.until(lambda: len(latest()) == 2, "both Claims were renewed")
+        proc.terminate()
+        proc.wait(timeout=30)
+        for number, oid in latest().items():
+            self.assertEqual(self.world.git("ls-remote", "origin",
+                                            "refs/ralph/claims/" + number).split()[0], oid)
+        self.assertNotIn(first, latest().values())
+
     def test_tick_holds_claim_during_iteration_and_detaches_on_release(self):
         self.world.set_backlog([ready_story()])
         for provider in ("claude", "codex"):
@@ -368,7 +563,7 @@ exec "%s.real" "$@"
         self.assertEqual(refs.split()[1:], ["refs/ralph/claims/10"])
 
     def config(self, ttl):
-        """A config whose lease is short enough for a test to outlive it."""
+        """A config with an explicit lease length."""
         path = os.path.join(self.tmp.name, "ttl-%d.yml" % ttl)
         with open(FULL_CONFIG) as src, open(path, "w") as fh:
             fh.write(src.read() + "concurrency:\n  claim_ttl: %d\n" % ttl)
@@ -393,9 +588,9 @@ exec "%s.real" "$@"
         proc.wait()
         proc.stderr.close()
 
-    def until(self, condition, what, timeout=30):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+    def until(self, condition, what, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if condition():
                 return
             time.sleep(0.05)
@@ -406,38 +601,55 @@ exec "%s.real" "$@"
         with open(path) as fh:
             return fh.read().split()
 
-    def leases(self, path, cwd=None):
-        return [json.loads(self.world.git("show", "-s", "--format=%B", oid, cwd=cwd))
-                for oid in self.renewed(path)]
+    def expire(self, issue):
+        """Replace the observed lease by CAS, without waiting out its TTL."""
+        ref = 'refs/ralph/claims/%s' % issue
+        oid = self.world.git('ls-remote', 'origin', ref).split()[0]
+        lease = json.loads(self.world.git('show', '-s', '--format=%B', oid))
+        lease['expiry'] = 1
+        tree = self.world.git('hash-object', '-t', 'tree', '/dev/null')
+        expired = self.world.git('commit-tree', tree, '-m', json.dumps(lease))
+        self.world.git('push', '-q', '--force-with-lease=%s:%s' % (ref, oid),
+                       'origin', expired + ':' + ref)
 
     def test_a_heartbeat_keeps_a_claim_past_its_lease(self):
-        # Long enough that a loaded machine cannot stall a renewal past it.
-        config = self.config(5)
-        got = self.cli("--claim", "136", config)
+        config = self.config(600)
+        got = self.cli('--claim', '136', config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
-        taken = json.loads(self.world.git("show", "-s", "--format=%B", oid))
-        proc, out = self.heartbeat("136", oid, config)
-        self.until(lambda: time.time() > taken["expiry"] and len(self.renewed(out)) > 1,
-                   "the heartbeat renewed past the lease the Claim was taken with")
-        self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
-        renewals = self.leases(out)
-        self.assertGreater(len(renewals), 1, renewals)
-        self.assertEqual([r["holder"] for r in renewals], [taken["holder"]] * len(renewals))
-        # Each heartbeat advances the expiry, and the live Claim stays this
-        # Slot's: another Slot asking for it is still refused, long after the
-        # lease it was first taken with ran out.
-        self.assertEqual(sorted(r["expiry"] for r in renewals),
-                         [r["expiry"] for r in renewals])
-        self.assertGreater(renewals[-1]["expiry"], taken["expiry"])
-        remote = self.world.git("ls-remote", "origin", "refs/ralph/claims/136").split()[0]
-        self.assertEqual(remote, self.renewed(out)[-1])
-        refused = self.cli("--claim", "136", config, slot="2", cwd=self.world.upstream)
+        taken = json.loads(self.world.git('show', '-s', '--format=%B', oid))
+        # Exercise real renewal pushes while advancing only an injected clock.
+        clock = mock.Mock()
+        clock.time.return_value = taken['expiry'] - 600
+        intervals = iter([True] * 6 + [False])
+
+        def advance(interval, *args):
+            clock.time.return_value += interval
+            return next(intervals)
+
+        out = io.StringIO()
+        with mock.patch.object(ralph_claim, 'time', clock), \
+             mock.patch.object(ralph_claim, '_tick_alive', side_effect=advance), \
+             mock.patch.object(ralph_claim.signal, 'signal'), \
+             mock.patch.dict(os.environ, GIT_ENV):
+            ralph_claim.heartbeat(136, taken['holder'], 600, oid,
+                                  self.world.checkout, out)
+        oids = out.getvalue().split()
+        renewals = [json.loads(self.world.git('show', '-s', '--format=%B', oid))
+                    for oid in oids]
+        self.assertEqual(len(renewals), 6)
+        self.assertEqual([r['holder'] for r in renewals], [taken['holder']] * 6)
+        self.assertEqual([r['expiry'] for r in renewals],
+                         [taken['expiry'] + 120 * n for n in range(1, 7)])
+        self.assertGreater(renewals[-1]['expiry'] - 600, taken['expiry'])
+        remote = self.world.git('ls-remote', 'origin', 'refs/ralph/claims/136').split()[0]
+        self.assertEqual(remote, oids[-1])
+        refused = self.cli('--claim', '136', config, slot='2', cwd=self.world.upstream)
         self.assertEqual(refused.returncode, 2, refused.stdout)
-        self.assertIn(HOST + ":1", refused.stderr)
+        self.assertIn(HOST + ':1', refused.stderr)
 
     def test_an_expired_claim_is_taken_over_and_the_old_holder_cannot_renew(self):
-        # The reads below must not outlive the lease, however loaded the machine.
+        # Expiry is explicit, so slow hosts cannot outlive this lease.
         config = self.config(600)
         got = self.cli("--claim", "136", config)
         self.assertEqual(got.returncode, 0, got.stderr)
@@ -446,11 +658,7 @@ exec "%s.real" "$@"
         self.assertEqual(early.returncode, 2, early.stdout)
         self.assertIn(HOST + ":1", early.stderr)
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "136")
-        # Swap in a short lease and let that one run out.
-        got = self.cli("--renew-claim", "136", oid, self.config(1))
-        self.assertEqual(got.returncode, 0, got.stderr)
-        oid = got.stdout.strip()
-        time.sleep(1.1)
+        self.expire(136)
         # A crashed or suspended holder releases its issue within one lease: the
         # Claim no longer counts as held, and another Slot takes it over.
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "")
@@ -468,11 +676,9 @@ exec "%s.real" "$@"
                       self.world.git("ls-remote", "origin", "refs/ralph/claims/136"))
 
     def test_simultaneous_takeovers_of_an_expired_claim_have_one_winner(self):
-        self.assertEqual(self.cli("--claim", "136", self.config(1), slot="3").returncode, 0)
-        time.sleep(1.1)
-        # The winner's own lease must outlast the loser's attempt, or a delayed
-        # loser would rightly take that one over too.
         config = self.config(600)
+        self.assertEqual(self.cli("--claim", "136", config, slot="3").returncode, 0)
+        self.expire(136)
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = [pool.submit(self.cli, "--claim", "136", config, slot=slot, cwd=cwd)
                      for slot, cwd in (("1", self.world.checkout),
@@ -499,9 +705,6 @@ exec "%s.real" "$@"
         os.kill(proc.pid, signal.SIGKILL)
         proc.wait()
         self.until(lambda: not alive(child), "the heartbeat stopped with its Tick")
-        renewals = os.path.getsize(out)
-        time.sleep(0.6)   # three renewal intervals of the lease above
-        self.assertEqual(os.path.getsize(out), renewals)
 
     def test_a_heartbeat_never_outlives_the_tick_even_in_a_subshell(self):
         # The Tick starts its heartbeat inside `work_backlog`, which is a
@@ -526,7 +729,7 @@ exec "%s.real" "$@"
         proc.wait()
         self.until(lambda: not alive(child), "the heartbeat stopped with its Tick")
 
-    def slow_push(self, seconds="2"):
+    def slow_push(self):
         """A `git` whose push returns only once the remote has long accepted
         it: the window in which the Claim has already moved to an object id
         the heartbeat has not reported yet."""
@@ -537,11 +740,18 @@ exec "%s.real" "$@"
 if [[ "$1" == push ]]; then
   "$SLOW_REAL_GIT" "$@"; rc=$?
   echo accepted >> "$SLOW_PUSH_MARK"
-  sleep %s
+  python3 - <<'WAIT'
+import os, time
+end = time.monotonic() + 10
+while not os.path.exists(os.environ['SLOW_PUSH_MARK'] + '.resume'):
+    if time.monotonic() >= end:
+        raise SystemExit('timed out waiting for slow push resume')
+    time.sleep(0.01)
+WAIT
   exit "$rc"
 fi
 exec "$SLOW_REAL_GIT" "$@"
-""" % seconds)
+""")
         return {"PATH": shim + os.pathsep + self.world.env()["PATH"],
                 "SLOW_REAL_GIT": shutil.which("git"),
                 "SLOW_PUSH_MARK": mark}, mark
@@ -556,6 +766,7 @@ exec "$SLOW_REAL_GIT" "$@"
         proc, out = self.heartbeat("136", oid, config, env=env)
         self.until(lambda: os.path.exists(mark), "origin accepted a renewal")
         proc.terminate()   # the unit of work ends with that renewal in flight
+        open(mark + ".resume", "w").close()
         proc.wait(timeout=30)
         swapped = self.renewed(out)
         self.assertTrue(swapped, proc.stderr.read())
@@ -602,16 +813,92 @@ exec "$SLOW_REAL_GIT" "$@"
         listing = self.world.git("ls-remote", "origin", "refs/ralph/claims/7")
         return listing.split()[0] if listing else ""
 
-    def test_a_mutation_by_the_claim_holder_passes_and_advances_the_lease(self):
+    def test_a_mutation_by_the_holder_of_a_fresh_claim_pushes_no_renewal(self):
+        # #181: the lease was just written, so the fence verifies the holder by
+        # reading it -- the ref stays exactly where the claim left it.
         self.assertEqual(self.cli("--claim", "7").returncode, 0)
         taken = self.claim_oid()
         got = self.park()
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertTrue(self.mutated(), "the subcommand ran")
+        self.assertEqual(self.claim_oid(), taken)
+
+    def own_lease(self, issue, seconds_left, holder=None):
+        """Force this Slot's lease on `issue` to `seconds_left` from now."""
+        ref = "refs/ralph/claims/%s" % issue
+        tree = self.world.git("hash-object", "-t", "tree", "/dev/null")
+        lease = json.dumps({"holder": holder or HOST + ":1",
+                            "expiry": time.time() + seconds_left})
+        oid = self.world.git("commit-tree", tree, "-m", lease)
+        self.world.git("push", "-q", "--force", "origin", oid + ":" + ref)
+        return oid
+
+    def test_a_mutation_by_the_holder_near_expiry_renews_the_lease(self):
+        taken = self.own_lease(7, 60)   # well under half of the 600s default
+        got = self.park()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(self.mutated(), "the subcommand ran")
         # The fence verified the Claim *by renewing* it, so the ref moved on.
         self.assertNotEqual(self.claim_oid(), taken)
-        self.assertEqual(json.loads(self.world.git(
-            "show", "-s", "--format=%B", self.claim_oid()))["holder"], HOST + ":1")
+        lease = json.loads(self.world.git("show", "-s", "--format=%B", self.claim_oid()))
+        self.assertEqual(lease["holder"], HOST + ":1")
+        self.assertGreater(lease["expiry"], time.time() + 300)
+
+    def git_shim(self, script):
+        """A `git` on the PATH running `script` (bash, with $REAL the real git
+        and $MARK a once-only marker file) before every real call."""
+        shim = os.path.join(self.tmp.name, "shim-git")
+        os.makedirs(shim, exist_ok=True)
+        _write_exec(os.path.join(shim, "git"), "#!/usr/bin/env bash\n"
+                    'REAL="%s"; MARK="%s"\n%s\nexec "$REAL" "$@"\n'
+                    % (shutil.which("git"), os.path.join(self.tmp.name, "mark"), script))
+        return {"PATH": shim + os.pathsep + self.world.env()["PATH"]}
+
+    def test_a_takeover_between_the_check_and_the_renewal_is_refused(self):
+        # #137's guarantee, on the path that still renews: the fence read this
+        # Slot's lease near expiry, and Slot 2 takes it over before the
+        # renewal lands. The compare-and-swap fails, the mutation is refused,
+        # and Slot 2's lease is left exactly as it wrote it.
+        self.own_lease(7, 60)
+        env = self.git_shim("""
+if [[ "$1" == push && "$*" == *refs/ralph/claims/7* && ! -e "$MARK" ]]; then
+  : > "$MARK"
+  tree="$("$REAL" mktree </dev/null)"
+  lease="$(printf '{"expiry":%s,"holder":"%s:2"}\\n' "$(( $(date +%s) + 600 ))" \
+           "$(hostname)" | "$REAL" commit-tree "$tree")"
+  "$REAL" push -q --force origin "$lease:refs/ralph/claims/7"
+  echo "$lease" > "$MARK"
+fi""")
+        got = self.park(env=env)
+        self.assertEqual(got.returncode, ralph_claim.EXIT_CLAIM_LOST, got.stderr)
+        self.assertIn(HOST + ":2", got.stderr)
+        self.assertEqual(self.mutated(), [])
+        with open(os.path.join(self.tmp.name, "mark")) as fh:
+            self.assertEqual(self.claim_oid(), fh.read().strip())
+
+    def test_no_takeover_can_land_between_the_check_and_the_write_of_a_fresh_claim(self):
+        # #137's guarantee, on the path that renews nothing: right after the
+        # fence reads this Slot's fresh lease, Slot 2 tries to take it over.
+        # A takeover needs an expired lease, so it is refused, and the
+        # mutation that follows is still the holder's.
+        self.assertEqual(self.cli("--claim", "7").returncode, 0)
+        taken = self.claim_oid()
+        env = self.git_shim("""
+if [[ "$1" == ls-remote && "$*" == *refs/ralph/claims/7* && ! -e "$MARK" ]]; then
+  : > "$MARK"
+  "$REAL" "$@"; rc=$?
+  RALPH_SLOT=2 PATH="${PATH#*:}" "%s" --claim 7 >/dev/null 2>"$MARK.stderr"
+  echo "takeover=$?" > "$MARK"
+  exit "$rc"
+fi""" % RALPH)
+        got = self.park(env=env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        with open(os.path.join(self.tmp.name, "mark")) as fh:
+            self.assertEqual(fh.read().strip(), "takeover=2")
+        with open(os.path.join(self.tmp.name, "mark.stderr")) as fh:
+            self.assertIn(HOST + ":1", fh.read())
+        self.assertTrue(self.mutated(), "the holder's mutation ran")
+        self.assertEqual(self.claim_oid(), taken)
 
     def test_a_mutation_after_another_slot_took_the_claim_is_refused(self):
         self.assertEqual(self.cli("--claim", "7", slot="2").returncode, 0)
@@ -676,55 +963,22 @@ exec "$SLOW_REAL_GIT" "$@"
         # oid the heartbeat swaps from and the one the release deletes
         # against. Both must recover, or every fenced mutation would kill the
         # heartbeat and strand the Claim until it expired.
-        config = self.config(10)
+        config = self.config(2)
         got = self.cli("--claim", "7", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
-
-        # Pause after the heartbeat selects its expected OID but before pushing
-        # it. The fence can then advance the remote ref while that OID is in use.
-        shim = os.path.join(self.tmp.name, "pause-heartbeat")
-        os.mkdir(shim)
-        _write_exec(os.path.join(shim, "git"), """#!/usr/bin/env bash
-if [[ "$1" == push ]]; then
-  if [[ -e "$RENEWED_ONCE" && ! -e "$RESUME_RENEWAL" ]]; then
-    touch "$BLOCKED_RENEWAL"
-    while [[ ! -e "$RESUME_RENEWAL" && "$SECONDS" -lt 15 ]]; do
-      sleep 0.05
-    done
-    [[ -e "$RESUME_RENEWAL" ]] || exit 1
-  fi
-  touch "$RENEWED_ONCE"
-fi
-exec "$HEARTBEAT_REAL_GIT" "$@"
-""")
-        env = {
-            "PATH": shim + os.pathsep + self.world.env()["PATH"],
-            "RENEWED_ONCE": os.path.join(shim, "first-renewal"),
-            "BLOCKED_RENEWAL": os.path.join(shim, "blocked-renewal"),
-            "RESUME_RENEWAL": os.path.join(shim, "resume-renewal"),
-            "HEARTBEAT_REAL_GIT": shutil.which("git"),
-        }
-        proc, out = self.heartbeat("7", oid, config, env=env)
-        try:
-            self.until(lambda: os.path.exists(env["BLOCKED_RENEWAL"]),
-                       "the heartbeat reached its second push")
-            fenced = self.park()
-            self.assertEqual(fenced.returncode, 0, fenced.stderr)
-            self.assertNotEqual(self.claim_oid(), self.renewed(out)[-1],
-                                "the fence moved the ref under the heartbeat")
-        finally:
-            open(env["RESUME_RENEWAL"], "w").close()
+        proc, out = self.heartbeat("7", oid, config)
+        self.until(lambda: os.path.getsize(out), "the heartbeat renewed once")
+        fenced = self.park()
+        self.assertEqual(fenced.returncode, 0, fenced.stderr)
+        self.assertNotEqual(self.claim_oid(), self.renewed(out)[-1],
+                            "the fence moved the ref under the heartbeat")
         self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
         self.until(lambda: self.renewed(out)[-1] == self.claim_oid(),
                    "the heartbeat caught up with the fence's renewals")
         proc.terminate()
         proc.wait(timeout=30)
-        stopped_oid = self.renewed(out)[-1]
-        fenced = self.park()
-        self.assertEqual(fenced.returncode, 0, fenced.stderr)
-        self.assertNotEqual(self.claim_oid(), stopped_oid)
-        released = self.cli("--release-claim", "7", stopped_oid)
+        released = self.cli("--release-claim", "7", self.renewed(out)[-1])
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertEqual(self.claim_oid(), "")
 
@@ -853,18 +1107,26 @@ exit "$rc"
 
     def test_a_long_iteration_renews_its_claim_and_still_releases_it(self):
         # The lease the Slot reads is origin/main's, so the short one lands there.
-        self.world.merge_to_main(".ralph.yml", "concurrency:\n  claim_ttl: 5\n",
+        self.world.merge_to_main(".ralph.yml", "concurrency:\n  claim_ttl: 1\n",
                                  "a lease an iteration outlives")
         self.world.set_backlog([ready_story()])
         for provider in ("claude", "codex"):
             _write_exec(os.path.join(self.world.mockbin, provider), """#!/usr/bin/env bash
 cat >/dev/null
 lease() { git ls-remote origin "refs/ralph/claims/$RALPH_ITERATION_ISSUE" | cut -f1; }
-before="$(lease)"
-echo "lease-before=$before" >> "$RALPH_LOG"
-sleep 5.4
-# On a loaded machine the first renewal may land later than that.
-for _ in {1..100}; do [[ "$(lease)" != "$before" ]] && break; sleep 0.1; done
+echo "lease-before=$(lease)" >> "$RALPH_LOG"
+python3 - <<'WAIT'
+import os, subprocess, time
+ref = 'refs/ralph/claims/' + os.environ['RALPH_ITERATION_ISSUE']
+def lease():
+    return subprocess.check_output(['git', 'ls-remote', 'origin', ref], text=True, timeout=5)
+before = lease()
+end = time.monotonic() + 10
+while lease() == before:
+    if time.monotonic() >= end:
+        raise SystemExit('timed out waiting for iteration Claim renewal')
+    time.sleep(0.01)
+WAIT
 echo "lease-after=$(lease)" >> "$RALPH_LOG"
 """)
         proc = self.world.tick()
