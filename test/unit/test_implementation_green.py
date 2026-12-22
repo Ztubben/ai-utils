@@ -321,6 +321,13 @@ class EvidenceOnThePullRequest(unittest.TestCase):
         self.assertIn("![a \\[b\\] (1)\\#.png]", body)
         self.assertIn("/a%20%5Bb%5D%20%281%29%23.png?raw=true)", body)
 
+    def test_a_file_name_that_is_not_utf8_still_gets_a_working_link(self):
+        body = ralph_implementation.pull_request_body(
+            49, self._evidence("docs/evidence/49/\udce5.txt"))
+        self.assertIn("- [?.txt](", body)
+        self.assertIn("/docs/evidence/49/%E5.txt)", body)
+        body.encode("utf-8")
+
     def test_a_body_github_would_refuse_links_the_folder_for_the_rest(self):
         files = ["docs/evidence/49/%04d.txt" % n for n in range(2000)]
         body = ralph_implementation.pull_request_body(49, self._evidence(*files))
