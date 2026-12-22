@@ -235,3 +235,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   heartbeat expiry advancement patches the clock in-process while keeping real
   git renewals. Process tests wait for observable events with deadlines, never
   sleep out a lease.
+- **Gate wall time** (#175). The gate is CPU-bound: about 1100 CPU-seconds, mostly
+  starting short `python3`, `git` and Bash processes, spread over many tests. Adding
+  workers beyond the CPUs does not help; making a CLI call cheaper to start does.
+  `ralph_config` therefore imports `jsonschema` only when it validates (a test pins
+  it). The CI job has a `timeout-minutes`, also pinned, in `test_self_hosting.py`.
+  Measurements are in `docs/evidence/175/ci-times.md`.
