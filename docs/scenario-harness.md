@@ -70,7 +70,8 @@ adds a test; no harness code is needed.
   A head that conflicts with its base reports none, as on GitHub, and a merge is
   refused until the checks have run.
 - `github.ci_pending_reads: N` keeps CI running for the first N reads of each new
-  head. `github.base_moves` is a list of `{path: text}`: at the first read of each
+  head. `github.ci_red_heads: N` makes every check of the first N heads finish
+  failing; later heads report `github.ci`. `github.base_moves` is a list of `{path: text}`: at the first read of each
   new head, the next one lands on the pull request's base, so a base can move
   *because* the Loop waited for CI. `conflict_on_create` is set in the state
   file, not in the world: one `{path: text}` that lands on the base as the pull

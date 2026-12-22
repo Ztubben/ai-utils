@@ -183,6 +183,11 @@ def ci_pending(state, sha):
     return state.get("ci_reads", {}).get(sha, 0) < state.get("ci_pending_reads", 0)
 
 
+def ci_red(state, sha):
+    """`ci_red_heads` heads finish red, in the order their CI started."""
+    return sha in state.get("ci_heads", [])[:state.get("ci_red_heads", 0)]
+
+
 def observe_ci(state, pr):
     """Time passes once per `gh pr view` of an open head.
 
@@ -221,6 +226,9 @@ def rollup(state, sha, started=True):
     if ci_pending(state, sha):
         for entry in entries:
             entry.update(status="IN_PROGRESS", conclusion=None)
+    elif ci_red(state, sha):
+        for entry in entries:
+            entry.update(status="COMPLETED", conclusion="FAILURE")
     latest = {}
     for status in state["statuses"].get(sha or "", []):
         latest[status["context"]] = status
@@ -458,7 +466,8 @@ def merge(state, pr, opts):
     rc, _ = _git_remote("merge-base", "--is-ancestor", base, head)
     if rc != 0:
         raise Unemulated("pr merge of a head that does not contain its base")
-    if state["ci"] and (head not in ci_started(state, pr) or ci_pending(state, head)):
+    if state["ci"] and (head not in ci_started(state, pr) or ci_pending(state, head)
+                        or ci_red(state, head)):
         raise Refused("the required checks have not passed on %s" % head)
     message = "%s (#%s)" % (pr["title"], pr["number"])
     if methods[0] == "--rebase":
