@@ -227,8 +227,9 @@ def update(story, pull_request, config, root, protected=(), comments=None):
 
     Returns 0 when the next poll should look again, `PARKED` when the base
     conflicts, `EXIT_RETRY` when origin did not answer or another worktree holds
-    the branch, 1 when GitHub refused a write or there is no local Story ref to
-    publish (`ensure_branch`). *protected* are the control-plane paths of the current head.
+    the branch, 1 when GitHub refused a write, there is no local Story ref to
+    publish (`ensure_branch`), or that ref holds commits the pull request lacks.
+    *protected* are the control-plane paths of the current head.
     `ClaimLost` is not caught: it ends the window.
     """
     number = story["number"]
@@ -286,9 +287,13 @@ def update(story, pull_request, config, root, protected=(), comments=None):
                          "there is nothing to publish for #%s\n" % (ref, number))
         return 1
     try:
-        if local != old and not _contains(root, old, local):
-            sys.stderr.write("ralph: %s was at %s, which is not in the pull "
-                             "request; moving it to the update\n" % (ref, local))
+        if not _contains(root, old, local):
+            # Moving the ref would drop work that may exist nowhere else.
+            sys.stderr.write(
+                "REFUSED: base update\n  - %s: %s holds commits that are not in "
+                "the pull request of #%s (at %s); push them or move them to "
+                "another branch\n" % (ref, local, number, old))
+            return 1
         _move_branch(root, branch, new)
     except (OSError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not move %s to the update of #%s: %s\n"

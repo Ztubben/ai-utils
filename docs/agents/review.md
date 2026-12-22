@@ -449,6 +449,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `ensure_branch`, which the window calls first. The Slot detaches before its branch is moved,
   so its files keep matching `HEAD`. A refused push moves the ref back, or a later fix round
   would publish the merge without its record. A branch another worktree holds is retried (12).
+  (10) A local Story ref with commits the pull request lacks, ahead or diverged, refuses the
+  update (1) and moves neither ref: they may exist nowhere else. A ref that is only stale is
+  moved. Every later update is refused too, until a person pushes those commits or moves them.
 - **A conflicting base parks the Story** (#168): `park_plan` with the base and the conflicted
   paths, exit **23** (`EXIT_PARKED`). Nothing is pushed, no Attempt is recorded and the breaker
   is not asked. It is fenced like the push.

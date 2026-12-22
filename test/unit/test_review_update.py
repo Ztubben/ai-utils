@@ -263,6 +263,27 @@ class Updating(Repository):
                 self.git("push", "-q", "origin", ":refs/heads/" + BRANCH)
                 self.git("checkout", "-q", "main")
 
+    def test_commits_not_in_the_pull_request_refuse_the_update(self):
+        # Ahead of the pull request, and diverged from it (F-3).
+        for diverged in (False, True):
+            with self.subTest(diverged=diverged):
+                head, _ = self.behind(base={"other.txt": "%s\n" % diverged})
+                unpublished = self.commit(
+                    BRANCH, {"local.txt": "only here\n"},
+                    start=self.start if diverged else None, push=False)
+
+                self.assertEqual(self.update(head), 1)
+
+                self.assertEqual((self.local(), self.on_origin()),
+                                 (unpublished, head))
+                self.assertEqual(self.gh_calls(), "")
+                # Nor is the Slot detached from the branch it works on.
+                self.assertEqual(self.git("symbolic-ref", "--short", "HEAD"),
+                                 BRANCH)
+                self.assertIn(unpublished, self.said.getvalue())
+                self.git("push", "-q", "origin", ":refs/heads/" + BRANCH)
+                self.git("checkout", "-q", "main")
+
     def test_a_missing_local_story_ref_publishes_nothing(self):
         head, _ = self.behind()
         self.git("branch", "-D", BRANCH)
@@ -360,13 +381,17 @@ class Updating(Repository):
         moved = []
 
         def race(*_args, **_kwargs):
-            moved.append(self.commit(BRANCH, {"more.txt": "m\n"}))
+            # From another machine: the local Story ref does not see it.
+            moved.append(self.commit("elsewhere", {"more.txt": "m\n"},
+                                     start=head, push=False))
+            self.git("push", "-q", "origin",
+                     "refs/heads/elsewhere:refs/heads/" + BRANCH)
 
         with mock.patch.object(ralph_claim, "fence_mutation", race):
             self.assertEqual(self.update(head), ralph_review_update.EXIT_RETRY)
         self.assertEqual((self.on_origin(), self.gh_calls()), (moved[0], ""))
         # Nor does the local ref keep a merge nobody published.
-        self.assertEqual(self.local(), moved[0])
+        self.assertEqual(self.local(), head)
 
     def test_an_unreachable_origin_is_retried(self):
         head, _ = self.behind()
