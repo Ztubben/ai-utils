@@ -569,26 +569,20 @@ def _cmd_complete(rest):
         sys.stderr.write("ralph: could not read PRD: %s\n" % exc)
         return 2
 
-    # The config-level refusals are settled before the backlog is read: a
-    # Feature that may not be integrated at all is not worth a gh call.
+    # Fails closed: a backlog that cannot be read is not permission to
+    # integrate a Feature whose HIL Stories may be unverified.
+    try:
+        backlog = ralph_select._scan_gh()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.stderr.write("REFUSED: feature completion\n"
+                         "  - backlog: could not read the Feature's "
+                         "Stories, so its HIL Stories cannot be checked: "
+                         "%s\n" % exc)
+        return 2
     plan = feature_complete_plan(
         prd, base=branching["base"],
-        feature_pattern=branching["feature_pattern"], gating=gating)
-    if plan.ok:
-        # Fails closed: a backlog that cannot be read is not permission to
-        # integrate a Feature whose HIL Stories may be unverified.
-        try:
-            backlog = ralph_select._scan_gh()
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            sys.stderr.write("REFUSED: feature completion\n"
-                             "  - backlog: could not read the Feature's "
-                             "Stories, so its HIL Stories cannot be checked: "
-                             "%s\n" % exc)
-            return 2
-        plan = feature_complete_plan(
-            prd, base=branching["base"],
-            feature_pattern=branching["feature_pattern"],
-            gating=gating, backlog=backlog)
+        feature_pattern=branching["feature_pattern"],
+        gating=gating, backlog=backlog)
     if not plan.ok:
         sys.stderr.write("REFUSED: feature completion\n")
         for err in plan.errors:

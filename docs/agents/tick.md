@@ -271,8 +271,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `--check-config`, *before* `begin_story` can label anything — that tick left #48 stranded in
   `state:in-progress`. Every knob is an env var so
   tests/superprojects override without editing the script. Covered by
-  `test/bats/orchestration.bats` (bats is required by `test/run.sh`) AND
-  `test/unit/test_orchestrate.py` (driving the
+  `test/unit/test_orchestrate.py`, and for the completion pass after an early end (#120) and
+  the checkout order by `test/bats/orchestration.bats` (both driving the
   script against mock `claude`/`gh`/`git` on PATH via `$RALPH_LOG` + a stateful `gh issue list`
   queue that pops one backlog fixture per call to simulate stories completing).
 - **The Slot a tick runs in** (#134, ADR-0008, PRD #133). `lib/ralph_slot.py` decides it;
@@ -291,8 +291,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   detach+sync. Covered by `test/unit/test_slot.py` (pure decisions, plus the real
   `bin/ralph.sh` on real git in the self-hosted world, which is the only thing that can show
   a worktree, an untouched operator checkout, and a mid-merge Slot told apart from a
-  mid-merge checkout), the lock and mid-merge cases in `test/bats/orchestration.bats` /
-  `test/bats/story_branch.bats`, and the Slot-shaped mock `git` in both tick harnesses.
+  mid-merge checkout), the mid-merge cases in `test/bats/story_branch.bats`, and the Slot-shaped mock `git` in both tick harnesses.
   GOTCHAS: (1) the lock is `<git-common-dir>/ralph-tick-slot-<N>.lock`, in the **common**
   directory, because every worktree of one clone must agree on it; two ticks in the same
   Slot still serialize, and Slot 2 is not blocked by Slot 1. `RALPH_LOCK_DIR` still

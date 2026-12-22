@@ -158,7 +158,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   *on this code* writes "session limit" in prose constantly. So a match only counts on the final
   non-empty line (or the last 3 when the process also failed) — a provider's notice is
   *terminating* output; the agent's prose is not. Covered by `test/unit/test_session_limit.py`
-  plus tick-level tests in `test_orchestrate.py`/`orchestration.bats`.
+  plus tick-level tests in `test_orchestrate.py`.
   `AgentAdapter.classify()` in `lib/ralph_agent.py` calls straight into this module and adds
   only the third outcome the module leaves to its caller (a dirty exit is infrastructure).
   It must never re-derive the limit verdict: the duplicate copy it once carried went stale
