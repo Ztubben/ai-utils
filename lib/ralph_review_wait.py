@@ -30,6 +30,7 @@ ARBITRATE = "arbitrate"  # a human decided; act on it before anything else
 COMPLETE = "complete"  # both halves of the gate are satisfied: finish the Story
 FINISH = "finish"      # already merged, Story still open: close it, merge nothing
 HOLD = "hold"          # ready but for a protected control-plane path: ask a human
+HELD = "held"          # that human was asked at this head: end the wait
 WAIT = "wait"          # nothing Ralph can act on; keep polling, spend nothing
 GONE = "gone"          # no marked pull request, or it is no longer open
 
@@ -56,6 +57,11 @@ EXIT_COMPLETED = 16
 # A model that produced nothing usable spends an Attempt each time; when that
 # blocks the Story it is one Story's ending, like a deadlock (#95).
 EXIT_BLOCKED = 19
+
+# Only a person's Approve is missing. A person answers in hours or days, so no
+# window is spent on it: the Story stays In Review and the caller goes on to
+# other work (#195). (17, 18, 20 and 21 are other modules' codes.)
+EXIT_HELD = 22
 
 # However long the window is, a poll never falls further apart than this: the
 # backoff is there to stop hammering the API, not to sleep through the arrival
@@ -139,8 +145,8 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     if gate.held_for_human:
         # Everything a model can settle is settled, and the change touches the
         # control plane, so the last word is a person's. The notice is posted
-        # once per head; after that there is simply nothing to do but wait.
-        return WAIT if ralph_review.control_plane_held(comments, head) else HOLD
+        # once per head; after that nothing here is owed by a model or by CI.
+        return HELD if ralph_review.control_plane_held(comments, head) else HOLD
     # Reviews and answers alternate, so which side owes a move is simply which
     # of them is behind.  A dispute leaves the head where it was, which is why
     # this counts rounds at the head rather than asking whether the head has
@@ -231,8 +237,8 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
                          protected=read_protected(pull_request),
                          approvers=approvers)
         elapsed = now() - started
-        if step == GONE:
-            return WaitResult(GONE, polls=polls, invocations=invocations,
+        if step in (GONE, HELD):
+            return WaitResult(step, polls=polls, invocations=invocations,
                               elapsed=elapsed, retries=retries)
         if step in (REVIEW, RESPOND, ESCALATE, ARBITRATE, COMPLETE, FINISH,
                     HOLD):
@@ -269,6 +275,10 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
                 # a human asked, or it is finished. Sitting out the rest of the
                 # window would hold the tick's lock over work that has stopped.
                 return WaitResult(step, polls=polls, invocations=invocations,
+                                  elapsed=now() - started, retries=retries)
+            elif step == HOLD:
+                # The notice is up, and only a person can move this on.
+                return WaitResult(HELD, polls=polls, invocations=invocations,
                                   elapsed=now() - started, retries=retries)
             elapsed = now() - started
         if stopping():
@@ -488,10 +498,11 @@ def _cmd_await(rest):
         print("OK: #%s is blocked: its model kept producing nothing usable and "
               "its Attempts ran out. Unrelated Stories keep running." % number)
         return EXIT_BLOCKED
-    if result.kind == HOLD:
-        print("OK: #%s touches the protected control plane; a human was asked "
-              "to approve before it can complete" % number)
-        return 0
+    if result.kind == HELD:
+        print("OK: #%s touches the protected control plane and is held for a "
+              "human approval; it stays In Review and a later tick completes "
+              "it. Unrelated Stories keep running." % number)
+        return EXIT_HELD
     if result.kind == COMPLETE:
         print("OK: #%s passed both halves of the gate and was completed" % number)
         return EXIT_COMPLETED

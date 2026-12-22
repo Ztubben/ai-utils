@@ -421,6 +421,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   NUL-delimited records preserve paths containing spaces and quoting characters.
   `test/scenarios/test_multislot.py` covers Ready and In Progress Stories, work on
   the next Story, Claim release, and resumption after the operator detaches.
+- **A Story held for a human approval** (#195). `--await-review` exits 22 (`EXIT_HELD`,
+  mirrored as `RC_REVIEW_HELD` in `bin/ralph.sh` — keep the two in step) when only a
+  person's Approve is missing. The tick writes no Handoff and moves no label, adds the
+  Story to `skipped` and continues; the next pass releases its Claims. GOTCHA: `skipped` is
+  what ends the loop, because the Story stays `state:in-review` and resume-first would
+  select it again on every pass. It therefore does not count against
+  `RALPH_MAX_ITERATIONS`: Stories held for days would otherwise starve ready work. Nothing
+  wakes the Loop on the Approve; the next scheduled tick finds it.
+  `test/scenarios/test_human_hold.py` covers all three ticks.
 - **Reconciliation runs however the story loop ends** (#120). `tick()` validates, then calls
   `work_backlog` (the story loop; every early end of the tick -- a Story left in review, a
   session limit, a failed promotion, a halt, a launcher refusal -- is a `return` from it), and
