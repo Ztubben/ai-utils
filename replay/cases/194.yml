@@ -37,6 +37,97 @@ story:
 
 base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
 reference: 3d282088c8671c6f2dad27ad6e2a32ce0945dde6
+# Scored through the CLI and whole Ticks. One name is still assumed: that the
+# iteration prompt names the default folder, `docs/evidence`, which the Story
+# gives. The scripted agent commits nothing there when it does not.
+checks:
+- name: the lint refuses AFK criteria that wait on the pull request
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    for text in ("Screenshots are attached to the PR", "A green run is linked in the PR"):
+        code, output = lint(text)
+        assert code != 0 and text in output, (text, code, output)
+    code, output = lint("Screenshots are committed under the Evidence folder")
+    assert code == 0, output
+    PY
+- name: the lint only warns on a HIL Story, and not about its bench procedure
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    text = "A photo is attached to the PR"
+    code, output = lint(text, "hil")
+    assert code == 0 and text in output, (code, output)
+    code, output = lint("Logic is tested", "hil", "1. " + text)
+    assert code == 0 and text not in output, (code, output)
+    PY
+- name: the lint accepts criteria that attach something else
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    # Met at the base too on its own, so it counts only together with the rule.
+    assert lint("Screenshots are attached to the PR")[0] != 0
+    for text in ("The click handler is attached to the canvas",
+                 "The parser returns an error when no debugger is attached"):
+        code, output = lint(text)
+        assert code == 0, output
+    PY
+- name: committed screenshots reach the pull request and no human is asked
+  files:
+  - test/scenarios/fakes/agent
+  - test/scenarios/fakes/gh
+  - test/scenarios/harness.py
+  - test/scenarios/worlds/evidence_reaches_the_pull_request.json
+  run: |
+    sed -i 's|"\*\*Evidence folder\*\*" not in|"docs/evidence" not in|' test/scenarios/fakes/agent
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import re
+    import harness
+    result = harness.run_scenario(
+        harness.load("evidence_reaches_the_pull_request"), keep=True)
+    try:
+        (pr,) = result.world.state()["pulls"].values()
+        section = re.split(r"\n#+ Evidence\b", pr["body"])
+        assert len(section) == 2, pr["body"]
+        assert re.search(r"(!\[|<img)[^\n]*greeting\.png", section[1]), pr["body"]
+        assert re.search(r"\]\([^)\n]*run\.txt", section[1]), pr["body"]
+        assert pr["mergedHeadOid"] in section[1], pr["body"]
+    finally:
+        result.world.cleanup()
+    PY
 reviewed:
   head: 721dbb450a20567b825e4e0d04e4d234b8a9f99e
   confirmed_findings:
@@ -45,3 +136,7 @@ reviewed:
     claim: The lint rejects branch-checkable AFK criteria that use “attached” without referring
       to a pull request or Evidence.
     path: lib/ralph_story.py
+    match:
+    - 'attach'
+    - 'lint|reject|refus|error|flag|match'
+    - 'debugger|handler|listener|without (?:any )?(?:mention|refer|a pull|a PR)|unrelated|ordinary|legitimate|branch-checkable|false positive|any (?:use|criterion|occurrence)|bare'

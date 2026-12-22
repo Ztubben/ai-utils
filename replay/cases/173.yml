@@ -19,6 +19,41 @@ story:
 
 base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
 reference: 2a9cb3c3e6a0121bf3f3855bfffc91592b8c75f1
+# Scored through CI configuration and whole Ticks, so no internal name matters.
+checks:
+- name: CI runs on Story pull requests into a Feature branch
+  files: [test/unit/test_self_hosting.py]
+  run: >-
+    python3 -m unittest discover -s test/unit -p test_self_hosting.py
+    -k test_the_gating_check_runs_on_story_pull_requests_into_a_feature_branch
+- name: a Story with an empty check list is not completed
+  files:
+  - test/scenarios/harness.py
+  - test/scenarios/worlds/story_without_ci_stays_in_review.json
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import harness
+    harness.run_scenario(harness.load("story_without_ci_stays_in_review"))
+    PY
+- name: the model review never stands in for a gating step's check
+  files:
+  - test/scenarios/harness.py
+  - test/scenarios/worlds/story_without_ci_stays_in_review.json
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import harness
+    spec = harness.load("story_without_ci_stays_in_review")
+    spec["config"]["gating"][0]["name"] = "ralph/model-review"
+    world = harness.World(spec)
+    try:
+        # Refusing the config and refusing to complete are both right.
+        output = "".join(world.tick().stdout for _ in range(2))
+        issue = world.state()["issues"]["1"]
+        assert issue["state"] == "OPEN", output
+    finally:
+        world.stop()
+        world.cleanup()
+    PY
 reviewed:
   head: 8a924bb9b8a35af7cc7bed3ac42da64d14f5bae9
   confirmed_findings:
@@ -27,3 +62,7 @@ reviewed:
     claim: A gating step named `ralph/model-review` allows an approving review alone to satisfy
       both halves of the completion gate without any CI check.
     path: lib/ralph_review_complete.py
+    match:
+    - 'ralph/model-review'
+    - 'gating|step'
+    - '\bCI\b|check'

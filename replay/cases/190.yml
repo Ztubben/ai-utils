@@ -27,6 +27,51 @@ story:
 
 base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
 reference: 3465ab9b73bc819d2266b422ddbccb2287334c00
+# Scored through whole Ticks, so no internal name matters.
+checks:
+- name: the head's gating steps run and are the required checks
+  files: &feature_world
+  - test/scenarios/harness.py
+  - test/scenarios/test_feature_checks.py
+  - test/scenarios/test_reconciliation_claims.py
+  run: >-
+    python3 -m unittest discover -s test/scenarios -t test/scenarios
+    -p test_feature_checks.py
+    -k test_the_feature_heads_gating_governs_the_pass_not_the_bases
+- name: a head with an invalid config is a Feature-level blocker
+  files: *feature_world
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import test_reconciliation_claims as claims
+    case = claims.ReconciliationClaims()
+    try:
+        world = case.world(feature=True, head_gating=[])
+        output = world.tick().stdout
+        prd = world.state()["issues"]["10"]
+        assert "ready-for-human" in prd["labels"], output
+        assert any("gating" in str(c) for c in prd["comments"]), prd["comments"]
+    finally:
+        case.doCleanups()
+    PY
+- name: a head whose config is malformed YAML is a Feature-level blocker
+  files: *feature_world
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import types
+    import test_reconciliation_claims as claims
+    # Only what the Feature head commits; the base's config stays valid.
+    claims.yaml = types.SimpleNamespace(
+        safe_dump=lambda data, fh, **_: fh.write("version: !!bool maybe\n"))
+    case = claims.ReconciliationClaims()
+    try:
+        world = case.world(feature=True, head_gating=[])
+        output = world.tick().stdout
+        prd = world.state()["issues"]["10"]
+        assert "ready-for-human" in prd["labels"], output
+        assert prd["comments"], output
+    finally:
+        case.doCleanups()
+    PY
 reviewed:
   head: 4dccad9162374dd221de10bf8707f73cd189d05f
   confirmed_findings:
@@ -35,3 +80,7 @@ reviewed:
     claim: Malformed explicitly tagged YAML scalars can crash Feature completion before the
       branch is pushed or the PRD receives its blocker comment and label.
     path: lib/ralph_config.py
+    match:
+    - 'YAML'
+    - '!!|\btag|scalar|malformed|KeyError|AttributeError|IndexError|constructor'
+    - 'crash|escape|uncaught|unhandled|exception|abort|traceback|raise'
