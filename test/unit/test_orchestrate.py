@@ -316,6 +316,10 @@ class TickHarness:
                      "$(hostname)" "${RALPH_SLOT:-1}"
               exit 0
             fi
+            if [[ "$1" == "show" && "$2" == refs/heads/*:.ralph.yml ]]; then
+              cat "$RALPH_MOCK_SUPERPROJECT/.ralph.yml"  # the Feature head's (#190)
+              exit 0
+            fi
             # The tick runs in a Slot (#134): a worktree of the clone, which it
             # resolves through the common directory and the main worktree. Both
             # are answered from the environment, not from $PWD -- a tick is run

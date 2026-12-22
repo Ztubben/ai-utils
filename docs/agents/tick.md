@@ -428,8 +428,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   after a clean `no-work` exit only, so with story work in the backlog a finished Feature never
   integrated. They still run *after* the loop, not before it: the queue-driven tick harnesses
   count `gh issue list` reads, and a pass at the start would shift every test's queue.
-  `ralph_feature.feature_complete_plan` (same issue) is now sync → autosquash → rebase → gating
-  → **push** → pr-create → prd-close → cleanup: it checks out `feature/...` hard-synced to
+  `ralph_feature.feature_complete_plan` (same issue) is now sync → autosquash → rebase → config
+  (#190, see `completion.md`) → gating → **push** → pr-create → prd-close → cleanup: it checks out `feature/...` hard-synced to
   origin whatever `HEAD` was, autosquashes and rebases onto **`origin/<base>`** (the local base
   is never fetched into), and pushes the gated branch `--force-with-lease` by full ref name
   before `gh pr create`, so what merges is what was gated. The blocker path pushes the same

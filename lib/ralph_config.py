@@ -189,16 +189,25 @@ def load_and_validate(config_path, schema_path=DEFAULT_SCHEMA):
     if not os.path.isfile(config_path):
         return ValidationResult(False, ["config file not found: %s" % config_path])
 
-    with open(config_path) as fh:
-        try:
-            data = yaml.safe_load(fh)
-        except yaml.YAMLError as exc:
-            return ValidationResult(False, ["%s: invalid YAML: %s" % (config_path, exc)])
+    with open(config_path, "rb") as fh:
+        return validate_text(fh.read(), config_path, schema_path)
+
+
+def validate_text(text, source, schema_path=DEFAULT_SCHEMA):
+    """Validate config *text* (str or bytes) that may exist only in a commit.
+
+    *source* names it in the errors that carry no field path.
+    """
+    try:
+        data = yaml.safe_load(text)
+    # PyYAML lets a malformed scalar (the date 2026-99-99) escape as ValueError.
+    except (yaml.YAMLError, ValueError) as exc:
+        return ValidationResult(False, ["%s: invalid YAML: %s" % (source, exc)])
 
     if data is None:
-        return ValidationResult(False, ["%s: config is empty" % config_path])
+        return ValidationResult(False, ["%s: config is empty" % source])
     if not isinstance(data, dict):
-        return ValidationResult(False, ["%s: top-level config must be a mapping" % config_path])
+        return ValidationResult(False, ["%s: top-level config must be a mapping" % source])
 
     schema = _load_schema(schema_path)
     validator = jsonschema.Draft7Validator(schema)
