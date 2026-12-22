@@ -95,7 +95,7 @@ def credential_free_config_dir():
     return _CREDENTIAL_FREE_CONFIG_DIR
 
 
-def _run_process(argv, prompt, env, term_after=None):
+def _run_process(argv, prompt, env, term_after=None, cwd=None):
     """Launch the provider CLI, hand it the prompt on stdin, and capture the
     combined output. Returns (exit code, output).
 
@@ -111,7 +111,7 @@ def _run_process(argv, prompt, env, term_after=None):
     held = []
     before = signal.signal(signal.SIGTERM, lambda *_: held.append(True))
     try:
-        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE,
+        with subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, close_fds=False,
                               preexec_fn=_default_interrupt) as proc:
