@@ -138,6 +138,15 @@ class EveryGatingStepNeedsItsOwnCheck(unittest.TestCase):
         self.assert_not_green(gate, "test")
         self.assertTrue(gate.review_ok)
 
+    def test_a_step_named_after_the_review_context_is_not_met_by_the_review(self):
+        # One status must never satisfy both halves of the gate.
+        context = ralph_review_render.CHECK_CONTEXT
+        for comments in ((), human_approval()):
+            gate = self.gate([status()], required=(context,), comments=comments)
+
+            self.assert_not_green(gate, context)
+            self.assertTrue(gate.review_ok)
+
     def test_an_unrelated_green_check_does_not_stand_in_for_a_missing_one(self):
         self.assert_not_green(self.gate([check("lint"), status()]), "test")
 

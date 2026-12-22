@@ -271,7 +271,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Nor is **missing** green (#173): `gate_for(..., required=required_checks(config))` wants
   each configured `gating` step's check present, by name, with an explicit `SUCCESS`
   (skipped or neutral does not count, as in the Feature's `required_check_verdict`).
-  Omitting `required` fails closed. The Story waits, and an expired window prints which
+  Omitting `required` fails closed. `ralph/model-review` never answers for a step, and
+  config validation refuses a step of that name (`ralph_config.RESERVED_CHECK`). The Story waits, and an expired window prints which
   check never reported, since only an operator can make CI publish it.
   (2) The review half is satisfied by the context reading success (an approving model
   review writes it; a human's Approve writes over it) *or* by a recorded human approval

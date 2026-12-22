@@ -26,6 +26,11 @@ except ImportError:  # pragma: no cover - environment guard
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SCHEMA = os.path.join(REPO_ROOT, "schema", "ralph.schema.json")
 
+# The commit status Ralph writes its model review to
+# (`ralph_review_render.CHECK_CONTEXT`, which this module cannot import: the
+# review modules import it).
+RESERVED_CHECK = "ralph/model-review"
+
 
 class ValidationResult:
     def __init__(self, ok, errors, config=None):
@@ -162,6 +167,18 @@ def _model_catalog_errors(data):
     return errors
 
 
+def _gating_errors(data):
+    """No gating step may take the review context's name.
+
+    Completion wants a CI check named after each step, independent of the model
+    review, and under this name the two could not be told apart (#173).
+    """
+    return ["gating/%d/name: %r is reserved for Ralph's model review; CI must "
+            "publish this step's check under another name" % (index, step["name"])
+            for index, step in enumerate(data["gating"])
+            if step["name"] == RESERVED_CHECK]
+
+
 def _control_plane_errors(data):
     """Protected patterns must stay inside the repository they protect.
 
@@ -206,7 +223,8 @@ def load_and_validate(config_path, schema_path=DEFAULT_SCHEMA):
     if errors:
         return ValidationResult(False, [format_error(e) for e in errors])
 
-    cross_field = _model_catalog_errors(data) + _control_plane_errors(data)
+    cross_field = (_gating_errors(data) + _model_catalog_errors(data)
+                   + _control_plane_errors(data))
     if cross_field:
         return ValidationResult(False, cross_field)
 

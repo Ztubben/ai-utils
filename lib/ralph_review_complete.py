@@ -125,8 +125,11 @@ def required_checks(config):
 
 
 def missing_checks(pull_request, required):
-    """The required checks that have not reported on this head at all."""
-    reported = {_name(entry) for entry in _rollup(pull_request)}
+    """The required checks that have not reported on this head at all.
+
+    Ralph's own review context is not CI, so it never answers for a step.
+    """
+    reported = {_name(entry) for entry in _rollup(pull_request)} - {CHECK_CONTEXT}
     return [name for name in dict.fromkeys(required) if name not in reported]
 
 
