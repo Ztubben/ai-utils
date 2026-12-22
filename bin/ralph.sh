@@ -1059,7 +1059,7 @@ take_unit_claims() {
   # before this shell knows their object ids, so nothing could release them.
   # The command ignores signals for the same reason.
   defer_unit_signals
-  out="$(trap '' INT QUIT TERM; exec "$RALPH_BIN" --claim-unit "$issue" - "$RALPH_CONFIG")" || rc=$?
+  out="$(trap '' INT QUIT TERM; exec "$RALPH_BIN" --claim-unit "$issue" "$RALPH_CONFIG")" || rc=$?
   while read -r number oid; do
     [[ -z "$number" ]] && continue
     if [[ "$number" == "$issue" ]]; then

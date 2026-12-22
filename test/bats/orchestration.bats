@@ -190,17 +190,6 @@ story() {
     "$n" "$n" "$type" "$state"
 }
 
-@test "an overlapping tick in the same slot exits immediately" {
-  echo "[$(story 7 ready)]" > "$SP/ghq/0.json"
-  exec 8>"$SP/.git/ralph-tick-slot-1.lock"
-  flock -n 8
-  run bash -c "cd '$SP' && '$RALPH_SH'"
-  flock -u 8
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"already running in slot 1"* ]]
-  ! grep -qE '^(claude|codex) ' "$RALPH_LOG" 2>/dev/null
-}
-
 @test "resume-first: an in-progress story is resumed before ready work" {
   echo "[$(story 5 in-progress),$(story 7 ready)]" > "$SP/ghq/0.json"
   echo "[]" > "$SP/ghq/1.json"

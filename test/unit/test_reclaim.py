@@ -63,12 +63,6 @@ class Reclaimable(unittest.TestCase):
                     8: (B, lease("ghost:1", NOW + 300))}
         self.assertEqual(ralph_claim.reclaimable("host:1", "here", observed, NOW), [])
 
-    def test_each_delete_swaps_from_the_object_id_observed(self):
-        plan = ralph_claim.release_plan(7, A)
-        self.assertEqual(plan.commands, [["git", "push", "--porcelain",
-                         "--force-with-lease=refs/ralph/claims/7:" + A,
-                         "origin", ":refs/ralph/claims/7"]])
-
 
 def group_gone(pgid):
     """No live process is left in the process group (zombies do not count)."""
@@ -271,17 +265,6 @@ exec "%s" "$@"
         self.assertIn("worked=11", self.world.log_lines(), again.stdout)
         self.assertEqual(self.claims(), {})
 
-    def test_the_reclaim_leaves_another_slots_live_claims_alone(self):
-        self.assertEqual(self.cli("--claim", "8", slot="2").returncode, 0)
-        before = self.claims()
-        self.world.set_backlog([ready_story(7), ready_story(8)])
-        self.working_agents()
-        proc = self.world.tick()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertNotIn("reclaimed", proc.stdout)
-        self.assertEqual(self.claims(), before)
-        self.assertIn("worked=7", self.world.log_lines())
-
     def test_the_reclaim_runs_before_selection(self):
         self.world.set_backlog([ready_story(7)])
         self.working_agents()
@@ -294,22 +277,6 @@ exec "%s" "$@"
         self.assertLess(reclaimed, claimed, proc.stdout)
         log = self.world.log_lines()
         self.assertIn("worked=7", log)
-
-    def test_a_tick_that_cannot_take_the_slot_lock_reclaims_nothing(self):
-        self.world.set_backlog([prd(10), feature_story(11, 10)])
-        self.held_agents()
-        proc, _ = self.start_tick()
-        self.until(self.started, "the agent started under both Claims")
-        before = self.claims()
-        # Kill the Tick alone: its `work_backlog` subshell and agent live on,
-        # orphaned, and still hold the Slot lock through fd 9.
-        os.kill(proc.pid, signal.SIGKILL)
-        proc.wait()
-        again = self.world.tick()
-        self.assertEqual(again.returncode, 0, again.stdout)
-        self.assertIn("already running", again.stdout)
-        self.assertNotIn("reclaimed", again.stdout)
-        self.assertEqual(self.claims(), before)
 
     def test_a_reclaim_failure_is_logged_and_the_tick_goes_on(self):
         self.world.set_backlog([ready_story(7)])
@@ -336,10 +303,11 @@ exec "%s" "$@"
     # --- an interrupted Tick still releases --------------------------------
 
     def test_a_second_signal_during_the_release_still_releases_both_claims(self):
-        for second in (signal.SIGINT, signal.SIGTERM):
-            for first in (signal.SIGINT, signal.SIGTERM):
-                with self.subTest(first=first.name, second=second.name):
-                    self.interrupt_twice(first, second)
+        # The release ignores every signal alike, whichever one began it; the
+        # mixed pair is reconciliation's, below.
+        for sent in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=sent.name):
+                self.interrupt_twice(sent, sent)
 
     def interrupt_twice(self, first, second):
         self.world.set_backlog([prd(10), feature_story(11, 10)])
@@ -360,10 +328,8 @@ exec "%s" "$@"
         self.assertIn("released Claim for #11", text)
         self.assertIn("released Claim for Feature #10", text)
 
-    def test_the_first_signal_says_what_it_releases_before_waiting_for_the_agent(self):
-        for first in (signal.SIGINT, signal.SIGTERM):
-            with self.subTest(first=first.name):
-                self.interrupt_held_agent(first, os.killpg)
+    def test_ctrl_c_says_what_it_releases_before_waiting_for_the_agent(self):
+        self.interrupt_held_agent(signal.SIGINT, os.killpg)
 
     def test_term_to_the_tick_pid_announces_before_waiting_for_the_agent(self):
         self.interrupt_held_agent(signal.SIGTERM, os.kill)

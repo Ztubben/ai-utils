@@ -486,28 +486,22 @@ def _tick_alive(interval, parent, tick, stopping):
         time.sleep(min(POLL, remaining))
 
 
-def heartbeat(issue, who, ttl, oid, cwd, out, tick=None):
-    """Keep a Claim alive for as long as its unit of work runs, and no longer.
+def heartbeat_claims(claims, who, ttl, cwd, out, tick=None):
+    """Keep every Claim a unit of work holds alive for as long as it runs, and
+    no longer (#181): its issue's and, for a Feature Story, its PRD's (#141).
+
     A Tick killed outright runs no trap, and an orphan still renewing would
     lock its issue away from every other Slot for as long as the machine stays
     up, so the heartbeat watches both the process that started it and the
     *Tick* it belongs to -- which is not the same process, because the Tick
     starts it inside the `work_backlog` subshell and that subshell outlives a
-    kill of the Tick. Each oid swapped to is reported, because releasing the
-    Claim must name the last one; a TERM is therefore a request to stop at the
-    next safe point, never mid-renewal -- origin may already have accepted a
-    renewal whose oid nobody has been told about yet."""
-    heartbeat_claims([(issue, oid)], who, ttl, cwd, out, tick, labelled=False)
+    kill of the Tick. Each renewal is reported as `ISSUE OID`, because
+    releasing the Claim must name the last one; a TERM is therefore a request
+    to stop at the next safe point, never mid-renewal -- origin may already
+    have accepted a renewal whose oid nobody has been told about yet.
 
-
-def heartbeat_claims(claims, who, ttl, cwd, out, tick=None, labelled=True):
-    """One heartbeat for every Claim a unit of work holds (#181): its issue's
-    and, for a Feature Story, its PRD's (#141) -- one process instead of one
-    per Claim. Each renewal is reported as `ISSUE OID` (a bare OID when
-    `labelled` is off, the single-Claim form). A Claim whose renewal is
-    refused has been lost; the others are still renewed, and the heartbeat
-    raises once it holds nothing more. A lone Claim's refusal raises at once,
-    exactly as before."""
+    A Claim whose renewal is refused has been lost; the others are still
+    renewed, and the heartbeat raises once it holds nothing more."""
     held = [[str(issue), oid] for issue, oid in claims]
     interval, parent = heartbeat_interval(ttl), os.getppid()
     stopping = []
@@ -517,14 +511,12 @@ def heartbeat_claims(claims, who, ttl, cwd, out, tick=None, labelled=True):
             try:
                 claim[1] = renew(claim[0], who, ttl, claim[1], cwd)
             except (ValueError, OSError) as exc:
-                if not labelled:
-                    raise
                 held.remove(claim)
                 sys.stderr.write("REFUSED: claim #%s: %s\n" % (claim[0], exc))
                 if not held:
                     raise
                 continue
-            out.write((claim[0] + " " + claim[1] if labelled else claim[1]) + "\n")
+            out.write("%s %s\n" % (claim[0], claim[1]))
             out.flush()
 
 
@@ -545,14 +537,13 @@ def _refusal(issue, cwd, detail):
     return "claim #%s: %s" % (issue, detail)
 
 
-COMMANDS = ("claim", "claim-unit", "renew", "renew-many", "heartbeat",
-            "heartbeat-many", "release", "verify", "list", "fence", "holder",
-            "feature", "reclaim")
-USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON|- [CONFIG]"
-         "|renew ISSUE OID [CONFIG]|renew-many CONFIG ISSUE OID [ISSUE OID]..."
-         "|heartbeat ISSUE OID [CONFIG]|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
+COMMANDS = ("claim", "claim-unit", "renew-many", "heartbeat-many", "release",
+            "verify", "list", "fence", "holder", "reclaim")
+USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE [CONFIG]"
+         "|renew-many CONFIG ISSUE OID [ISSUE OID]..."
+         "|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
          "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
-         "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]"
+         "|fence ISSUE [CONFIG]|holder ISSUE"
          "|reclaim [LOCK_FD]}\n")
 # `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
 # elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
@@ -580,23 +571,6 @@ def _concurrency(path):
 
 def _ttl(path):
     return _concurrency(path)["claim_ttl"]
-
-
-def _feature(args):
-    """Print the PRD a unit of work on the issue in ISSUE_JSON (- for stdin)
-    must also claim; print nothing when it holds only its own Claim."""
-    if not 1 <= len(args) <= 2:
-        raise ValueError("feature-claim requires ISSUE_JSON [CONFIG]")
-    exclusive = _concurrency(args[1] if len(args) > 1 else None)["feature_exclusive"]
-    if args[0] == "-":
-        issue = json.load(sys.stdin)
-    else:
-        with open(args[0]) as fh:
-            issue = json.load(fh)
-    prd = feature_claim(issue, exclusive)
-    if prd is not None:
-        print(prd)
-    return 0
 
 
 def _fence_ttl(path):
@@ -644,32 +618,27 @@ def read_issue(issue, cwd):
         return None
 
 
-def claim_unit(issue, story, who, concurrency, cwd, out):
+def claim_unit(issue, who, concurrency, cwd, out):
     """Every Claim a unit of work on `issue` holds, in one process (#181): the
     issue's own and, for a Feature Story, its PRD's (#141). Prints `ISSUE OID`
-    for each Claim taken. `story` is the issue's gh JSON, or a callable that
-    reads it: called only once the issue's own Claim is held, so the issue is
-    read under that Claim, as #140's reconciliation expects, and a Slot that
-    loses the race reads nothing. A story that cannot be read, or a PRD held
+    for each Claim taken. The issue is read only once its own Claim is held,
+    as #140's reconciliation expects, so a Slot that loses the race reads
+    nothing. An issue that cannot be read, or a PRD held
     elsewhere (`PRD -`), returns `EXIT_FEATURE_HELD` with the issue's Claim
     still held -- the caller releases it on its usual path."""
-    exclusive = concurrency["feature_exclusive"]
-    prd = None
-    if not callable(story):
-        # Worked out before anything is claimed: a bad story claims nothing.
-        prd = feature_claim(story, exclusive)
     ttl = concurrency["claim_ttl"]
     out.write("%s %s\n" % (issue, take(issue, who, ttl, cwd)))
     out.flush()
-    if callable(story) and exclusive:
-        try:
-            read = story()
-            prd = feature_claim(read, exclusive) if read is not None else None
-        except ValueError:
-            read = None
-        if read is None:
-            sys.stderr.write("REFUSED: cannot tell which Feature #%s belongs to\n" % issue)
-            return EXIT_FEATURE_HELD
+    if not concurrency["feature_exclusive"]:
+        return 0
+    story = read_issue(issue, cwd)
+    try:
+        prd = feature_claim(story, True) if story is not None else None
+    except ValueError:
+        story = None
+    if story is None:
+        sys.stderr.write("REFUSED: cannot tell which Feature #%s belongs to\n" % issue)
+        return EXIT_FEATURE_HELD
     if prd is None:
         return 0
     try:
@@ -738,8 +707,6 @@ def main(argv):
     cwd = os.getcwd()
     issue = None
     try:
-        if command == "feature":
-            return _feature(args)
         who = holder(os.environ)
         if command == "reclaim":
             if len(args) > 1 or not all(arg.isdigit() for arg in args):
@@ -810,32 +777,13 @@ def main(argv):
                 raise ValueError("caller %s does not hold this Claim" % who)
             print(lease.holder)
             return 0
-        if command == "claim":
-            if len(args) > 2:
-                raise ValueError("claim requires ISSUE [CONFIG]")
-            print(take(issue, who, _ttl(args[1] if len(args) > 1 else None), cwd))
-            return 0
+        # claim and claim-unit: the commands that take a Claim.
+        if len(args) > 2:
+            raise ValueError("%s requires ISSUE [CONFIG]" % command)
+        concurrency = _concurrency(args[1] if len(args) > 1 else None)
         if command == "claim-unit":
-            if not 2 <= len(args) <= 3:
-                raise ValueError("claim-unit requires ISSUE ISSUE_JSON|- [CONFIG]")
-            if args[1] == "-":
-                story = lambda: read_issue(issue, cwd)
-            else:
-                with open(args[1]) as fh:
-                    story = json.load(fh)
-            return claim_unit(issue, story, who,
-                              _concurrency(args[2] if len(args) > 2 else None),
-                              cwd, sys.stdout)
-        # renew and heartbeat swap from the value the caller last wrote, so
-        # neither reads the remote: the compare-and-swap is the whole check.
-        if not 2 <= len(args) <= 3:
-            raise ValueError("%s-claim requires ISSUE and the last-seen OID" % command)
-        ttl = _ttl(args[2] if len(args) > 2 else None)
-        if command == "renew":
-            print(renew(issue, who, ttl, args[1], cwd))
-        else:
-            heartbeat(issue, who, ttl, args[1], cwd, sys.stdout,
-                      _tick_pid(os.environ))
+            return claim_unit(issue, who, concurrency, cwd, sys.stdout)
+        print(take(issue, who, concurrency["claim_ttl"], cwd))
         return 0
     except ClaimLost as exc:
         # Already names the holder and the reason; its own exit code, so the

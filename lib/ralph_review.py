@@ -127,11 +127,6 @@ def reviewed_heads(pr):
     return set(review_stamps(pr))
 
 
-def is_reviewed(pr, head):
-    """Has a Ralph review already judged *head* on this pull request?"""
-    return head in reviewed_heads(pr)
-
-
 def rounds_reviewed(pr, head):
     """How many Ralph reviews have judged *head*."""
     return review_stamps(pr).count(head)

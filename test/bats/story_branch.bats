@@ -180,6 +180,7 @@ cross_feature_world() {
   echo "[$(cat "$GHQ/view-181.json"),$(cat "$GHQ/view-4.json"),$(cat "$GHQ/view-183.json")]" >"$GHQ/2.json"
   run bash -c "cd '$SP' && '$RALPH_SH'"
   [ "$status" -eq 2 ]
+  [[ "$output" == *"refusing to tick"* ]]
   [[ "$output" == *"mid-merge"* ]]
   [[ "$output" == *"$SLOT"* ]]
   ! grep -q 'gh issue edit' "$RALPH_LOG"

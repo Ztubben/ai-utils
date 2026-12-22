@@ -66,7 +66,6 @@ EXIT_CODES = {
 ACCEPTED = "accepted"
 DISPUTED = "disputed"
 UNRESOLVED = "unresolved"
-DISPOSITIONS = (ACCEPTED, DISPUTED, UNRESOLVED)
 
 
 class RespondResult:
