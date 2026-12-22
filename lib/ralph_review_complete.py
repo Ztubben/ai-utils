@@ -37,7 +37,7 @@ AWAITING_BENCH_LABEL = "state:awaiting-bench"
 
 CHECK_CONTEXT = ralph_review_render.CHECK_CONTEXT
 
-# A check that ran and did not fail. GitHub reports a skipped or neutral check
+# A check that did not fail, as read for one no gating step names. GitHub reports a skipped or neutral check
 # with no failure, and a repository is free to have neither.
 PASSING_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 PASSING_STATES = ("SUCCESS", "EXPECTED")
@@ -118,11 +118,47 @@ def _verdict(entry):
     return "failing"
 
 
-def gate_for(pull_request, comments, protected=()):
+def required_checks(config):
+    """The checks a head must carry: one per configured gating step, by name."""
+    return tuple(step["name"] for step in (config or {}).get("gating") or [])
+
+
+def missing_checks(pull_request, required):
+    """The required checks that have not reported on this head at all."""
+    reported = {_name(entry) for entry in _rollup(pull_request)}
+    return [name for name in dict.fromkeys(required) if name not in reported]
+
+
+def _required_errors(pull_request, required):
+    """What keeps the required checks from being green on this head (#173).
+
+    A gating step must have *succeeded* here. A check that never reported is
+    missing, not passing, and one that was skipped verified nothing. Failing
+    and pending entries are left to the caller, which reports them for every
+    check, required or not.
+    """
+    if not required:
+        return ["gating: no required checks were named, so CI cannot be read "
+                "as green"]
+    errors = ["checks/%s: missing; no check of that name reported on this head"
+              % name for name in missing_checks(pull_request, required)]
+    for entry in _rollup(pull_request):
+        result = entry.get("conclusion") or entry.get("state")
+        if (_name(entry) in required and _verdict(entry) == "passing"
+                and result != "SUCCESS"):
+            errors.append("checks/%s: %s, but a gating step's check must succeed"
+                          % (_name(entry), result.lower()))
+    return errors
+
+
+def gate_for(pull_request, comments, protected=(), required=None):
     """Is this head allowed to complete, and if not, why not.
 
     Two independent halves.  CI is every check the head ran *except* Ralph's own
-    review context, which is not CI and is judged separately.  The review half
+    review context, which is not CI and is judged separately: none may fail, and
+    each of the `required` ones (the configured gating steps, `required_checks`)
+    must be present and have succeeded.  Leaving `required` out fails closed, so
+    an empty check list is never green.  The review half
     is that context reading success -- which an approving model review writes,
     and which a human's Approve writes over the top of -- or, failing that, a
     recorded human approval of this exact commit.  The second path exists
@@ -145,6 +181,10 @@ def gate_for(pull_request, comments, protected=()):
             continue
         ci_green = False
         errors.append("checks/%s: %s" % (_name(entry), verdict))
+    unmet = _required_errors(pull_request, required)
+    if unmet:
+        ci_green = False
+        errors.extend(unmet)
 
     review_ok, source = False, None
     for entry in _rollup(pull_request):
@@ -257,7 +297,7 @@ def completion_plan(story, pull_request, comments, base=ralph_iterate.DEFAULT_BA
                     afk_merge="squash", prd=None, protected=(),
                     branch_pattern=ralph_iterate.DEFAULT_BRANCH_PATTERN,
                     feature_pattern=ralph_iterate.DEFAULT_FEATURE_PATTERN,
-                    already_merged=False):
+                    already_merged=False, required=None):
     """The ordered plan that completes one review-approved Story.
 
     Pure: computes commands, runs nothing.  The branch on Story type is the
@@ -292,7 +332,8 @@ def completion_plan(story, pull_request, comments, base=ralph_iterate.DEFAULT_BA
     except ValueError as exc:
         errors.append("branch: %s" % exc)
 
-    gate = gate_for(pull_request, comments, protected=protected)
+    gate = gate_for(pull_request, comments, protected=protected,
+                    required=required)
     if not gate.ok and not already_merged:
         errors.extend(gate.errors)
     if errors:
@@ -437,7 +478,7 @@ def complete(story, pull_request, config, root, comments=None, prd=None,
                                      ralph_iterate.DEFAULT_BRANCH_PATTERN),
         feature_pattern=branching.get("feature_pattern",
                                       ralph_iterate.DEFAULT_FEATURE_PATTERN),
-        already_merged=already_merged)
+        already_merged=already_merged, required=required_checks(config))
     if not plan.ok:
         sys.stderr.write("REFUSED: complete-story\n")
         for error in plan.errors:

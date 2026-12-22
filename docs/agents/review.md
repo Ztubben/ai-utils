@@ -268,6 +268,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   rollup shapes — a CheckRun's `status`+`conclusion` and a StatusContext's `state` — so
   no caller has to know which produced an entry. Pending is not green: it merges only
   when both halves hold, which is why a satisfied review with CI still running is `WAIT`.
+  Nor is **missing** green (#173): `gate_for(..., required=required_checks(config))` wants
+  each configured `gating` step's check present, by name, with an explicit `SUCCESS`
+  (skipped or neutral does not count, as in the Feature's `required_check_verdict`).
+  Omitting `required` fails closed. The Story waits, and an expired window prints which
+  check never reported, since only an operator can make CI publish it.
   (2) The review half is satisfied by the context reading success (an approving model
   review writes it; a human's Approve writes over it) *or* by a recorded human approval
   of that exact commit — a status write that never landed must not veto an authoritative

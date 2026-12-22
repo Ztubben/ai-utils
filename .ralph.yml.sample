@@ -12,6 +12,8 @@ version: 1
 
 # Ordered, named quality checks Ralph runs locally before a story counts as green.
 # Kept low-verbosity to save cost and context. Runs in the order listed.
+# Your CI must publish a check named after each step on every Story pull request
+# (into `base` and into Feature branches): a missing check is not green.
 gating:
   - name: build
     run: make build

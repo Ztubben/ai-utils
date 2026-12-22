@@ -930,6 +930,9 @@ class OrchestrationTest(unittest.TestCase):
                           "state": "COMMENTED", "id": "R-0",
                           "author": {"login": "ralph"}}],
              "statusCheckRollup": [
+                 # One check per gating step of full.yml (#173).
+                 {"name": "build", "status": "COMPLETED",
+                  "conclusion": "SUCCESS"},
                  {"name": "test", "status": "COMPLETED", "conclusion": ci},
                  {"context": "ralph/model-review", "state": "SUCCESS"}]})
 
@@ -1146,6 +1149,9 @@ class TheStoryIsTheUnitOfThePullRequest(unittest.TestCase):
                           "state": "COMMENTED", "id": "R-0",
                           "author": {"login": "ralph"}}],
              "statusCheckRollup": [
+                 # One check per gating step of full.yml (#173).
+                 {"name": "build", "status": "COMPLETED",
+                  "conclusion": "SUCCESS"},
                  {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
                  {"context": "ralph/model-review", "state": "SUCCESS"}]})
 

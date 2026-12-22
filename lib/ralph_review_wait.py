@@ -99,7 +99,7 @@ class WaitResult:
 
 
 def next_step(pull_request, comments=None, max_rounds=None, protected=(),
-              approvers=()):
+              approvers=(), required=None):
     """The one decision a poll makes, from durable state only.
 
     `comments` are the Story's, where Ralph records each round's review result
@@ -107,7 +107,8 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     budget is spent and the two models still owe each other a move, the
     disagreement is a human's to settle, not a third model's.  `approvers` are
     the handles whose approval marker counts, for the deployments where GitHub's
-    native controls are closed to the only human in the loop.  Anything Ralph
+    native controls are closed to the only human in the loop.  `required` names
+    the checks the head must carry, one per gating step.  Anything Ralph
     cannot act on is ``WAIT``, which costs nothing at all -- no context, no
     invocation.
     """
@@ -130,7 +131,8 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     if decision is not None and not ralph_review.arbitrated(comments, decision.id):
         return ARBITRATE
     gate = ralph_review_complete.gate_for(pull_request, comments,
-                                          protected=protected)
+                                          protected=protected,
+                                          required=required)
     if gate.ok:
         # Both halves hold at this exact commit: CI is green and the review
         # context is satisfied -- by an approving review, or by a human's
@@ -199,7 +201,8 @@ class WaitPolicy:
 
 
 def await_review(policy, fetch, act, sleep, now, read_comments=None,
-                 read_protected=None, approvers=(), record_attempt=None,
+                 read_protected=None, approvers=(), required=None,
+                 record_attempt=None,
                  stopping=lambda: False):
     """Poll durable state until the negotiation moves on or the window closes.
 
@@ -229,7 +232,7 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
         step = next_step(pull_request, read_comments(),
                          max_rounds=policy.max_rounds,
                          protected=read_protected(pull_request),
-                         approvers=approvers)
+                         approvers=approvers, required=required)
         elapsed = now() - started
         if step == GONE:
             return WaitResult(GONE, polls=polls, invocations=invocations,
@@ -446,6 +449,7 @@ def _cmd_await(rest):
             time.sleep(min(STOP_POLL_SECONDS, max(0, until - time.monotonic())))
 
     policy = WaitPolicy.from_config(validated.config)
+    required = ralph_review_complete.required_checks(validated.config)
     try:
         result = await_review(policy, fetch=fetch, act=act, sleep=sleep,
                               stopping=lambda: bool(stop),
@@ -453,6 +457,7 @@ def _cmd_await(rest):
                               read_protected=read_protected,
                               approvers=ralph_review_human.approvers_from(
                                   validated.config),
+                              required=required,
                               record_attempt=record_attempt)
     except ralph_claim.ClaimLost as exc:
         # Another Slot holds the Story and its negotiation with it. The unit of
@@ -470,6 +475,14 @@ def _cmd_await(rest):
               % (result.elapsed, number, result.polls,
                  "" if result.polls == 1 else "s", result.invocations,
                  "" if result.invocations == 1 else "s"))
+        missing = ralph_review_complete.missing_checks(
+            seen["pull_request"], required)
+        if missing:
+            # Every tick waits alike on a check nothing publishes, and only an
+            # operator can make CI publish it.
+            print("note: no check named %s reported on the pull request's "
+                  "head; CI must publish one per gating step, on pull requests "
+                  "into this base" % ", ".join(missing))
         if result.retries:
             # Named, because a window spent entirely on outages looks exactly
             # like a quiet one in the log otherwise -- and the two call for

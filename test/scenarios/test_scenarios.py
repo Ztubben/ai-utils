@@ -180,6 +180,16 @@ class ResponseRounds(unittest.TestCase):
                             for c in pr["comments"]))
 
 
+class AStoryWithoutCi(unittest.TestCase):
+    def test_the_operator_is_told_which_check_never_reported(self):
+        result = harness.run_scenario(
+            harness.load("story_without_ci_stays_in_review"), keep=True)
+        self.addCleanup(result.world.cleanup)
+        self.assertIn("no check named test reported", result.outputs[-1])
+        self.assertEqual([pr["state"] for pr in result.world.state()["pulls"].values()],
+                         ["OPEN"])
+
+
 class SuperprojectPointer(unittest.TestCase):
     """#96, #146: the ai-utils that runs is the one the Superproject commits."""
 
