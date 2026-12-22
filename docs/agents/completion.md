@@ -126,6 +126,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   output is never read as Markdown or as a placeholder. Gating output is decoded with
   `errors="replace"`: a step printing non-UTF-8 bytes used to crash the pass.
 
+- **A Feature branch another worktree holds is skipped** (#192, the Feature's #142): the CLI
+  asks `branch_worktree` (`git worktree list --porcelain -z`) before running the plan, and a
+  holder other than its own checkout gets one `SKIPPED:` line naming PRD, branch and path,
+  and exit 0. No fetch, comment or label; the PRD stays `state:ready`, so a later Tick
+  integrates it. GOTCHA: a worktree in the middle of a rebase is listed as detached, so that
+  hold still fails at `sync`, off the PRD, with git's own message.
+
 - Feature PRs **inherit** their Stories' model reviews (#172, ADR-0010; this replaces
   #171's F-1 "missing review" triage). After the failing-check verdict and before
   the merge, `_checked_feature_pr` calls `gather_inheritance` (merged, Ralph-managed

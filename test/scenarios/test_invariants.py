@@ -100,8 +100,8 @@ class HandBuiltWorld(unittest.TestCase):
         self.assertEqual(self.red(), ["one-response-per-round"])
 
     def test_more_invocations_than_the_config_allows(self):
-        # afk_happy_path uses the defaults: max_attempts 3, max_rounds 2.
-        for _ in range(3 + 2 * 2 + 1):
+        # afk_happy_path uses the defaults: max_attempts 3, max_rounds 3.
+        for _ in range(3 + 2 * 3 + 1):
             self.log(phase="iteration", role="implementation", head=None, round=None)
         self.assertEqual(self.red(), ["invocation-limit"])
 
@@ -109,10 +109,10 @@ class HandBuiltWorld(unittest.TestCase):
         config = os.path.join(self.world.checkout, ".ralph.yml")
         with open(config, "a") as fh:
             fh.write("limits:\n  max_attempts: 1\n")
-        for _ in range(1 + 2 * 2 + 1):
+        for _ in range(1 + 2 * 3 + 1):
             self.log(phase="iteration", role="implementation", head=None, round=None)
         violation, = self.watch.check()
-        self.assertIn("limit 5", violation.detail)
+        self.assertIn("limit 7", violation.detail)
 
     def test_the_same_conflict_attempted_twice(self):
         attempt = dict(phase="conflict", role="implementation", round=None)

@@ -18,6 +18,7 @@ import ralph_config  # noqa: E402
 import ralph_ledger  # noqa: E402
 import ralph_review  # noqa: E402
 import ralph_review_context  # noqa: E402
+import ralph_review_criteria  # noqa: E402
 import ralph_review_render  # noqa: E402
 import ralph_review_result  # noqa: E402
 import ralph_usage  # noqa: E402
@@ -199,7 +200,7 @@ def _load(path):
 # The fields a round needs about a pull request: the exact commits it is bound
 # to, the CI snapshot it reports without waiting for, and the durable
 # discussion that is the only prior-round evidence it may read.
-PR_FIELDS = ("number,body,state,baseRefOid,baseRefName,headRefOid,headRefName,"
+PR_FIELDS = ("number,url,body,state,baseRefOid,baseRefName,headRefOid,headRefName,"
              "mergeable,statusCheckRollup,comments,reviews")
 
 
@@ -365,7 +366,8 @@ def run_round(story, pull_request, config, root, comments=None):
     round_no = next_round(comments)
     try:
         context, diff = ralph_review_context.bundle_for(
-            story, pull_request, round_no, root, comments=comments)
+            story, pull_request, round_no, root, comments=comments,
+            config=config)
     except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not assemble review context: %s\n" % exc)
         return 2
@@ -374,6 +376,22 @@ def run_round(story, pull_request, config, root, comments=None):
         for error in context.errors:
             sys.stderr.write("  - %s\n" % error)
         return 2
+
+    # The head may have moved since the pull request was opened (a fix round, a
+    # human's commit), so its Criteria Mapping is brought to the revision under
+    # review before the reviewer runs. A failure is tried again next Tick and
+    # has cost no invocation.
+    body = pull_request.get("body") or ""
+    refreshed = ralph_review_criteria.with_section(body, context.mapping)
+    if refreshed != body:
+        edit = ralph_review_render.run_plan(
+            [["gh", "pr", "edit", str(pull_request["number"]), "--body",
+              refreshed]], cwd=root)
+        if not edit.ok:
+            sys.stderr.write("FAILED: review-round (could not refresh the "
+                             "Criteria Mapping on the pull request)\n  - %s\n"
+                             % edit.failed.output.strip())
+            return 1
 
     def launch(prompt):
         return ralph_agent.launch_role(config, "review", prompt, story=story)

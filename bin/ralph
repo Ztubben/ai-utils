@@ -409,7 +409,7 @@ usage: ralph --init [CONFIG]
                           spending no model context and making no invocation.
                           Ends early when there is nothing to negotiate (no open
                           Ralph-managed pull request), and when the round budget
-                          (review.max_rounds, default 2) is spent with the two
+                          (review.max_rounds, default 3) is spent with the two
                           models still owing each other a move -- that Story is
                           escalated to a human. Exits 0 when the negotiation
                           needs no further waiting, 14 when the window closed

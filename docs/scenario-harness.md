@@ -191,6 +191,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings. |
+| `criteria-mapping` | Iteration and response only: the cooperative work plus a Criteria Mapping, which the fix changes. |
 | `needs-human` | Iteration only: says what a human must do and ends with the `RALPH-NEEDS-HUMAN:` signal, changing nothing. |
 | `edit-shared` | Iteration only: the cooperative work plus a change to line 6 of the world's `shared.txt`, so a base that changes a nearby line merges cleanly and still changes the Story's patch. |
 | `conflict-follow-up` / `conflict-unrelated` / `conflict-stop` / `conflict-push` | Conflict only: resolve it and add a separate commit / also edit a path that did not conflict in the merge commit, which Ralph must refuse / stop as unsure / resolve it, try to push that itself, and stop. |

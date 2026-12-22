@@ -37,9 +37,11 @@ Your work goes on top of the reviewed commit as **new commits**:
 2. Work test-first, like any other Ralph work: behaviour the request adds or changes gets
    a failing test before the fix that turns it green.
 3. Keep the change the size of the request. This is not an invitation to refactor.
-4. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
+4. If your change moves which check exercises an acceptance criterion, update
+   `criteria.yml` in the Story's Evidence folder in the same commit.
+5. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
    the branch red — the new head goes straight to CI and to a fresh review round.
-5. Commit referencing the Story and the human's request, e.g.
+6. Commit referencing the Story and the human's request, e.g.
    `fix(#42): move the guard into the caller, as requested in review`.
 
 Write a short summary of what you changed as your final output. There is no structured

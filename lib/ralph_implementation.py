@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ralph_config  # noqa: E402
 import ralph_iterate  # noqa: E402
 import ralph_review  # noqa: E402
+import ralph_review_criteria  # noqa: E402
 import ralph_story  # noqa: E402
 
 IN_PROGRESS_LABEL = "state:in-progress"
@@ -55,7 +56,8 @@ Evidence = namedtuple("Evidence", "folder files head repository_url")
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 # GitHub refuses a body over 65,536 characters, which would strand the Story.
-EVIDENCE_LIMIT = 60000
+# The Criteria Mapping's own limit takes the rest.
+EVIDENCE_LIMIT = 40000
 
 
 def _evidence_section(evidence):
@@ -89,12 +91,13 @@ def _evidence_section(evidence):
     return "\n\n## Evidence\n\n" + "\n".join(lines).lstrip("\n")
 
 
-def pull_request_body(number, evidence=None):
+def pull_request_body(number, evidence=None, mapping=""):
     """The durable, machine-detectable body for a Ralph-managed Story PR."""
     body = (ralph_review.MANAGED_PR_MARKER + "\n\n"
             + "Refs #%s\n\n"
             + "Implementation is locally green; awaiting Ralph model review."
             ) % number
+    body += ralph_review_criteria.section(mapping)
     if evidence and evidence.files:
         body += _evidence_section(evidence)
     return body
@@ -105,7 +108,7 @@ def implementation_green_plan(
         branch_pattern=ralph_iterate.DEFAULT_BRANCH_PATTERN, prd=None,
         feature_pattern=ralph_iterate.DEFAULT_FEATURE_PATTERN,
         existing_pr=None, feature_exists=True, commits_ahead=None,
-        evidence=None):
+        evidence=None, mapping=""):
     """Return the ordered push/PR/state plan for locally green work.
 
     ``existing_pr`` must be an already-open, marked PR for the resolved head.
@@ -118,7 +121,8 @@ def implementation_green_plan(
     is refused, because a done-signal over an empty branch is not work to
     review (#98 -- and since #121 the tick creates the branch before the
     iteration, so its mere existence proves nothing).  ``evidence`` is what the
-    Story committed under its Evidence folder, shown in the pull request's body.
+    Story committed under its Evidence folder, shown in the pull request's body,
+    and ``mapping`` its rendered Criteria Mapping (#206), shown there too.
     The function is pure;
     live PR and branch discovery belong to the CLI wrapper.
     """
@@ -157,7 +161,7 @@ def implementation_green_plan(
 
     number = story["number"]
     title = story.get("title") or ("Story #%s" % number)
-    body = pull_request_body(number, evidence)
+    body = pull_request_body(number, evidence, mapping)
     target = topology.base
     commands = []
     created_feature = topology.feature is not None and not feature_exists
@@ -267,9 +271,11 @@ def collect_evidence(branch, pattern, number, cwd=None,
     """
     folder = posixpath.normpath(pattern.replace("{issue}", str(number)))
     ref = "refs/heads/%s" % branch
+    # The Criteria Mapping has a section of its own.
+    mapping = ralph_review_criteria.mapping_path(pattern, number)
     files = [path for path in _read(
         ["git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref, "--",
-         folder + "/"], cwd).split("\0") if path]
+         folder + "/"], cwd).split("\0") if path and path != mapping]
     if not files:
         return None
     head = _read(["git", "rev-parse", "--verify", ref], cwd).strip()
@@ -362,6 +368,11 @@ def _cmd_green(rest):
             evidence = collect_evidence(
                 preview.branch, result.config["evidence"]["folder"],
                 story["number"], cwd=os.getcwd())
+            mapping = ralph_review_criteria.collect(
+                story, "refs/heads/%s" % preview.branch,
+                result.config["evidence"]["folder"],
+                lambda args: _read(["git"] + args, os.getcwd()),
+                lambda: _repository_url(os.getcwd()))
         except ValueError as exc:
             sys.stderr.write("FAILED: implementation-green evidence: %s\n" % exc)
             return 1
@@ -370,7 +381,7 @@ def _cmd_green(rest):
             branch_pattern=branching["branch_pattern"], prd=prd,
             feature_pattern=branching["feature_pattern"],
             existing_pr=existing, feature_exists=feature_exists,
-            commits_ahead=ahead, evidence=evidence)
+            commits_ahead=ahead, evidence=evidence, mapping=mapping)
 
     if not plan.ok:
         sys.stderr.write("REFUSED: implementation-green\n")

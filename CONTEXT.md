@@ -43,6 +43,10 @@ _Avoid_: attachments, artifacts (use "Evidence")
 **Evidence folder**:
 Where one story's Evidence is committed: the `evidence.folder` pattern in `.ralph.yml`, default `docs/evidence/{issue}/`. One folder per story, inside the superproject. Missing or empty means the Story Pull Request has no Evidence section.
 
+**Criteria Mapping**:
+Which check exercises each acceptance criterion of one story: a verification command, a CI check, committed Evidence or, for a HIL story's bench-only criterion, the Bench Test Procedure, shown as pending bench verification. The Implementation Agent commits it as `criteria.yml` in the Evidence folder; the Story Pull Request and the review bundle show it as of the head under review. It guides the reviewer and makes gaps visible, and gates nothing: CI and the bench decide what has passed.
+_Avoid_: traceability matrix, coverage report
+
 **Reset-on-block**:
 When a Feature's story is demoted to `state:blocked`, its work stays where it already is — on its own story branch, which never reached the feature branch — and that branch is pushed so a human can reach it. The demotion comment on the issue must describe the failure and name the branch. Nothing is rewound and no sibling story is disturbed.
 
@@ -122,7 +126,7 @@ The state a story occupies from a locally green implementation until model revie
 One reviewer objection, carrying a stable identifier, a blocking classification, a source location where applicable, the claim, its evidence, and the governing requirement. A Finding is blocking only for an acceptance-criteria violation, a demonstrable defect, a safety regression, an explicit-rule violation, materially missing tests, or risky scope creep — preferences and unrelated pre-existing issues are explicitly non-blocking. The Implementation Agent answers each Finding by accepting it (an append-only fix commit) or disputing it with evidence.
 
 **Negotiation Round**:
-One review-and-respond cycle against an immutable pull-request head: a fresh Review Agent reviews, the Implementation Agent responds, and a fresh Review Agent adjudicates the new head. Round one is a full in-scope review; later rounds adjudicate open Findings and may raise a new blocker only for a fix-induced regression or a serious missed correctness/safety defect. Infrastructure failures and invalid provider output never consume a round. Exhausting the round limit (default 2) moves that story to `state:blocked` and requests native human review.
+One review-and-respond cycle against an immutable pull-request head: a fresh Review Agent reviews, the Implementation Agent responds, and a fresh Review Agent adjudicates the new head. Round one is a full in-scope review; later rounds adjudicate open Findings and may raise a new blocker only for a fix-induced regression or a serious missed correctness/safety defect. Infrastructure failures and invalid provider output never consume a round. The limit counts reviews, and the last one is not answered, so the default of 3 gives the Implementation Agent two responses. Exhausting the round limit moves that story to `state:blocked` and requests native human review.
 
 **Human Arbitration**:
 The human settling a Story through GitHub's own review controls — there are no commands to learn. An **Approve** is authoritative: it releases the model-review gate on the commit it approved, even while model Findings remain unresolved, clears any escalation, and is recorded on the Story naming the reviewer and the Findings it overrode. A **Request changes** is authoritative feedback: the Story returns to In Review and the assigned Implementation Agent is launched with the human's own words, appending its work like any fix round. An ordinary comment enriches the review context and changes no label, check, or state. Each native review is acted on exactly once. A model never holds authority over a human decision.
