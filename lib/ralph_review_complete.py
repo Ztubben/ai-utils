@@ -172,7 +172,10 @@ def gate_for(pull_request, comments, protected=(), required=None):
     `protected` names the control-plane paths this head touches.  When it is
     non-empty the review half must be satisfied *by the human*, whatever the
     Story's type: a change to the review gate approved by the review gate is
-    the mechanism approving changes to itself.
+    the mechanism approving changes to itself.  A base update may carry that
+    human's approval of the protected part alone (#168): it lifts this hold for
+    the paths it compared, only while the approval it names is itself on record,
+    and never stands in for the review half.
     """
     head = (pull_request or {}).get("headRefOid")
     errors = []
@@ -202,7 +205,12 @@ def gate_for(pull_request, comments, protected=(), required=None):
                       % (CHECK_CONTEXT, head))
 
     protected = list(protected)
-    needs_human = bool(protected) and not human_ok
+    update = ralph_review.base_update(comments, head) or {}
+    # The update record says which approval still holds, never that one was given.
+    origin = update.get("protected_approval")
+    approved = origin and ralph_review_human.approval_for(comments, origin)
+    approved_paths = update.get("protected") or [] if approved else []
+    needs_human = not human_ok and not set(protected) <= set(approved_paths)
     if needs_human:
         errors.append(
             "control_plane: %s is protected, so this change needs a native "
