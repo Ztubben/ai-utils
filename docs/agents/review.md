@@ -55,7 +55,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   reads "(none recorded for this Story)" in the bundle. GOTCHAS: (1) its `LIMIT` and
   `ralph_implementation.EVIDENCE_LIMIT` share GitHub's 65,536-character body, so raise neither
   alone. (2) quoted text goes through `_inert`/`_prose`: a criterion saying `Closes #5` or
-  `Refs #8` must not close an issue or make the pull request look like another Story's.
+  `Refs #8` must not close an issue or make the pull request look like another Story's. A
+  multiline command keeps its lines in a fenced block (`_command`): joined, it is another command.
 - **Decoding on the review path** (#110): every git/gh call and file read in
   `ralph_review_context`, `ralph_review_round` and `ralph_review_respond` passes
   `ralph_review_context.TEXT` (`encoding="utf-8", errors="replace"`), never `text=True` or a

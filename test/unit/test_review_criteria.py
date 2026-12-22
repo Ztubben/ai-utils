@@ -151,6 +151,26 @@ class Mapping(Repo):
         self.assertFalse(ralph_review_round.references_story({"body": body}, 8))
         self.assertTrue(ralph_review_round.references_story({"body": body}, 49))
 
+    def test_a_multiline_command_keeps_its_lines(self):
+        text = self.mapping("criteria:\n  1:\n    command: |\n"
+                            "      if make build; then\n        make test\n\n"
+                            "      fi # ``` <!-- y -->\n    ci: test\n")
+        self.assertIn("   - Command:\n\n"
+                      "     ````\n"
+                      "     if make build; then\n"
+                      "       make test\n"
+                      "\n"
+                      "     fi # ``` <\u200b!-- y -->\n"
+                      "     ````\n"
+                      "   - CI check: `test`\n", text)
+
+    def test_a_cut_never_leaves_a_multiline_command_open(self):
+        text = self.mapping("criteria:\n  1:\n    command: |\n"
+                            + "      make test\n" * 9000)
+        self.assertLess(len(text), ralph_review_criteria.LIMIT + 500)
+        self.assertNotIn("```", text)
+        self.assertIn("Cut here", text)
+
     def test_a_huge_mapping_is_cut_and_links_the_file(self):
         text = self.mapping("criteria:\n  1: {command: %s}\n" % ("x" * 90000))
         self.assertLess(len(text), ralph_review_criteria.LIMIT + 500)

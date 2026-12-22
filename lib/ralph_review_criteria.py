@@ -42,15 +42,19 @@ def mapping_path(pattern, number):
         posixpath.normpath(pattern.replace("{issue}", str(number))), FILENAME)
 
 
-def _inert(text):
-    """One line that cannot act on the pull request it is quoted in.
+def _unmarked(text):
+    """Text that cannot act on the pull request it is quoted in.
 
     A zero-width space breaks up what GitHub or Ralph would act on: an HTML
     comment (Ralph's markers), and the ``Refs #N`` a pull request is found by.
     """
-    text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
     text = text.encode("utf-8", "replace").decode("utf-8")
     return re.sub(r"(<)(?=!--)|(Refs )(?=#\d)", "\\g<0>\u200b", text)
+
+
+def _inert(text):
+    """The same on one line, for text whose line breaks mean nothing."""
+    return _unmarked(re.sub(r"\s*[\r\n]+\s*", " ", text).strip())
 
 
 def _prose(text):
@@ -63,6 +67,20 @@ def _code(text):
     fence = "`" * (1 + max([len(run) for run in re.findall("`+", text)] or [0]))
     pad = " " if "`" in text else ""
     return fence + pad + text + pad + fence
+
+
+def _command(text):
+    """A command as its list item, a multiline one in a block with its own lines.
+
+    Joining the lines would show the reviewer a different command. The block is
+    one entry, so the length limit keeps or drops it whole.
+    """
+    lines = re.split(r"\r\n?|\n", _unmarked(text))
+    if len(lines) == 1:
+        return "   - Command: %s" % _code(text)
+    fence = "`" * max([3] + [1 + len(run) for run in re.findall("`+", text)])
+    return "\n".join(["   - Command:", ""] + [
+        line and "     " + line for line in [fence] + lines + [fence]])
 
 
 def _values(key, value):
@@ -138,7 +156,7 @@ def render(story, text, path, head, files, repository_url=""):
     for number, criterion in enumerate(criteria, 1):
         entry = mapped.get(number, {})
         lines.append("%d. %s" % (number, _prose(criterion)))
-        lines += ["   - Command: %s" % _code(v) for v in entry.get("command", ())]
+        lines += [_command(v) for v in entry.get("command", ())]
         lines += ["   - CI check: %s" % _code(v) for v in entry.get("ci", ())]
         lines += ["   - Evidence: %s" % evidence(v) for v in entry.get("evidence", ())]
         lines += ["   - **Pending bench verification**: Bench Test Procedure%s"
