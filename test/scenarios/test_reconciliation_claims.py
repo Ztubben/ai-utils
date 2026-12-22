@@ -152,3 +152,36 @@ class ReconciliationClaims(unittest.TestCase):
         self.assertIn('state:in-review', world.state()['issues']['1']['labels'])
         records = ralph_review.arbitrations(world.state()['issues']['1']['comments'])
         self.assertEqual(len(records), 1)
+
+    def test_a_feature_branch_the_operator_holds_is_skipped_then_integrated(self):
+        """#192: the operator's checkout keeps its branch; nothing is recorded."""
+        world = self.world(feature=True)
+        watch = invariants.Watch(world)
+        feature = 'feature/10-greeting-feature'
+        harness._git(['fetch', '-q', 'origin'], world.checkout, world.env)
+        harness._git(['checkout', '-q', '-b', feature, 'origin/' + feature],
+                     world.checkout, world.env)
+        before = world.state()
+        for _ in range(2):  # repeating it changes nothing either
+            proc = world.tick()
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            line, = [l for l in proc.stdout.splitlines() if 'SKIPPED' in l]
+            for told in ('#10', feature, world.checkout):
+                self.assertIn(told, line)
+            self.assertNotIn('failed', proc.stdout)
+            state = world.state()
+            self.assertEqual(state['issues'], before['issues'])
+            self.assertEqual(state['pulls'], before['pulls'])
+            self.assertIn('released Claim for #10', proc.stdout)
+            self.assertEqual(harness._git(
+                ['ls-remote', 'origin', 'refs/ralph/claims/*'],
+                world.checkout, world.env), '')
+        harness._git(['checkout', '-q', '--detach'], world.checkout, world.env)
+        proc = world.tick()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        state = world.state()
+        self.assertEqual(state['issues']['10']['state'], 'CLOSED')
+        pr, = [p for p in state['pulls'].values() if p['headRefName'] == feature]
+        self.assertEqual(pr['state'], 'MERGED')
+        self.assertEqual(watch.check(), [])
+
