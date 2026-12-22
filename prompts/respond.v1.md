@@ -32,7 +32,9 @@ Work the findings in order. For each one:
    identifier (e.g. `fix(#42): add the oversized-payload fixture [F-3]`).
 3. Fixes are test-first like any other Ralph work: a finding about missing or wrong
    behavior gets a failing test before the fix that turns it green.
-4. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
+4. If a fix changes which check exercises an acceptance criterion, update `criteria.yml` in
+   the Story's Evidence folder in the same commit. The bundle's Criteria Mapping shows it.
+5. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
    the branch red — a red gate makes the next review round judge broken code.
 
 If a finding is one you cannot fix in this round, record it as **unresolved** and say
