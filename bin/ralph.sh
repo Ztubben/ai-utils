@@ -671,7 +671,7 @@ preflight() {
   # leave the backlog half-edited the way that tick did.
   local sub usage missing=()
   usage="$("$RALPH_BIN" --help 2>&1 || true)"
-  for sub in --dry-run --slot-ceiling --claim --renew-claim --heartbeat-claim --release-claim --verify-claim --claim-holder --fence-claim --claimed-issues --feature-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
+  for sub in --dry-run --remote-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
     grep -qF -- "$sub" <<<"$usage" || missing+=("$sub")
   done
   if (( ${#missing[@]} )); then
@@ -918,68 +918,90 @@ tick() {
 }
 
 # A Claim is a lease (ADR-0008): it expires unless renewed, so a unit of work
-# longer than `concurrency.claim_ttl` keeps its Claim alive with a heartbeat --
-# a child process renewing it by compare-and-swap at a fifth of the lease. It
-# is started when the Claim is taken and stopped when the unit ends, and it
+# longer than `concurrency.claim_ttl` keeps its Claims alive with a heartbeat --
+# a child process renewing them by compare-and-swap at a fifth of the lease. It
+# is started when the Claims are taken and stopped when the unit ends, and it
 # watches this Tick, so a Tick that is killed outright takes it with it (#137).
 # A unit of work holds up to two Claims -- its issue's (CLAIM_*) and, for a
-# Feature Story, its PRD's (FEATURE_CLAIM_*, #141) -- so both functions take
-# the prefix of the variables they keep the lease in (default CLAIM).
+# Feature Story, its PRD's (FEATURE_CLAIM_*, #141) -- and one heartbeat renews
+# both (#181): a process per Claim per unit was bookkeeping the Loop paid for
+# on every Tick.
 start_claim_heartbeat() {
-  local -n hb_oid="${2:-CLAIM}_OID" hb_file="${2:-CLAIM}_OID_FILE" \
-    hb_pid="${2:-CLAIM}_HEARTBEAT"
-  hb_file="$(mktemp "${TMPDIR:-/tmp}/ralph-claim-XXXXXX")"
+  local pairs=()
+  [[ -n "${CLAIM_ISSUE:-}" ]] && pairs+=("$CLAIM_ISSUE" "$CLAIM_OID")
+  [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]] && pairs+=("$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID")
+  (( ${#pairs[@]} )) || return 0
+  CLAIM_OID_FILE="$(mktemp "${TMPDIR:-/tmp}/ralph-claim-XXXXXX")"
   # $$ is this Tick, which is *not* the heartbeat's parent: story work runs in
   # the `work_backlog` subshell, and that subshell survives a kill of the Tick.
   # A heartbeat watching only its parent would go on renewing from there.
   RALPH_TICK_PID=$$ \
-    "$RALPH_BIN" --heartbeat-claim "$1" "$hb_oid" "$RALPH_CONFIG" \
-    >"$hb_file" &
-  hb_pid=$!
+    "$RALPH_BIN" --heartbeat-claims "$RALPH_CONFIG" "${pairs[@]}" \
+    >"$CLAIM_OID_FILE" &
+  CLAIM_HEARTBEAT=$!
+}
+
+# Adopt the object ids a Claim operation reports ("ISSUE OID" per line, the
+# last line per issue winning) as the Claims this unit of work now holds.
+adopt_claim_oids() {
+  local number oid
+  while read -r number oid; do
+    [[ -z "$oid" || "$oid" == "-" ]] && continue
+    if [[ "$number" == "${CLAIM_ISSUE:-}" ]]; then
+      CLAIM_OID="$oid"
+    elif [[ "$number" == "${FEATURE_CLAIM_ISSUE:-}" ]]; then
+      FEATURE_CLAIM_OID="$oid"
+    fi
+  done
 }
 
 stop_claim_heartbeat() {
-  local -n hb_oid="${1:-CLAIM}_OID" hb_file="${1:-CLAIM}_OID_FILE" \
-    hb_pid="${1:-CLAIM}_HEARTBEAT"
-  [[ -z "${hb_pid:-}" ]] && return 0
+  [[ -z "${CLAIM_HEARTBEAT:-}" ]] && return 0
   # TERM asks the heartbeat to stop at its next safe point and we wait it out:
   # a renewal already in flight has moved the Claim on origin, and killing it
   # before it reports that object id would leave nothing able to release the
   # ref until it expired. A renewal wedged on the network blocks here exactly
   # as any other git push of this tick would.
-  kill -TERM "$hb_pid" 2>/dev/null || true
-  wait "$hb_pid" 2>/dev/null || true
+  kill -TERM "$CLAIM_HEARTBEAT" 2>/dev/null || true
+  wait "$CLAIM_HEARTBEAT" 2>/dev/null || true
   # Whatever the heartbeat last swapped to *is* the Claim now: releasing it
   # against the value it was taken with would be refused as stale.
-  local renewed
-  renewed="$(tail -n 1 "$hb_file" 2>/dev/null || true)"
-  [[ -n "$renewed" ]] && hb_oid="$renewed"
-  rm -f "$hb_file"
-  hb_pid="" hb_file=""
+  adopt_claim_oids <"$CLAIM_OID_FILE" 2>/dev/null || true
+  rm -f "$CLAIM_OID_FILE"
+  CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
 }
 
-# One Slot per Feature (#141, ADR-0008): a Feature Story's unit of work also
-# holds its PRD's Claim, unless `concurrency.feature_exclusive` is false. Taken
-# after the Story's own Claim; returns 1 when the PRD is held elsewhere (or
-# the Story cannot be read to tell), so the caller skips the Story.
-claim_story_feature() {
-  local issue="$1" story_file prd
-  story_file="$(mktemp)"
-  if ! gh issue view "$issue" --json number,title,labels,body,state >"$story_file" 2>/dev/null \
-     || ! prd="$("$RALPH_BIN" --feature-claim "$story_file" "$RALPH_CONFIG")"; then
-    rm -f "$story_file"
-    log "cannot tell which Feature #$issue belongs to; skipping it for this tick"
-    return 1
+# Take every Claim a unit of work on ISSUE holds, in one `--claim-unit`
+# (#181): its own and -- one Slot per Feature (#141, ADR-0008) -- a Feature
+# Story's PRD's, unless `concurrency.feature_exclusive` is false. Returns 0
+# holding them all; 1 having claimed nothing (another Slot won the race, which
+# the caller logs); 2 when the Story cannot be read to tell its Feature, or
+# its PRD is held elsewhere -- the Story's own Claim is then held, for the
+# caller's usual release. The caller skips the Story on any non-zero return.
+take_unit_claims() {
+  local issue="$1" out rc=0 number oid held=""
+  # `-`: the issue is read under its own Claim, never before it (#140) -- a
+  # Slot that loses the race reads nothing, and one paused on that read holds
+  # the Claim. An unreadable issue exits 3 holding only its own Claim.
+  out="$("$RALPH_BIN" --claim-unit "$issue" - "$RALPH_CONFIG")" || rc=$?
+  while read -r number oid; do
+    [[ -z "$number" ]] && continue
+    if [[ "$number" == "$issue" ]]; then
+      CLAIM_ISSUE="$issue" CLAIM_OID="$oid"
+    elif [[ "$oid" == "-" ]]; then
+      log "could not claim Feature #$number for #$issue; skipping it for this tick"
+      held=yes
+    else
+      FEATURE_CLAIM_ISSUE="$number" FEATURE_CLAIM_OID="$oid"
+    fi
+  done <<<"$out"
+  if (( rc == 0 )); then
+    start_claim_heartbeat
+    return 0
   fi
-  rm -f "$story_file"
-  [[ -z "$prd" ]] && return 0
-  if ! FEATURE_CLAIM_OID="$("$RALPH_BIN" --claim "$prd" "$RALPH_CONFIG")"; then
-    log "could not claim Feature #$prd for #$issue; skipping it for this tick"
-    FEATURE_CLAIM_OID=""
-    return 1
-  fi
-  FEATURE_CLAIM_ISSUE="$prd"
-  start_claim_heartbeat "$prd" FEATURE_CLAIM
+  [[ -z "${CLAIM_ISSUE:-}" ]] && return 1
+  [[ -z "$held" ]] && log "cannot tell which Feature #$issue belongs to; skipping it for this tick"
+  return 2
 }
 
 # This Slot's mutation was refused because it no longer holds the issue's
@@ -991,7 +1013,8 @@ claim_story_feature() {
 # breaker, and no release -- the Claim is not ours to delete any more, so only
 # the heartbeat is stopped and the EXIT trap is left with nothing to do. The
 # issue and its current holder are logged, which is the one thing a lost Claim
-# is worth saying out loud.
+# is worth saying out loud. A Feature's Claim, still ours, is released with
+# the unit as usual.
 claim_lost() {
   local issue="$1" holder
   holder="$("$RALPH_BIN" --claim-holder "$issue" 2>/dev/null || true)"
@@ -1002,11 +1025,9 @@ claim_lost() {
   git checkout -q --detach || log "could not detach the Slot after #$issue"
 }
 
-# Work eligible stories in sequence, resume-first via the engine. Returns what
-# the tick should exit with; every early end of the tick is a return from here.
+# Release every Claim the unit of work holds, in one `--release-claim`.
 release_story_claim() {
   stop_claim_heartbeat
-  stop_claim_heartbeat FEATURE_CLAIM
   [[ -z "${CLAIM_ISSUE:-}" && -z "${FEATURE_CLAIM_ISSUE:-}" ]] && return 0
   # Free the branch before making the Claim available to another Slot.
   if ! git checkout -q --detach; then
@@ -1014,10 +1035,15 @@ release_story_claim() {
     return 2
   fi
   # Each release is attempted whatever became of the other: one that fails
-  # must not strand the other Claim until it expires.
-  local rc=0
+  # must not strand the other Claim until it expires. The Feature's Claim goes
+  # last: until it does, no sibling is selectable.
+  local pairs=() released rc=0
+  [[ -n "${CLAIM_ISSUE:-}" ]] && pairs+=("$CLAIM_ISSUE" "$CLAIM_OID")
+  [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]] && pairs+=("$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID")
+  released="$("$RALPH_BIN" --release-claim "${pairs[@]}")" || rc=2
+  released=" $(tr '\n' ' ' <<<"$released")"
   if [[ -n "${CLAIM_ISSUE:-}" ]]; then
-    if "$RALPH_BIN" --release-claim "$CLAIM_ISSUE" "$CLAIM_OID"; then
+    if [[ "$released" == *" $CLAIM_ISSUE "* ]]; then
       log "released Claim for #$CLAIM_ISSUE; Slot detached"
       CLAIM_ISSUE="" CLAIM_OID="" RALPH_CLAIM_ISSUE=""
     else
@@ -1025,9 +1051,8 @@ release_story_claim() {
       rc=2
     fi
   fi
-  # The Feature's Claim goes last: until it does, no sibling is selectable.
   if [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]]; then
-    if "$RALPH_BIN" --release-claim "$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID"; then
+    if [[ "$released" == *" $FEATURE_CLAIM_ISSUE "* ]]; then
       log "released Claim for Feature #$FEATURE_CLAIM_ISSUE"
       FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
     else
@@ -1039,40 +1064,35 @@ release_story_claim() {
 }
 
 # Stop renewal before this compare-and-swap so it cannot race our last-seen
-# object id. Losing the lease refuses the delegation without an Attempt.
+# object ids. Losing the lease refuses the delegation without an Attempt.
 fence_reconciliation_claim() {
   stop_claim_heartbeat
-  local renewed
-  renewed="$("$RALPH_BIN" --renew-claim "$CLAIM_ISSUE" "$CLAIM_OID" "$RALPH_CONFIG")" || return 1
-  CLAIM_OID="$renewed"
-  start_claim_heartbeat "$CLAIM_ISSUE"
-  [[ -z "${FEATURE_CLAIM_ISSUE:-}" ]] && return 0
-  stop_claim_heartbeat FEATURE_CLAIM
-  renewed="$("$RALPH_BIN" --renew-claim "$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID" "$RALPH_CONFIG")" || return 1
-  FEATURE_CLAIM_OID="$renewed"
-  start_claim_heartbeat "$FEATURE_CLAIM_ISSUE" FEATURE_CLAIM
+  local pairs=(--renew-claims "$RALPH_CONFIG" "$CLAIM_ISSUE" "$CLAIM_OID") renewed rc=0
+  [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]] && pairs+=("$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID")
+  renewed="$("$RALPH_BIN" "${pairs[@]}")" || rc=1
+  adopt_claim_oids <<<"$renewed"
+  (( rc == 0 )) || return 1
+  start_claim_heartbeat
 }
 
 # Reconciliation owns the same lease lifecycle as Story work. Scope the trap
 # to one issue, including failures and blockers, and release only after the
 # branch is detached so another Slot can immediately resume it.
 reconcile_with_claim() (
-  local issue="$1"
+  local issue="$1" rc=0
   shift
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
-  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID="" FEATURE_CLAIM_HEARTBEAT="" FEATURE_CLAIM_OID_FILE=""
+  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
   trap 'release_story_claim' EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
-  if ! CLAIM_OID="$("$RALPH_BIN" --claim "$issue" "$RALPH_CONFIG")"; then
-    log "could not claim #$issue; skipping reconciliation for this tick"
-    return 0
-  fi
-  CLAIM_ISSUE="$issue"
-  start_claim_heartbeat "$issue"
   # A blocked Feature Story's arbitration is a unit of work on it like any
   # other; a PRD's own integration claims nothing more.
-  claim_story_feature "$issue" || return 0
+  take_unit_claims "$issue" || rc=$?
+  if (( rc == 1 )); then
+    log "could not claim #$issue; skipping reconciliation for this tick"
+  fi
+  (( rc == 0 )) || return 0
   "$@"
 )
 
@@ -1081,7 +1101,7 @@ work_backlog() (
   # its Claim, before the reconciliation passes run in the parent Tick.
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
   RALPH_CLAIM_ISSUE=""
-  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID="" FEATURE_CLAIM_HEARTBEAT="" FEATURE_CLAIM_OID_FILE=""
+  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
   trap 'release_story_claim' EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
@@ -1091,12 +1111,13 @@ work_backlog() (
   # stays in-progress, so resume-first would re-select it forever within this
   # tick. One failed promotion per story per tick; hitting it again ends the
   # tick cleanly (the next tick retries once, which heals transient gh errors).
-  local n=0 action_line kind issue claimed skipped=""
+  local n=0 action_line kind issue skipped="" rc
   local -A promo_failed=()
   while (( n < RALPH_MAX_ITERATIONS )); do
     release_story_claim || return 2
-    claimed="$("$RALPH_BIN" --claimed-issues)" || return 2
-    action_line="$("$RALPH_BIN" --dry-run --claimed-issues "$claimed $skipped")" || return 2
+    # Origin's Claims are read by the selection itself (--remote-claims), not
+    # by a `--claimed-issues` process of their own on every pass (#181).
+    action_line="$("$RALPH_BIN" --dry-run --remote-claims --claimed-issues "$skipped")" || return 2
     kind="${action_line%% *}"
     case "$kind" in
       no-work)
@@ -1115,24 +1136,19 @@ work_backlog() (
         fi
         # Selection is a snapshot: another Slot can win before this push.
         # Losing the race spends no Attempt and selection tries the next Story.
-        if ! CLAIM_OID="$("$RALPH_BIN" --claim "$issue" "$RALPH_CONFIG")"; then
-          log "could not claim #$issue; skipping it for this tick"
+        rc=0
+        take_unit_claims "$issue" || rc=$?
+        if (( rc != 0 )); then
+          (( rc == 1 )) && log "could not claim #$issue; skipping it for this tick"
           skipped="$skipped $issue"
           n=$(( n + 1 ))
           continue
         fi
-        CLAIM_ISSUE="$issue"
         # What tells a fence that an *absent* Claim is a lost one rather than
         # an unclaimed mutation (#139): this Slot took one on this issue, so a
         # ref that is gone means the Slot that took it over has since released
         # it. Exported, so the agent's own calls read it too.
         export RALPH_CLAIM_ISSUE="$issue"
-        start_claim_heartbeat "$issue"
-        if ! claim_story_feature "$issue"; then
-          skipped="$skipped $issue"
-          n=$(( n + 1 ))
-          continue
-        fi
         # Before labels, assignment, review or checkout: an operator inspecting
         # this branch parks it for this Tick only, without spending an Attempt.
         local branch_resolved=no holding_worktree

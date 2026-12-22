@@ -283,6 +283,17 @@ def main(argv):
             sys.stderr.write("ralph: --claimed-issues requires issue numbers\n")
             return 2
         del argv[index:index + 2]
+    if "--remote-claims" in argv:
+        # The Tick's per-pass read of origin's Claims (#181), here rather than
+        # in a `--claimed-issues` process of its own before every selection.
+        argv = [a for a in argv if a != "--remote-claims"]
+        import ralph_claim
+        try:
+            claimed |= set(ralph_claim.claimed_issues(
+                ralph_claim.holder(os.environ), os.getcwd()))
+        except (ValueError, OSError) as exc:
+            sys.stderr.write("ralph: --remote-claims: %s\n" % exc)
+            return 2
     mode = "dry-run"
     if argv and argv[0] == "blocked-stories":
         mode = "blocked-stories"

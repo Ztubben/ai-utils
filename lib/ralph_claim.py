@@ -28,11 +28,17 @@ OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 # A lease is renewed at a fifth of its length (ADR-0008: ten minutes, every
 # two), so four renewals may be lost before a Claim lapses.
 RENEWALS_PER_LEASE = 5
+# A fence finding its own lease with more than this share of `claim_ttl` still
+# to run verifies the holder by reading alone (#181): no Slot can take over a
+# lease before its expiry, so a fresh one already guarantees the holder for at
+# least half a lease. Below it -- a heartbeat that stalled, a unit with none --
+# the fence renews by compare-and-swap exactly as before (#137, #139).
+FRESH_SHARE = 0.5
 # How often the heartbeat looks up from its sleep to see whether the Tick that
 # started it is still there. A heartbeat must never outlive its Tick.
 POLL = 0.05
 # How many times a compare-and-swap on a Claim that lost its race is retried
-# before the caller is told. A fenced mutation renews the Claim too (#139), so
+# before the caller is told. A fenced mutation may renew the Claim too (#139, #181), so
 # a holder's own lease moves under its heartbeat; each retry re-reads the ref.
 CAS_RETRIES = 3
 # A mutation refused because the calling Slot no longer holds the issue's
@@ -98,6 +104,12 @@ def encode(lease):
 def expired(lease, now):
     """A lease is over the instant its expiry is reached, not a moment later."""
     return lease.expiry <= now
+
+
+def fresh(lease, ttl, now):
+    """Whether a lease still has more than `FRESH_SHARE` of `ttl` to run, so a
+    check by its holder need not renew it (#181). Pure."""
+    return lease.expiry - now > ttl * FRESH_SHARE
 
 
 def heartbeat_interval(ttl):
@@ -182,7 +194,7 @@ def verify_plan(issue):
     return error or Plan(commands=[["git", "ls-remote", "origin", ref]])
 
 
-def fence_decision(issue, who, lease, claimed=None):
+def fence_decision(issue, who, lease, claimed=None, ttl=None, now=None):
     """Whether `who` may still change `issue` (ADR-0008, #139).
 
     A Slot that has lost its Claim can no longer change the issue, so every
@@ -196,9 +208,13 @@ def fence_decision(issue, who, lease, claimed=None):
       that took the issue over has since released it at the end of its own
       unit -- and must write nothing more.
     * another holder -- refuse, naming it, so the Tick can log who took over.
-    * this holder -- pass, *by renewing*. The compare-and-swap is the check
-      (#137): a takeover inside this window makes the renewal fail, and the
-      mutation is refused then. A second read could not be atomic with it.
+    * this holder -- pass. With a lease near its expiry, *by renewing*: the
+      compare-and-swap is the check (#137), so a takeover inside this window
+      makes the renewal fail and the mutation is refused then -- a second read
+      could not be atomic with it. With a lease still `fresh` (given `ttl`
+      and `now`), by reading alone (#181): a takeover needs an expired lease,
+      so none can land for at least another half a lease, and pushing a
+      renewal on every check only cost a push per mutation.
     """
     if lease is None:
         if claimed is not None and str(claimed) == str(issue):
@@ -208,6 +224,8 @@ def fence_decision(issue, who, lease, claimed=None):
         return Fenced(True)
     if lease.holder != who:
         return Fenced(False, error="claim #%s held by %s" % (issue, lease.holder))
+    if ttl is not None and fresh(lease, ttl, time.time() if now is None else now):
+        return Fenced(True)
     return Fenced(True, renew=True)
 
 
@@ -244,11 +262,57 @@ def _listing(value):
     return refs
 
 
-def _lease(oid, cwd):
-    # Fetch the observed object, not a shared local tracking ref: worktrees
+def _fetch(oids, cwd):
+    # Fetch the observed objects, not a shared local tracking ref: worktrees
     # share refs and two readers must not overwrite each other's observations.
-    _git(["fetch", "--no-tags", "--no-write-fetch-head", "origin", oid], cwd)
-    return decode(_git(["show", "-s", "--format=%B", oid], cwd))
+    _git(["fetch", "--no-tags", "--no-write-fetch-head", "origin"] + list(oids), cwd)
+
+
+def _leases(oids, cwd):
+    """The lease each object id holds, read in one `git show` (#181).
+
+    A lease this clone wrote -- every Claim its own Slots hold -- is already
+    local, so it is fetched only when the read misses, and then every missing
+    object at once: a Tick reads Claims on every pass, and a fetch per Claim
+    per read was most of what Claim bookkeeping cost."""
+    oids = list(dict.fromkeys(oids))
+    if not oids:
+        return {}
+    # One object is read as its bare message; several are delimited by id.
+    show = ["show", "-s", "--format=%B" if len(oids) == 1 else "--format=%H%n%B%x00"] + oids
+    try:
+        raw = _git(show, cwd)
+    except ValueError:
+        _fetch(oids, cwd)
+        raw = _git(show, cwd)
+    if len(oids) == 1:
+        return {oids[0]: decode(raw)}
+    leases = {}
+    for chunk in raw.split("\0"):
+        chunk = chunk.strip()
+        if chunk:
+            oid, _, body = chunk.partition("\n")
+            leases[oid] = decode(body)
+    missing = [oid for oid in oids if oid not in leases]
+    if missing:
+        raise ValueError("claim lease: could not read %s" % " ".join(missing))
+    return leases
+
+
+def _lease(oid, cwd):
+    return _leases([oid], cwd)[oid]
+
+
+def claimed_issues(who, cwd, now=None):
+    """Issues whose unexpired Claim another holder has, read with one
+    `ls-remote` and one batched lease read. An expired Claim holds nothing
+    back: whoever selects the issue next takes it over, so it is not another
+    Slot's."""
+    refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
+    leases = _leases(refs.values(), cwd)
+    now = time.time() if now is None else now
+    return sorted(number for number, oid in refs.items()
+                  if leases[oid].holder != who and not expired(leases[oid], now))
 
 
 def observe(issue, cwd):
@@ -268,7 +332,7 @@ def _moved_by_a_fence(issue, who, last_seen, cwd):
     """The object id to swap from when a compare-and-swap found something other
     than the value this caller last wrote, or None when it must not retry.
 
-    A fenced mutation renews the Claim too (#139), so a holder's own lease
+    A fenced mutation may renew the Claim too (#139, #181), so a holder's own lease
     moves under its heartbeat and under the release that ends its unit of
     work. Only this holder's *live* lease may be swapped from again: a Claim
     another Slot has taken over is never overwritten, and one that has lapsed
@@ -321,10 +385,13 @@ def fence(issue, who, ttl, cwd, claimed=None):
     a Tick that cannot reach origin could do nothing useful with the issue
     anyway -- so a read or push failure refuses as well, naming its reason and
     whatever holder can still be read.
+
+    A lease still `fresh` passes on the read alone (#181); one nearer its
+    expiry is renewed, and that compare-and-swap is the check (#137).
     """
     try:
         observed_oid, lease = observe(issue, cwd)
-        decision = fence_decision(issue, who, lease, claimed)
+        decision = fence_decision(issue, who, lease, claimed, ttl, time.time())
         if not decision.ok:
             raise ClaimLost(decision.error)
         if decision.renew:
@@ -392,13 +459,35 @@ def heartbeat(issue, who, ttl, oid, cwd, out, tick=None):
     Claim must name the last one; a TERM is therefore a request to stop at the
     next safe point, never mid-renewal -- origin may already have accepted a
     renewal whose oid nobody has been told about yet."""
+    heartbeat_claims([(issue, oid)], who, ttl, cwd, out, tick, labelled=False)
+
+
+def heartbeat_claims(claims, who, ttl, cwd, out, tick=None, labelled=True):
+    """One heartbeat for every Claim a unit of work holds (#181): its issue's
+    and, for a Feature Story, its PRD's (#141) -- one process instead of one
+    per Claim. Each renewal is reported as `ISSUE OID` (a bare OID when
+    `labelled` is off, the single-Claim form). A Claim whose renewal is
+    refused has been lost; the others are still renewed, and the heartbeat
+    raises once it holds nothing more. A lone Claim's refusal raises at once,
+    exactly as before."""
+    held = [[str(issue), oid] for issue, oid in claims]
     interval, parent = heartbeat_interval(ttl), os.getppid()
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-    while _tick_alive(interval, parent, tick or parent, stopping):
-        oid = renew(issue, who, ttl, oid, cwd)
-        out.write(oid + "\n")
-        out.flush()
+    while held and _tick_alive(interval, parent, tick or parent, stopping):
+        for claim in list(held):
+            try:
+                claim[1] = renew(claim[0], who, ttl, claim[1], cwd)
+            except (ValueError, OSError) as exc:
+                if not labelled:
+                    raise
+                held.remove(claim)
+                sys.stderr.write("REFUSED: claim #%s: %s\n" % (claim[0], exc))
+                if not held:
+                    raise
+                continue
+            out.write((claim[0] + " " + claim[1] if labelled else claim[1]) + "\n")
+            out.flush()
 
 
 def holder(env):
@@ -418,11 +507,18 @@ def _refusal(issue, cwd, detail):
     return "claim #%s: %s" % (issue, detail)
 
 
-COMMANDS = ("claim", "renew", "heartbeat", "release", "verify", "list",
-            "fence", "holder", "feature")
-USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|renew ISSUE OID [CONFIG]"
-         "|heartbeat ISSUE OID [CONFIG]|release ISSUE OID|verify ISSUE|list"
+COMMANDS = ("claim", "claim-unit", "renew", "renew-many", "heartbeat",
+            "heartbeat-many", "release", "verify", "list", "fence", "holder",
+            "feature")
+USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON|- [CONFIG]"
+         "|renew ISSUE OID [CONFIG]|renew-many CONFIG ISSUE OID [ISSUE OID]..."
+         "|heartbeat ISSUE OID [CONFIG]|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
+         "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
          "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]}\n")
+# `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
+# elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
+# one Claim it has to release.
+EXIT_FEATURE_HELD = 3
 
 
 def _tick_pid(env):
@@ -475,6 +571,78 @@ def _fence_ttl(path):
         return ralph_config.defaults()["concurrency"]["claim_ttl"]
 
 
+def _pairs(args, what):
+    """ISSUE OID [ISSUE OID]... as (issue, oid) pairs, every issue checked."""
+    if not args or len(args) % 2:
+        raise ValueError("%s requires ISSUE OID pairs" % what)
+    pairs = list(zip(args[0::2], args[1::2]))
+    for issue, oid in pairs:
+        claim_ref(issue)
+        if not OID_RE.fullmatch(oid):
+            raise ValueError("claim/oid: expected a full git object id")
+    return pairs
+
+
+def take(issue, who, ttl, cwd):
+    """Acquire the Claim on `issue`, taking over an expired one; its oid."""
+    observed_oid, lease = observe(issue, cwd)
+    now = time.time()
+    if lease and not expired(lease, now):
+        raise ValueError("; ".join(claim_plan(issue, "", lease, observed_oid, now).errors))
+    oid = write_lease(who, ttl, cwd)
+    run_plan(claim_plan(issue, oid, lease, observed_oid, now), cwd)
+    return oid
+
+
+def read_issue(issue, cwd):
+    """The issue as `gh issue view` reports it, or None when it cannot be read."""
+    try:
+        proc = subprocess.run(["gh", "issue", "view", str(issue), "--json",
+                               "number,title,labels,body,state"], cwd=cwd,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        return json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def claim_unit(issue, story, who, concurrency, cwd, out):
+    """Every Claim a unit of work on `issue` holds, in one process (#181): the
+    issue's own and, for a Feature Story, its PRD's (#141). Prints `ISSUE OID`
+    for each Claim taken. `story` is the issue's gh JSON, or a callable that
+    reads it: called only once the issue's own Claim is held, so the issue is
+    read under that Claim, as #140's reconciliation expects, and a Slot that
+    loses the race reads nothing. A story that cannot be read, or a PRD held
+    elsewhere (`PRD -`), returns `EXIT_FEATURE_HELD` with the issue's Claim
+    still held -- the caller releases it on its usual path."""
+    exclusive = concurrency["feature_exclusive"]
+    prd = None
+    if not callable(story):
+        # Worked out before anything is claimed: a bad story claims nothing.
+        prd = feature_claim(story, exclusive)
+    ttl = concurrency["claim_ttl"]
+    out.write("%s %s\n" % (issue, take(issue, who, ttl, cwd)))
+    out.flush()
+    if callable(story) and exclusive:
+        try:
+            read = story()
+            prd = feature_claim(read, exclusive) if read is not None else None
+        except ValueError:
+            read = None
+        if read is None:
+            sys.stderr.write("REFUSED: cannot tell which Feature #%s belongs to\n" % issue)
+            return EXIT_FEATURE_HELD
+    if prd is None:
+        return 0
+    try:
+        oid = take(prd, who, ttl, cwd)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write("REFUSED: %s\n" % _refusal(prd, cwd, str(exc)))
+        out.write("%s -\n" % prd)
+        return EXIT_FEATURE_HELD
+    out.write("%s %s\n" % (prd, oid))
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
         sys.stderr.write(USAGE)
@@ -489,26 +657,42 @@ def main(argv):
         if command == "list":
             if args:
                 raise ValueError("claimed-issues takes no arguments")
-            refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
-            now = time.time()
-            for number, oid in sorted(refs.items()):
-                # An expired Claim holds nothing back: whoever selects the
-                # issue next takes it over, so it is not another Slot's.
-                lease = _lease(oid, cwd)
-                if lease.holder != who and not expired(lease, now):
-                    print(number)
+            for number in claimed_issues(who, cwd):
+                print(number)
             return 0
+        if command in ("renew-many", "heartbeat-many"):
+            if not args:
+                raise ValueError("%s requires CONFIG and ISSUE OID pairs" % command)
+            ttl = _ttl(args[0])
+            pairs = _pairs(args[1:], command)
+            if command == "heartbeat-many":
+                heartbeat_claims(pairs, who, ttl, cwd, sys.stdout, _tick_pid(os.environ))
+                return 0
+            # One compare-and-swap per Claim, in order; each renewal is
+            # printed as it lands, so a caller adopts what did move.
+            for number, oid in pairs:
+                issue = number
+                print("%s %s" % (number, renew(number, who, ttl, oid, cwd)), flush=True)
+            return 0
+        if command == "release":
+            # Every Claim of a unit of work, in the order given, each printed
+            # once released; each is attempted whatever became of the others,
+            # so one that fails does not strand the rest until they expire. A
+            # fenced mutation of this Slot's own may have moved a ref since
+            # the Claim was taken or last renewed (#139), hence the swap.
+            rc = 0
+            for number, oid in _pairs(args, "release-claim (ISSUE and last-seen OID)"):
+                try:
+                    _swap(lambda last, n=number: release_plan(n, last), number, who, oid, cwd)
+                    print(number, flush=True)
+                except (ValueError, OSError) as exc:
+                    sys.stderr.write("REFUSED: %s\n" % _refusal(number, cwd, str(exc)))
+                    rc = 2
+            return rc
         if not args:
             raise ValueError("claim/issue: an issue number is required")
         issue = args[0]
         claim_ref(issue)
-        if command == "release":
-            if len(args) != 2:
-                raise ValueError("release-claim requires ISSUE and last-seen OID")
-            # A fenced mutation of this Slot's own may have moved the ref
-            # since the Claim was taken or last renewed (#139).
-            _swap(lambda last: release_plan(issue, last), issue, who, args[1], cwd)
-            return 0
         if command == "fence":
             if len(args) > 2:
                 raise ValueError("fence requires ISSUE [CONFIG]")
@@ -537,16 +721,19 @@ def main(argv):
         if command == "claim":
             if len(args) > 2:
                 raise ValueError("claim requires ISSUE [CONFIG]")
-            ttl = _ttl(args[1] if len(args) > 1 else None)
-            observed_oid, lease = observe(issue, cwd)
-            now = time.time()
-            if lease and not expired(lease, now):
-                raise ValueError("; ".join(
-                    claim_plan(issue, "", lease, observed_oid, now).errors))
-            oid = write_lease(who, ttl, cwd)
-            run_plan(claim_plan(issue, oid, lease, observed_oid, now), cwd)
-            print(oid)
+            print(take(issue, who, _ttl(args[1] if len(args) > 1 else None), cwd))
             return 0
+        if command == "claim-unit":
+            if not 2 <= len(args) <= 3:
+                raise ValueError("claim-unit requires ISSUE ISSUE_JSON|- [CONFIG]")
+            if args[1] == "-":
+                story = lambda: read_issue(issue, cwd)
+            else:
+                with open(args[1]) as fh:
+                    story = json.load(fh)
+            return claim_unit(issue, story, who,
+                              _concurrency(args[2] if len(args) > 2 else None),
+                              cwd, sys.stdout)
         # renew and heartbeat swap from the value the caller last wrote, so
         # neither reads the remote: the compare-and-swap is the whole check.
         if not 2 <= len(args) <= 3:

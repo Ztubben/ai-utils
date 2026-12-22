@@ -15,7 +15,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   These refs are outside `refs/heads/`. Remote objects are fetched by observed
   id without updating shared tracking refs or `FETCH_HEAD` (Slots share both).
   `concurrency.claim_ttl` is a positive integer in seconds, default 600.
-  The Tick supplies the remote claimed set to selection, claims before changing
+  The Tick supplies the remote claimed set to selection (`--dry-run --remote-claims`,
+  read inside the selection process since #181), claims before changing
   a Story, and holds it through the Iteration or bounded review wait (including
   its Negotiation Rounds and resulting publication/checkpoint). `work_backlog`
   scopes an EXIT trap in a subshell so every return releases; between units it
@@ -36,10 +37,12 @@ for the code it touches. Add a new learning here, in the file that owns it.
   compare-and-swap from the id it observed it at, so a crashed or suspended Slot
   releases its issue within one lease and two Slots taking over at once still yield
   one winner; `--claimed-issues` leaves expired Claims out for the same reason. The
-  Tick's `start_claim_heartbeat` runs one child per unit of work, next to the Claim
-  it renews, and `stop_claim_heartbeat` ends it before the release. GOTCHAS: (1) a
+  Tick's `start_claim_heartbeat` runs one child per unit of work, renewing every Claim
+  the unit holds (`--heartbeat-claims`, #181), and `stop_claim_heartbeat` ends it
+  before the release. GOTCHAS: (1) a
   renewal makes the id the Claim was *taken* with stale, so `stop_claim_heartbeat`
-  adopts the last id the child printed as `CLAIM_OID`; releasing against the old one
+  adopts the last id the child printed for each issue (`adopt_claim_oids`) as
+  `CLAIM_OID`/`FEATURE_CLAIM_OID`; releasing against the old one
   is refused and would strand the ref until it expired. That is why the child's
   stdout is a temp file: it must never be a command substitution's pipe, which the
   Tick would then block on. `stop_claim_heartbeat` therefore sends TERM and *waits*:
@@ -63,8 +66,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   of three ways — no Claim at all passes (the completion, arbitration and unpark passes
   hold none, and the fence refuses a *lost* Claim, not an unclaimed mutation), another
   holder refuses with **exit 21** (`EXIT_CLAIM_LOST`, mirrored as `RC_CLAIM_LOST` in
-  `bin/ralph.sh` — keep the two in step) naming the holder, and this holder passes *by
-  renewing*: the compare-and-swap is the check, so a takeover inside the window fails
+  `bin/ralph.sh` — keep the two in step) naming the holder, and this holder passes —
+  by reading alone while its lease is `fresh`, *by renewing* once it is not (#181,
+  below): the compare-and-swap is the check, so a takeover inside the window fails
   the renewal and the mutation is refused then. It **fails closed** — a lease it cannot
   read or a renewal it cannot push refuses too, naming the reason and whatever holder
   can still be read, because a Claim this Slot cannot verify is not one it holds and a
@@ -134,6 +138,44 @@ for the code it touches. Add a new learning here, in the file that owns it.
   takeover while the Review Agent runs, and one during a poll),
   `test_agent_adapters.py` (the Slot identity reaches the child, every provider × role)
   and the `lid_close_fences_the_resumed_slot` scenario.
+
+- **When a Claim check renews, and Claim bookkeeping per unit** (#181, ADR-0008). A
+  fence (`fence`, `--fence-claim`, the dispatcher's pre-step, `fence_mutation`) whose
+  lease is this holder's and still **fresh** — more than `FRESH_SHARE` (half) of
+  `claim_ttl` left, `fresh(lease, ttl, now)` — passes on the read alone and pushes
+  nothing; a lease nearer its expiry (a stalled heartbeat, a unit with none, an
+  expired lease of its own) is renewed by compare-and-swap exactly as #139 had it.
+  #137's guarantee is unchanged: a takeover needs an *expired* lease, so none can
+  land within the half lease a fresh read guarantees, and on the renewing path the
+  swap still refuses one that lands between the read and the push. The heartbeat
+  renews at `claim_ttl / 5`, so a unit whose heartbeat keeps up always reads fresh,
+  and fenced mutations no longer move the ref under it. The `ttl` the fence judges
+  by is `.ralph.yml`'s in the cwd (`_fence_ttl`), falling back to the schema
+  default. Before #181 every fenced subcommand pushed a renewal and a Tick launched
+  `bin/ralph` once per Claim operation; now one unit of work costs one process per
+  step whatever it holds: `--claim-unit ISSUE -` takes the issue's and, for
+  a Feature Story, the PRD's Claim (prints `ISSUE OID` per Claim, exits 2 having
+  claimed nothing or 3 -- unreadable issue, or `PRD -` -- with the issue's Claim
+  still held for the usual release). GOTCHA: the Tick passes `-`, so the issue is
+  read with `gh issue view` *after* its own Claim lands, as `claim_story_feature`
+  did: a Slot that loses the race reads nothing, and #140's reconciliation
+  scenarios pause a Slot on that read expecting it to hold the Claim. Reading it
+  first (an `ISSUE_JSON` file, the hand/test form) left no Claim to race or expire
+  at that pause. `--heartbeat-claims CONFIG
+  ISSUE OID...` renews both (a lost one is dropped, the rest go on),
+  `--release-claim ISSUE OID...` releases each in order and prints the issues
+  released, and `--renew-claims` backs `fence_reconciliation_claim`. Lease reads are
+  local first (`_leases`: the Slot wrote its own leases, so it fetches only on a
+  miss, every missing object in one fetch) and `--claimed-issues`/`--remote-claims`
+  read every Claim with one `ls-remote`, one fetch and one `git show`. The single-
+  Claim forms (`--claim`, `--heartbeat-claim`, `--feature-claim`, ...) remain for
+  hand use and the tests. Measured with `strace -f` over
+  `test_needs_human_parks_one_story`: 1315 processes spawned before, 950 after
+  (pushes 34 → 15, fetches 24 → 5); the pre-#133 tree spawns 454 by the same count,
+  most of the rest being the scenario fakes' own Claim snapshots per write.
+  Covered by `test_claim.py` (fresh vs near-expiry fence on real git, a takeover
+  between the read and the renewal, a takeover attempt right after a fresh read,
+  the batched commands, and one fetch for many Claims).
 
 - `bin/ralph.sh` is the unattended **tick** (US-011, ADR-0002/0004/Tick): thin orchestration —
   the TDD/gating happen inside the `claude` iteration it launches (driven by
@@ -427,10 +469,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   while `concurrency.feature_exclusive` is on (default true). The pure decision
   is `ralph_claim.feature_claim(issue, exclusive)` (`ralph --feature-claim
   ISSUE_JSON [CONFIG]` prints the PRD, or nothing for an Orphan Story, a PRD, or
-  exclusivity lifted). The Tick's `claim_story_feature` takes it right after the
-  Story's own Claim, keeping it in `FEATURE_CLAIM_*` with its own heartbeat
-  (`start_claim_heartbeat`/`stop_claim_heartbeat` take the variable prefix and
-  use namerefs); `release_story_claim` releases the Story's Claim first and the
+  exclusivity lifted). The Tick's `take_unit_claims` (`--claim-unit`, #181) takes
+  it right after the Story's own Claim, keeping it in `FEATURE_CLAIM_*`, renewed by
+  the same one heartbeat (`--heartbeat-claims`); `release_story_claim` releases the Story's Claim first and the
   PRD's last, and `fence_reconciliation_claim` renews both. Losing the PRD race,
   or failing to read the Story to tell, skips the Story for this Tick without an
   Attempt; its own Claim is released at the top of the next pass. Selection
