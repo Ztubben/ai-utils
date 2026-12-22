@@ -1,0 +1,29 @@
+version: 1
+story:
+  number: 173
+  title: Story pull requests run CI, and a missing check is not green
+  body: |+
+    ## What to build
+
+    Every Story pull request is held to CI on a real runner, not just to the gate the agent ran on the operator's machine. Today `test` runs only on pull requests into `main`, so Story pull requests into a Feature branch run no CI at all, and the Story completion gate treats "no failing check" as green: an empty check list passes. Stories #160-#169 all merged that way, and the CI-only failure they carried (tests depending on the developer's git identity) surfaced only after the Feature had already reached `main` (PR #170).
+
+    ## Acceptance Criteria
+
+    - [ ] The `test` workflow also runs on pull requests whose base matches the Feature branch pattern, so a Story pull request carries a `test` check
+    - [ ] The Story completion gate requires each configured `gating` step's check to be present and passing on the head; a missing check reads as not green (fail closed), never as passing
+    - [ ] A red test first shows the current gate completing a head with an empty check list, then goes green
+    - [ ] Tests pass
+
+    Parent: None
+    Depends on: None
+
+base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
+reference: 2a9cb3c3e6a0121bf3f3855bfffc91592b8c75f1
+reviewed:
+  head: 8a924bb9b8a35af7cc7bed3ac42da64d14f5bae9
+  confirmed_findings:
+  - id: F-1
+    category: defect
+    claim: A gating step named `ralph/model-review` allows an approving review alone to satisfy
+      both halves of the completion gate without any CI check.
+    path: lib/ralph_review_complete.py

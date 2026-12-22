@@ -1,0 +1,37 @@
+version: 1
+story:
+  number: 190
+  title: Feature completion gates the Feature head with the gating steps that head defines
+  body: |+
+    ## What to build
+
+    The Feature completion pass gates the Feature head with the gating steps **that head defines**, the way Story gating already does, instead of whatever `.ralph.yml` the Slot happened to start the Tick on.
+
+    Today the pass loads `gating` before its `sync` step checks out the Feature branch, so it reads the base's config (the Slot was reset to `origin/<base>`). In golf_practice this blocked PRD #1 at `gating`: the Feature's first Story had added an `install` step (`npm ci`), the pass ran the base's three steps without it, and `typecheck` failed for want of `tsc`. The same stale list also builds the Feature pull request's required checks, so a step added on the Feature is never required there either.
+
+    **Decision (control plane):** the rebased Feature head's `.ralph.yml` governs the Feature's gating and required checks. `.ralph.yml` is a protected path, so every change the Feature made to it was already human-approved on a Story pull request; the base's config is not a second gate. `branching` (base, feature pattern) still comes from the config the Tick validated, since it decides which branch to sync in the first place.
+
+    Originally reported as a bug (see the history of this issue); the failure-detail and held-branch parts are split into their own Stories.
+
+    ## Acceptance Criteria
+
+    - [ ] A red test reproduces the bug first: base config with N gating steps, Feature head whose `.ralph.yml` adds a step; the pass runs the head's steps (including the added one), not the base's
+    - [ ] A gating step the Feature head removed is not run, and a step the head renamed runs under its new name
+    - [ ] The Feature pull request's required checks are derived from the head's gating steps (plus `ralph/model-review`), not the base's
+    - [ ] A Feature head whose `.ralph.yml` is missing or invalid is a Feature-level blocker (branch pushed, PRD commented with the offending field paths, `ready-for-human`); the pass never silently falls back to the base's gating
+    - [ ] The choice is recorded in the completion module's docstring and its module notes
+    - [ ] Tests pass
+
+    Parent: None
+    Depends on: None
+
+base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
+reference: 3465ab9b73bc819d2266b422ddbccb2287334c00
+reviewed:
+  head: 4dccad9162374dd221de10bf8707f73cd189d05f
+  confirmed_findings:
+  - id: F-1
+    category: acceptance_criteria
+    claim: Malformed explicitly tagged YAML scalars can crash Feature completion before the
+      branch is pushed or the PRD receives its blocker comment and label.
+    path: lib/ralph_config.py
