@@ -24,9 +24,11 @@ reads. Session exhaustion outranks infrastructure failure: a truncated run is
 checkpointed and resumed, never counted as a crash.
 """
 import atexit
+import functools
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -93,12 +95,52 @@ def credential_free_config_dir():
     return _CREDENTIAL_FREE_CONFIG_DIR
 
 
-def _run_process(argv, prompt, env):
+def _run_process(argv, prompt, env, term_after=None):
     """Launch the provider CLI, hand it the prompt on stdin, and capture the
-    combined output. Returns (exit code, output)."""
-    proc = subprocess.run(argv, input=prompt, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True)
-    return proc.returncode, proc.stdout
+    combined output. Returns (exit code, output).
+
+    The provider inherits every descriptor this process did, the Slot lock's
+    (fd 9 of `bin/ralph.sh`) above all: an agent that outlives its Tick and its
+    launcher then keeps the next Tick out of the Slot, rather than losing its
+    Claims to it (#178).
+
+    A TERM that arrives while the provider runs is held until the provider has
+    exited -- the Tick releases the Story's Claims once this process is gone,
+    so it must not go first. It then takes effect as it would have before, or
+    is handled by *term_after*, which stays installed."""
+    held = []
+    before = signal.signal(signal.SIGTERM, lambda *_: held.append(True))
+    try:
+        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, close_fds=False,
+                              preexec_fn=_default_interrupt) as proc:
+            if held:
+                # It came during the launch, so the provider may have missed it.
+                proc.terminate()
+            try:
+                output, _ = proc.communicate(prompt)
+            except BaseException:
+                proc.kill()
+                raise
+        return proc.returncode, output
+    finally:
+        signal.signal(signal.SIGTERM, before if term_after is None else term_after)
+        if held:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _default_interrupt():
+    """In the provider's child, before exec: take the keyboard's signals,
+    Ctrl-C and Ctrl-\\, back to the default.
+
+    The Tick runs this launcher as a background job (#178) so that it can
+    answer an interrupt at once, and a background job of a non-interactive
+    shell starts with both ignored. The launcher keeps them ignored -- it has
+    to outlive the operator's first Ctrl-C to report what its agent did -- but
+    the agent must see them exactly as it would in the foreground."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 
 def failure_report(who, outcome, lines=20, chars=2000):
@@ -462,7 +504,10 @@ def _cmd_launch(rest):
             sys.stderr.write("ralph: could not read story: %s\n" % exc)
             return 2
 
-    outcome, errors = launch_role(validated.config, role, sys.stdin.read(),
+    # A TERM still stops this launcher before it has started its agent. Once
+    # the agent is done it no longer does: what is left is to report it.
+    run = functools.partial(_run_process, term_after=signal.SIG_IGN)
+    outcome, errors = launch_role(validated.config, role, sys.stdin.read(), run=run,
                                   implementation=implementation, review=review,
                                   allow_same_model=allow_same, story=story)
     if outcome is None:

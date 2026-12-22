@@ -8,6 +8,7 @@ Slot may take it over, so a crashed or suspended machine releases its issue
 within one lease.
 """
 from dataclasses import dataclass, field
+import fcntl
 import json
 import math
 import os
@@ -63,6 +64,9 @@ class ClaimLost(ValueError):
 class Lease:
     holder: str
     expiry: float
+    # Which clone wrote it (`ralph_slot.clone_id`); None when it does not say,
+    # as a lease from older tooling does not. Only the reclaim reads it.
+    clone: str = None
 
 
 @dataclass
@@ -90,13 +94,17 @@ def decode(value):
                 or isinstance(expiry, bool) or not isinstance(expiry, (int, float))
                 or not math.isfinite(expiry) or expiry <= 0):
             raise ValueError("invalid holder or expiry")
-        return Lease(holder, expiry)
+        clone = data.get("clone")
+        return Lease(holder, expiry, clone if isinstance(clone, str) else None)
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError("claim lease: expected holder <host>:<slot> and numeric expiry") from exc
 
 
 def encode(lease):
-    value = json.dumps({"holder": lease.holder, "expiry": lease.expiry}, sort_keys=True)
+    data = {"holder": lease.holder, "expiry": lease.expiry}
+    if lease.clone:
+        data["clone"] = lease.clone
+    value = json.dumps(data, sort_keys=True)
     decode(value)
     return value + "\n"
 
@@ -187,6 +195,25 @@ def release_plan(issue, last_seen):
     if not last_seen:
         return Plan(False, ["claim/last_seen: a release requires the last-seen object id"])
     return _push(issue, "", last_seen)
+
+
+def reclaimable(who, clone, observed, now):
+    """The Claims a Tick takes back the moment it holds its Slot's lock (#178):
+    every live one whose holder is exactly this Slot of this very clone, as
+    (issue, object id).
+
+    `observed` maps each claimed issue to the (object id, lease) read from
+    origin. Holding the Slot's flock proves no other process of this Slot is
+    alive -- every child of a Tick, its agent included, inherits the lock's
+    descriptor -- so a live lease naming this Slot can only be one an aborted
+    or killed Tick left behind. The flock proves that for one clone only, so a
+    lease from another clone, or one that does not say, is not touched; nor is
+    another Slot's, on this host or any other. An expired one of our own is
+    left to the ordinary takeover.
+    """
+    return [(issue, oid) for issue, (oid, lease) in sorted(observed.items())
+            if lease.holder == who and clone and lease.clone == clone
+            and not expired(lease, now)]
 
 
 def verify_plan(issue):
@@ -321,9 +348,20 @@ def observe(issue, cwd):
     return (oid, _lease(oid, cwd)) if oid else (None, None)
 
 
+_CLONES = {}
+
+
+def _clone(cwd):
+    """This clone's identity, resolved once per process: a heartbeat writes a
+    lease every couple of minutes."""
+    if cwd not in _CLONES:
+        _CLONES[cwd] = ralph_slot.clone_id(cwd, os.environ)
+    return _CLONES[cwd]
+
+
 def write_lease(who, ttl, cwd):
     """A Claim's value: an empty-tree commit whose message is the lease."""
-    value = encode(Lease(who, time.time() + ttl))
+    value = encode(Lease(who, time.time() + ttl, _clone(cwd)))
     tree = _git(["mktree"], cwd, input="")
     return _git(["commit-tree", tree], cwd, input=value)
 
@@ -509,12 +547,13 @@ def _refusal(issue, cwd, detail):
 
 COMMANDS = ("claim", "claim-unit", "renew", "renew-many", "heartbeat",
             "heartbeat-many", "release", "verify", "list", "fence", "holder",
-            "feature")
+            "feature", "reclaim")
 USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE ISSUE_JSON|- [CONFIG]"
          "|renew ISSUE OID [CONFIG]|renew-many CONFIG ISSUE OID [ISSUE OID]..."
          "|heartbeat ISSUE OID [CONFIG]|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
          "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
-         "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]}\n")
+         "|fence ISSUE [CONFIG]|holder ISSUE|feature ISSUE_JSON [CONFIG]"
+         "|reclaim [LOCK_FD]}\n")
 # `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
 # elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
 # one Claim it has to release.
@@ -643,6 +682,54 @@ def claim_unit(issue, story, who, concurrency, cwd, out):
     return 0
 
 
+def _hold_slot(cwd, fd=None):
+    """Hold this Slot's lock until this process exits, or refuse.
+
+    The reclaim is safe only under the lock. The Tick passes the descriptor it
+    already holds it on -- locking that again succeeds -- while a reclaim run by
+    hand opens the lock file anew, and is refused while a Tick, or anything a
+    dead one left running, still holds it."""
+    slot = ralph_slot.resolve(cwd, os.environ)
+    if not slot.ok:
+        raise ValueError(slot.message)
+    if fd is None:
+        fd = os.open(slot.lock, os.O_WRONLY | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError("a tick is running in slot %s (lock held); its Claims "
+                         "are not left over" % slot.number) from None
+
+
+def _reclaim(who, cwd, out, err):
+    """Delete this Slot's own live Claims on origin (#178); the caller holds
+    the Slot's lock. Each delete is a compare-and-swap from the object id
+    observed, never retried: a ref that moved since it was read belongs to
+    whoever moved it. One failure does not stop the others; it is reported and
+    makes the exit non-zero, and the Tick logs it and goes on -- the stale
+    Claim then just expires. A lease that cannot be read is only mentioned: it
+    is most likely another Slot's, released since the listing."""
+    refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
+    observed, failed = {}, False
+    for number, oid in refs.items():
+        try:
+            observed[number] = (oid, _lease(oid, cwd))
+        except ValueError as exc:
+            err.write("claim #%s left alone, its lease is unreadable: %s\n"
+                      % (number, exc))
+    for number, oid in reclaimable(who, _clone(cwd), observed, time.time()):
+        try:
+            run_plan(release_plan(number, oid), cwd)
+        except ValueError as exc:
+            err.write("REFUSED: could not reclaim claim #%s: %s\n" % (number, exc))
+            failed = True
+            continue
+        out.write("reclaimed Claim for #%s (held by %s, left by an earlier Tick)\n"
+                  % (number, who))
+        out.flush()
+    return 2 if failed else 0
+
+
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
         sys.stderr.write(USAGE)
@@ -654,6 +741,11 @@ def main(argv):
         if command == "feature":
             return _feature(args)
         who = holder(os.environ)
+        if command == "reclaim":
+            if len(args) > 1 or not all(arg.isdigit() for arg in args):
+                raise ValueError("reclaim-claims takes at most a LOCK_FD")
+            _hold_slot(cwd, int(args[0]) if args else None)
+            return _reclaim(who, cwd, sys.stdout, sys.stderr)
         if command == "list":
             if args:
                 raise ValueError("claimed-issues takes no arguments")
