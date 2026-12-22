@@ -157,9 +157,14 @@ class TickOnGit(unittest.TestCase):
                         "#!/usr/bin/env bash\ncat >/dev/null\n" + script)
 
     def held_agents(self):
-        """Agents that say they started, then work until they are stopped."""
+        """Agents that say they started, then work until they are stopped.
+
+        GOTCHA: `exec sleep`, not a loop of short sleeps. Bash survives a SIGINT
+        that lands just as its foreground child exits normally, so such a loop
+        now and then outlives the interrupt and the Tick waits on it forever.
+        """
         self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
-while :; do sleep 0.05; done
+exec sleep infinity
 """)
 
     def working_agents(self):
@@ -458,7 +463,7 @@ exec "%s" "$@"
 if [[ "$1 $2 $3" == "issue view 11" ]] \\
    && git ls-remote origin refs/ralph/claims/10 | grep -q .; then
   echo reconciling >> "$RALPH_LOG"
-  while :; do sleep 0.05; done
+  exec sleep infinity  # a loop can survive the SIGINT; see `held_agents`
 fi
 exec "%s.real" "$@"
 """ % gh)
