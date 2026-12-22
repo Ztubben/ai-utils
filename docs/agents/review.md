@@ -425,8 +425,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `next_step` returns `UPDATE` in two places: where it would return `COMPLETE` but the head
   lacks its base's tip, and right after the `ARBITRATE` check when GitHub says `CONFLICTING`
   (no CI ever starts there, so waiting cannot help). `update` merges the base into the exact
-  head with `git merge-tree` and `commit-tree`, on objects only, then: fence, push by name,
-  status, record. GOTCHAS: (1) the base's tip comes from `branch_tips` (`ls-remote`), never
+  head with `git merge-tree` and `commit-tree`, on objects only, then: fence, move the local
+  Story ref, push `refs/heads/<headRefName>` to itself, status, record. GOTCHAS: (1) the base's tip comes from `branch_tips` (`ls-remote`), never
   from `baseRefOid`, which GitHub leaves stale, nor from a tracking ref, which Slots share.
   (2) `behind` is a callable, because it asks origin: only a Story about to complete or one
   that conflicts pays for it. A failed read counts as behind, so nothing completes on it, and
@@ -443,7 +443,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Approve; `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
   starts at the merge base (`at_own_change`), or a head that fell behind would show the base's
   newer changes reversed. A mock `git` that drives a window to completion must therefore
-  answer `ls-remote origin refs/heads/...` and `merge-base`.
+  answer `ls-remote origin refs/heads/...` and `merge-base`. (9) `update` refuses (1) without a
+  local Story ref; a clone that never worked the Story gets one from origin's exact tip in
+  `ensure_branch`, which the window calls first. The Slot detaches before its branch is moved,
+  so its files keep matching `HEAD`. A refused push moves the ref back, or a later fix round
+  would publish the merge without its record. A branch another worktree holds is retried (12).
 - **A conflicting base parks the Story** (#168): `park_plan` with the base and the conflicted
   paths, exit **23** (`EXIT_PARKED`). Nothing is pushed, no Attempt is recorded and the breaker
   is not asked. It is fenced like the push.

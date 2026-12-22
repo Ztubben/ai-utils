@@ -142,7 +142,12 @@ class BaseUpdate:
         self.tick(world)
         self.move_base(world, other='one\n')
         approved = self.approve(world, 9001)
+        # As on a machine that never worked this Story: no local branch.
+        branch = self.pull(world)['headRefName']
+        self.git(world, 'branch', '-D', branch)
         pr = self.assert_merged_up_to_date(world, self.tick(world))
+        self.assertEqual(self.git(world, 'rev-parse', 'refs/heads/' + branch).strip(),
+                         pr['mergedHeadOid'])
         self.assertEqual(self.reviewed(world), [approved])
         record = ralph_review.base_update(self.story(world)['comments'], pr['mergedHeadOid'])
         self.assertEqual((record['review'], record['approval']), (approved, approved))

@@ -245,6 +245,48 @@ class Updating(Repository):
         self.assertLess(calls.index("statuses/" + new),
                         calls.index("ralph-base-update:v1"))
 
+    def local(self):
+        return self.git("rev-parse", "refs/heads/" + BRANCH)
+
+    def test_the_local_story_ref_is_what_is_published(self):
+        # Checked out here or not, and even when another machine pushed last.
+        for checked_out in (True, False):
+            with self.subTest(checked_out=checked_out):
+                head, _ = self.behind(base={"other.txt": "%s\n" % checked_out})
+                self.git("checkout", "-q", BRANCH if checked_out else "main")
+                if not checked_out:
+                    self.git("branch", "-f", BRANCH, self.start)
+                self.assertEqual(self.update(head), 0)
+                self.assertNotEqual(self.on_origin(), head)
+                self.assertEqual(self.local(), self.on_origin())
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                self.git("push", "-q", "origin", ":refs/heads/" + BRANCH)
+                self.git("checkout", "-q", "main")
+
+    def test_a_missing_local_story_ref_publishes_nothing(self):
+        head, _ = self.behind()
+        self.git("branch", "-D", BRANCH)
+        self.assertEqual(self.update(head), 1)
+        self.assertEqual((self.on_origin(), self.gh_calls()), (head, ""))
+        self.assertIn("refs/heads/" + BRANCH, self.said.getvalue())
+
+    def test_a_slot_that_never_had_the_branch_takes_it_from_origin(self):
+        head, _ = self.behind()
+        self.git("branch", "-D", BRANCH)
+        ralph_review_update.ensure_branch(self.pull_request(head), self.root)
+        self.assertEqual(self.local(), head)
+        # One that exists is left as it is.
+        self.git("branch", "-f", BRANCH, self.start)
+        ralph_review_update.ensure_branch(self.pull_request(head), self.root)
+        self.assertEqual(self.local(), self.start)
+
+    def test_a_branch_another_worktree_holds_is_not_moved(self):
+        head, _ = self.behind()
+        self.git("worktree", "add", "-q", self.root + "-operator", BRANCH)
+        self.assertEqual(self.update(head), ralph_review_update.EXIT_RETRY)
+        self.assertEqual((self.local(), self.on_origin(), self.gh_calls()),
+                         (head, head, ""))
+
     def test_a_chain_of_updates_names_the_head_first_judged(self):
         head, _ = self.behind()
         self.update(head, [approval(head)])
@@ -323,6 +365,8 @@ class Updating(Repository):
         with mock.patch.object(ralph_claim, "fence_mutation", race):
             self.assertEqual(self.update(head), ralph_review_update.EXIT_RETRY)
         self.assertEqual((self.on_origin(), self.gh_calls()), (moved[0], ""))
+        # Nor does the local ref keep a merge nobody published.
+        self.assertEqual(self.local(), moved[0])
 
     def test_an_unreachable_origin_is_retried(self):
         head, _ = self.behind()

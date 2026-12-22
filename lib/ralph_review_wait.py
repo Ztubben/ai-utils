@@ -411,6 +411,13 @@ def _cmd_await(rest):
             return outcome(rc, "control-plane hold")
         if step == UPDATE:
             # No model ran, so a failure here is never charged as an Attempt.
+            try:
+                ralph_review_update.ensure_branch(pull_request, root)
+            except (OSError, RuntimeError) as exc:
+                sys.stderr.write("ralph: could not create the local Story "
+                                 "branch: %s\n" % exc)
+                last["rc"] = ralph_review_update.EXIT_RETRY
+                return outcome(last["rc"], "base update")
             rc = last["rc"] = ralph_review_update.update(
                 story, pull_request, validated.config, root,
                 protected=read_protected(pull_request))

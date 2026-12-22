@@ -180,6 +180,38 @@ def conflict_need(pull_request, base, paths):
            pull_request["baseRefName"], pull_request["headRefName"]))
 
 
+def _local_ref(root, branch):
+    """What the local Story ref names, or None when there is none."""
+    proc = ralph_review_context.run_git(
+        ["rev-parse", "--verify", "-q", "refs/heads/%s" % branch], root)
+    return proc.stdout.decode(**TEXT).strip() if proc.returncode == 0 else None
+
+
+def ensure_branch(pull_request, root):
+    """Create the local Story branch from origin's when this clone has none.
+
+    Any machine may resume a Story (ADR-0008), also one that never worked it.
+    The window does this before `update`, which itself never invents a ref.
+    """
+    branch = pull_request["headRefName"]
+    if _local_ref(root, branch) is None:
+        tip, = ralph_review_context.branch_tips(root, branch)
+        read_git(["branch", "--no-track", branch, tip], root)
+
+
+def _move_branch(root, branch, commit):
+    """Point the local Story branch at *commit*, leaving every file alone.
+
+    A Slot that has it checked out detaches first, at the same commit, so its
+    files still match its HEAD. ``git branch`` itself refuses to move a branch
+    another worktree holds.
+    """
+    proc = ralph_review_context.run_git(["symbolic-ref", "-q", "HEAD"], root)
+    if proc.stdout.decode(**TEXT).strip() == "refs/heads/%s" % branch:
+        read_git(["checkout", "-q", "--detach"], root)
+    read_git(["branch", "-f", "--no-track", branch, commit], root)
+
+
 def _run(commands, root, what):
     run = ralph_review_render.run_plan(commands, cwd=root)
     if run.ok:
@@ -194,8 +226,9 @@ def update(story, pull_request, config, root, protected=(), comments=None):
     """Merge the base into this pull request's head and push it.
 
     Returns 0 when the next poll should look again, `PARKED` when the base
-    conflicts, `EXIT_RETRY` when origin did not answer, 1 when GitHub refused a
-    write. *protected* are the control-plane paths of the current head.
+    conflicts, `EXIT_RETRY` when origin did not answer or another worktree holds
+    the branch, 1 when GitHub refused a write or there is no local Story ref to
+    publish (`ensure_branch`). *protected* are the control-plane paths of the current head.
     `ClaimLost` is not caught: it ends the window.
     """
     number = story["number"]
@@ -246,10 +279,31 @@ def update(story, pull_request, config, root, protected=(), comments=None):
         return EXIT_RETRY
 
     ralph_claim.fence_mutation(number, root, ttl)
+    ref = "refs/heads/%s" % branch
+    local = _local_ref(root, branch)
+    if local is None:
+        sys.stderr.write("REFUSED: base update\n  - %s: no such local ref, so "
+                         "there is nothing to publish for #%s\n" % (ref, number))
+        return 1
+    try:
+        if local != old and not _contains(root, old, local):
+            sys.stderr.write("ralph: %s was at %s, which is not in the pull "
+                             "request; moving it to the update\n" % (ref, local))
+        _move_branch(root, branch, new)
+    except (OSError, RuntimeError) as exc:
+        sys.stderr.write("ralph: could not move %s to the update of #%s: %s\n"
+                         % (ref, number, exc))
+        return EXIT_RETRY
     # Never forced: a head that moved meanwhile refuses the push, and the next
     # poll starts from it.
-    if not _run([["git", "push", "origin", "%s:refs/heads/%s" % (new, branch)]],
+    if not _run([["git", "push", "origin", "%s:%s" % (ref, ref)]],
                 root, "base update"):
+        try:
+            # Nobody published that merge, so no later push may carry it along.
+            _move_branch(root, branch, local)
+        except (OSError, RuntimeError) as exc:
+            sys.stderr.write("ralph: could not move %s back to %s: %s\n"
+                             % (ref, local, exc))
         return EXIT_RETRY
     if not _run(publish_commands(story, record), root, "base update"):
         return 1
