@@ -68,6 +68,15 @@ def run(args, **kw):
 
 # --- profiles ----------------------------------------------------------------
 
+def commit_files(extra):
+    """Write and stage `extra` ({path: bytes}), for the caller's commit."""
+    for name, content in (extra or {}).items():
+        os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+        with open(name, "wb") as fh:
+            fh.write(content)
+        run(["git", "add", name])
+
+
 def implement_cooperatively(context, push=True, amend=False, extra=None):
     """Do the Story's work on its own branch, commit, push, signal done.
 
@@ -110,11 +119,7 @@ def implement_cooperatively(context, push=True, amend=False, extra=None):
     with open(path, "a") as fh:
         fh.write("work for #%s\n" % issue)
     run(["git", "add", path])
-    for name, content in (extra or {}).items():
-        os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
-        with open(name, "wb") as fh:
-            fh.write(content)
-        run(["git", "add", name])
+    commit_files(extra)
     run(["git", "commit", "-q", "-m", "feat: #%s" % issue])
     refspec = "refs/heads/%s:refs/heads/%s" % (branch, branch)
     if amend:
@@ -197,11 +202,12 @@ def response(context, disposition_for):
     return "Round answered.\n```json\n%s\n```" % json.dumps(answer, indent=1)
 
 
-def respond_by_fixing(context, amend=False):
+def respond_by_fixing(context, amend=False, extra=None):
     """Append a fix commit to the pull request's own branch; accept everything.
 
     Ralph pushes it; the agent only commits, on the branch the round names.
     `amend=True` rewrites the reviewed commit instead, which Ralph must refuse.
+    `extra` maps further paths to the bytes committed there with the fix.
     """
     # The bundle names the reviewed commit, not the branch: the local Story
     # branch is the one that contains it.
@@ -218,6 +224,7 @@ def respond_by_fixing(context, amend=False):
     with open(path, "a") as fh:
         fh.write("the greeting is verified\n")
     run(["git", "add", path])
+    commit_files(extra)
     run(["git", "commit", "-q"] + (["--amend", "--no-edit"] if amend else
                                    ["-m", "test: verify the greeting"]))
     return response(context, lambda f: {"id": f["id"], "disposition": "accepted",
@@ -294,6 +301,24 @@ def implement_with_evidence(context):
     folder = "docs/evidence/%s/" % context["story"]
     return implement_cooperatively(context, extra={
         folder + "greeting.png": PIXEL, folder + "run.txt": b"hello\n"})
+
+
+def criteria_mapping(context, command):
+    """The Criteria Mapping file, naming *command* for the first criterion."""
+    return {"docs/evidence/%s/criteria.yml" % context["story"]:
+            ("criteria:\n  1:\n    command: %s\n" % command).encode()}
+
+
+def implement_with_mapping(context):
+    """Record which check exercises the criterion, before any pull request (#206)."""
+    return implement_cooperatively(context, extra=criteria_mapping(
+        context, "cat story-%s.txt" % context["story"]))
+
+
+def respond_by_fixing_and_remapping(context):
+    """The fix adds a better check, so the mapping moves with it (#206)."""
+    return respond_by_fixing(context, extra=criteria_mapping(
+        context, "cat test-story-%s.txt" % context["story"]))
 
 
 def edit_shared(context):
@@ -381,6 +406,8 @@ PROFILES = {
                      "response": noop_response, "arbitration": noop_arbitration},
     "edit-shared": {"iteration": edit_shared},
     "evidence": {"iteration": implement_with_evidence},
+    "criteria-mapping": {"iteration": implement_with_mapping,
+                         "response": respond_by_fixing_and_remapping},
     "needs-human": {"iteration": needs_a_human},
     "idle-handoff": {"iteration": hand_off_unchanged},
     "empty-usage": every_phase(empty),

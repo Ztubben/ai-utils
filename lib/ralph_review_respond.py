@@ -498,7 +498,7 @@ def respond_to_review(story, pull_request, config, root, comments=None):
     try:
         context, _diff = ralph_review_context.bundle_for(
             story, pull_request, result.get("round", 1), root,
-            comments=comments, for_role="implementation")
+            comments=comments, for_role="implementation", config=config)
     except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not assemble review context: %s\n" % exc)
         return 2
