@@ -225,7 +225,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   pure `unsettled(comments) -> [Unsettled]`, `escalation_comment`, `escalate_plan` (the
   usual Plan/`run_plan` shape, borrowing `ralph_review_render`'s), the live
   `escalate(story, pr, config, root)` and the `--escalate-review STORY [CONFIG] [ROOT]
-  [--pr PATH]` CLI. `review.max_rounds` (schema default **2**) is the budget;
+  [--pr PATH]` CLI. `review.max_rounds` (schema default **3**, #163) is the budget,
+  counted in reviews published; the last review escalates instead of being answered, so N
+  rounds buy N - 1 Implementation Agent responses and the default buys **two** (review 1 →
+  response 1 → review 2 → response 2 → review 3 → escalate);
   `WaitPolicy.from_config` carries it and `next_step(..., max_rounds=)` returns the new
   `ESCALATE` when a move is owed and the budget is spent, which ends the wait with exit
   **15**. GOTCHAS: (1) escalation is **one Story's** ending, never the loop's — the plan

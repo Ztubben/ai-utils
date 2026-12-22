@@ -381,7 +381,8 @@ models:
 review:
   wait_minutes: 60     # bounded negotiation window per tick (default: 60)
   poll_seconds: 30     # first poll; later polls back off, capped, in the window
-  max_rounds: 2        # rounds before the disagreement goes to a human (default: 2)
+  max_rounds: 3        # reviews before the disagreement goes to a human (default: 3,
+                       # which buys the Implementation Agent two responses)
 
 # The protected control plane: the parts of this repository that govern Ralph's
 # own review gate. A Story touching one is never completed on a model review

@@ -374,9 +374,48 @@ class WindowFromConfig(unittest.TestCase):
         self.assertEqual(policy.window_seconds, 300)
         self.assertEqual(policy.first_poll, 10)
 
-    def test_the_negotiation_gets_two_rounds_unless_configured_otherwise(self):
-        self.assertEqual(self.policy().max_rounds, 2)
-        self.assertEqual(self.policy("review:\n  max_rounds: 4\n").max_rounds, 4)
+    def test_the_negotiation_gets_three_rounds_unless_configured_otherwise(self):
+        self.assertEqual(self.policy().max_rounds, 3)
+        for explicit in (2, 4):
+            with self.subTest(max_rounds=explicit):
+                self.assertEqual(
+                    self.policy("review:\n  max_rounds: %d\n" % explicit).max_rounds,
+                    explicit)
+
+    def negotiate(self, heads):
+        """Each step the default budget allows while every review requests changes.
+
+        `heads` is the commit each round judges: a fix moves it, a dispute
+        leaves it where it was.
+        """
+        limit = self.policy().max_rounds
+        reviews, comments, steps = [], [], []
+
+        def step(head):
+            steps.append(ralph_review_wait.next_step(
+                pull_request(head=head, reviews=reviews), comments=comments,
+                max_rounds=limit))
+
+        for round_no, head in enumerate(heads, 1):
+            step(head)
+            reviews.append({"body": ralph_review.review_marker(head)})
+            comments.append({"body": ralph_review.result_record(
+                {"head": head, "round": round_no, "verdict": "request_changes",
+                 "findings": [{"id": "F-1", "blocking": True}]})})
+            step(head)
+            comments.append({"body": ralph_review.response_record(
+                {"head": head, "round": round_no, "dispositions": []})})
+        return steps
+
+    def test_the_default_buys_two_responses_before_a_human_is_asked(self):
+        # #163: a second review that narrows a finding is still answerable.
+        for how, heads in (("disputed", [HEAD] * 3),
+                           ("fixed", ["1" * 40, "2" * 40, "3" * 40])):
+            with self.subTest(how):
+                self.assertEqual(self.negotiate(heads), [
+                    ralph_review_wait.REVIEW, ralph_review_wait.RESPOND,
+                    ralph_review_wait.REVIEW, ralph_review_wait.RESPOND,
+                    ralph_review_wait.REVIEW, ralph_review_wait.ESCALATE])
 
     def test_a_round_limit_below_one_is_not_a_valid_config(self):
         path = os.path.join(self.tmp.name, "ralph.yml")
