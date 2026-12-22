@@ -12,17 +12,22 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ralph_config  # noqa: E402
 import ralph_handoff  # noqa: E402
 import ralph_review  # noqa: E402
+import ralph_review_criteria  # noqa: E402
 
 
 class ContextResult:
-    def __init__(self, ok, errors, text="", head=None, round_no=None):
+    def __init__(self, ok, errors, text="", head=None, round_no=None,
+                 mapping=""):
         self.ok = ok
         self.errors = errors
         self.text = text
         self.head = head
         self.round_no = round_no
+        # The Criteria Mapping as rendered in the bundle, for the pull request.
+        self.mapping = mapping
 
 
 def _section(body, heading):
@@ -106,7 +111,8 @@ the findings recorded above and inspect the fixes made for them:
 
 
 def build_context(story, pull_request, diff, guidance, domain_decisions,
-                  ci_status, round_no, history=None, for_role="review"):
+                  ci_status, round_no, history=None, for_role="review",
+                  mapping=""):
     """Build one deterministic Markdown review bundle from supplied evidence.
 
     Both roles read the same evidence, including the earlier rounds once there
@@ -163,6 +169,8 @@ def build_context(story, pull_request, diff, guidance, domain_decisions,
                   "create commits, push, or mutate GitHub.", ""]
     lines += [
         "## Acceptance Criteria", "", acceptance,
+        "", ralph_review_criteria.HEADING, "",
+        mapping.strip() or "(none recorded for this Story)",
         "", "## Base/Head Diff", "", "```diff", (diff or "").rstrip(), "```",
         "", "## Repository Guidance", "", evidence(guidance),
         "", "## Domain Language and Decisions", "", evidence(domain_decisions),
@@ -181,7 +189,8 @@ def build_context(story, pull_request, diff, guidance, domain_decisions,
         if for_role == "review":
             lines += ["## Scope of This Round", "",
                       LATER_ROUND_SCOPE % round_no, ""]
-    return ContextResult(True, [], "\n".join(lines), head=head, round_no=round_no)
+    return ContextResult(True, [], "\n".join(lines), head=head, round_no=round_no,
+                         mapping=mapping)
 
 
 # How the review path decodes everything it reads -- git and gh output, and the
@@ -325,23 +334,28 @@ def head_diff(pull_request, root):
 
 
 def bundle_for(story, pull_request, round_no, root, comments=None,
-               for_role="review"):
+               for_role="review", config=None):
     """Assemble one round's bundle from the checkout at *root*.
 
     Returns ``(ContextResult, diff)``: the round needs the same diff again to
     check a finding's source location against what was actually reviewed.
     ``comments`` are the Story's, carrying the recorded rounds a later review
-    adjudicates; round one has nothing to read there.
+    adjudicates; round one has nothing to read there.  ``config`` says where the
+    Evidence folder, and so the Criteria Mapping, is.
     """
     # Resolved once, so the bundle names the very commit its diff starts from.
     pull_request = at_own_change(pull_request, root)
     diff, changed = head_diff(pull_request, root)
+    mapping = ralph_review_criteria.collect(
+        story, _oid(pull_request, "head"), ralph_review_criteria.folder_of(config),
+        lambda args: _git(args, root),
+        lambda: (pull_request.get("url") or "").partition("/pull/")[0])
     guidance, domain = repository_evidence(root, changed)
     return build_context(story, pull_request, diff, guidance, domain,
                          pull_request.get("statusCheckRollup") or [],
                          round_no,
                          history=ralph_review.negotiation_history(comments),
-                         for_role=for_role), diff
+                         for_role=for_role, mapping=mapping), diff
 
 
 def _cmd_bundle(rest):
@@ -353,7 +367,14 @@ def _cmd_bundle(rest):
     root = os.path.abspath(rest[3] if len(rest) == 4 else os.getcwd())
     try:
         story, pr = _load(story_path), _load(pr_path)
-        result, _ = bundle_for(story, pr, int(raw_round), root)
+        config, config_path = None, os.path.join(root, ".ralph.yml")
+        if os.path.isfile(config_path):
+            validated = ralph_config.load_and_validate(config_path)
+            if not validated.ok:
+                raise ValueError("invalid .ralph.yml: %s"
+                                 % "; ".join(validated.errors))
+            config = validated.config
+        result, _ = bundle_for(story, pr, int(raw_round), root, config=config)
     except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write("ralph: could not assemble review context: %s\n" % exc)
         return 2

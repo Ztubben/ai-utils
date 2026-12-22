@@ -89,7 +89,27 @@ iteration begins.
    story's number. Tick the criterion once the files are committed. Do this even if the
    criterion says "attached to the PR": the orchestrator shows the folder on the pull
    request when it opens it, so never wait for a pull request or park the story over one.
-6. Every story is independently verifiable: the code you add must be reached and
+6. Record the story's **Criteria Mapping**: which check exercises each acceptance
+   criterion. Commit it as `criteria.yml` in the story's Evidence folder (item 5), before
+   you signal done:
+
+   ```yaml
+   criteria:            # numbered from 1, in the order of the checklist
+     1:
+       command: python3 -m unittest test.unit.test_greeting   # a targeted test run
+       ci: test                                 # the name of a CI check
+     2:
+       evidence: docs/evidence/42/run.txt       # a committed file, from the repository root
+     3:
+       bench: steps 2-3                         # HIL story only: Bench Test Procedure
+   ```
+
+   Every criterion needs an entry, with one or more of these keys; a value is text or a
+   list of texts. Name the narrowest check that fails when the behavior breaks, not the
+   whole suite. Use `bench:` only for what the physical bench alone can verify; it is
+   shown as pending bench verification. The orchestrator shows the mapping on the pull
+   request and to the Review Agent. It proves nothing by itself: CI and the bench do.
+7. Every story is independently verifiable: the code you add must be reached and
    exercised by a test, never orphaned.
 
 ## 2a. Bench-failed HIL rework

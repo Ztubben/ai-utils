@@ -113,7 +113,8 @@ tooling:
 
 # Where a Story's Evidence (screenshots, captured output) is committed on its own
 # branch. The orchestrator shows these files on the Story's pull request, so no
-# criterion has to ask for something to be attached there.
+# criterion has to ask for something to be attached there. `criteria.yml` in the
+# folder is the Criteria Mapping: which check exercises each acceptance criterion.
 evidence:
   folder: docs/evidence/{issue}/   # must contain {issue}; this is the default
 

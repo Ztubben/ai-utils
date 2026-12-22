@@ -1,0 +1,16 @@
+criteria:
+  1:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_criteria.py -k Mapping -k test_the_implementation_agent_is_told_how_to_record_it
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k CriteriaMappingFollowsTheHead
+  2:
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k CriteriaMappingFollowsTheHead
+      - python3 -m unittest discover -s test/unit -p test_review_criteria.py -k InTheBundle -k OnThePullRequest -k RoundRefreshesThePullRequest
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_review_criteria.py -k bench
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_review_criteria.py -k test_the_reviewer_judges_the_evidence_and_names_the_missing_case
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_review_criteria.py -k test_an_afk_story_names -k test_a_hil_bench_criterion -k test_an_older_story_has_no_mapping -k test_a_bundle_without_a_mapping
+    ci: test

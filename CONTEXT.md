@@ -43,6 +43,10 @@ _Avoid_: attachments, artifacts (use "Evidence")
 **Evidence folder**:
 Where one story's Evidence is committed: the `evidence.folder` pattern in `.ralph.yml`, default `docs/evidence/{issue}/`. One folder per story, inside the superproject. Missing or empty means the Story Pull Request has no Evidence section.
 
+**Criteria Mapping**:
+Which check exercises each acceptance criterion of one story: a verification command, a CI check, committed Evidence or, for a HIL story's bench-only criterion, the Bench Test Procedure, shown as pending bench verification. The Implementation Agent commits it as `criteria.yml` in the Evidence folder; the Story Pull Request and the review bundle show it as of the head under review. It guides the reviewer and makes gaps visible, and gates nothing: CI and the bench decide what has passed.
+_Avoid_: traceability matrix, coverage report
+
 **Reset-on-block**:
 When a Feature's story is demoted to `state:blocked`, its work stays where it already is — on its own story branch, which never reached the feature branch — and that branch is pushed so a human can reach it. The demotion comment on the issue must describe the failure and name the branch. Nothing is rewound and no sibling story is disturbed.
 
