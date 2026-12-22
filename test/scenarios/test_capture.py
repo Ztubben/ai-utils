@@ -1,7 +1,7 @@
 """Incident capture round-trips into a scenario world (#90, PRD #85).
 
 The source is a live scenario world left mid-incident: a Story whose review
-negotiation ran two rounds and escalated, so its open pull request carries
+negotiation ran its three default rounds and escalated, so its open pull request carries
 reviews, inline threads, replies, responses and statuses.  `ralph --capture`
 reads it through the fake `gh`; a second world loads the capture; and the Loop's
 *own* readers must see the same Story state in both, commit ids translated.
@@ -82,10 +82,10 @@ class CaptureRoundTrip(unittest.TestCase):
         (pr,) = captured["pulls"].values()
         self.assertEqual(captured["format"], "ralph-capture/v1")
         self.assertTrue(captured["issues"]["1"]["comments"])
-        self.assertEqual(len(pr["reviews"]), 2)
+        self.assertEqual(len(pr["reviews"]), 3)
         self.assertTrue(any(c["in_reply_to_id"] for c in pr["reviewComments"]))
         self.assertTrue(pr["comments"])
-        self.assertEqual(len(captured["git"]["commits"]), 2)
+        self.assertEqual(len(captured["git"]["commits"]), 3)
 
     def test_capture_makes_no_mutating_github_call(self):
         calls = [c for c in self.source.calls()[self.before:] if c["tool"] == "gh"]
@@ -98,7 +98,7 @@ class CaptureRoundTrip(unittest.TestCase):
         for view in (source, replay):
             view["reviewed_heads"].sort()
         self.assertEqual(replay["errors"], [])
-        self.assertEqual(replay["rounds_spent"], 2)
+        self.assertEqual(replay["rounds_spent"], 3)
         self.assertEqual(replay, source)
 
     def test_ralph_run_ticks_against_the_capture(self):
