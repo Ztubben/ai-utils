@@ -552,12 +552,32 @@ class TheHeadsConfigGoverns(unittest.TestCase):
                             "labels: ", "limits/max_attempts: ")
 
     def test_a_head_config_that_is_not_yaml_blocks(self):
-        for text in ("gating: [", "version: 2026-99-99\n"):
+        for text in ("gating: [", "version: 2026-99-99\n", "version: !!bool maybe\n",
+                     "version: !!timestamp yesterday\n", "version: !!int ''\n",
+                     "[" * 5000):
             with self.subTest(text=text):
                 self.doCleanups()
                 self.setUp()
                 self.assert_blocked(*self.complete(self.steps("test"), text),
                                     ".ralph.yml: invalid YAML")
+
+    def test_a_head_config_with_an_unprintable_or_non_string_key_blocks(self):
+        for key, named in (("1", "1: "), (r'"\0"', r"'\x00': "),
+                           (r'"\ud800"', r"'\ud800': ")):
+            with self.subTest(key=key):
+                self.doCleanups()
+                self.setUp()
+                text = self.steps("test")[:-1] + ", %s: 2}" % key
+                self.assert_blocked(*self.complete(self.steps("test"), text),
+                                    "invalid (" + named)
+
+    def test_an_unprintable_profile_key_blocks(self):
+        bad = json.loads(self.steps("test"))
+        bad["models"] = dict(
+            profiles=[dict(key="\0", provider="claude", model="m")],
+            defaults=dict(implementation="x", review="x"))
+        self.assert_blocked(*self.complete(self.steps("test"), json.dumps(bad)),
+                            r"(catalog: '\x00')")
 
     def test_a_missing_head_config_blocks(self):
         self.assert_blocked(*self.complete(self.steps("test"), None),
