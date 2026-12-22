@@ -152,8 +152,8 @@ def snapshot(raw_issues, prs, commits, stale_days, now):
         flags = []
 
         # Shape.
-        if not lint.ok:
-            flags.append({"check": "lint", "detail": lint.errors})
+        if lint.errors or lint.warnings:
+            flags.append({"check": "lint", "detail": lint.errors + lint.warnings})
 
         # A near-miss heading the linter reads as missing (e.g. lower-case).
         if (not lint.ok and re.search(r"^\s*#{1,6}\s+acceptance criteria\s*$",
