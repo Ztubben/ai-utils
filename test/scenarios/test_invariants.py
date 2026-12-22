@@ -114,6 +114,24 @@ class HandBuiltWorld(unittest.TestCase):
         violation, = self.watch.check()
         self.assertIn("limit 5", violation.detail)
 
+    def test_the_same_conflict_attempted_twice(self):
+        attempt = dict(phase="conflict", role="implementation", round=None)
+        self.log(base="b" * 40, **attempt)
+        self.log(base="c" * 40, **attempt)
+        self.assertEqual(self.red(), [])
+        self.log(base="b" * 40, **attempt)
+        violation, = self.watch.check()
+        self.assertEqual(violation.invariant, "one-attempt-per-conflict")
+        self.assertIn("attempted 2 times", violation.detail)
+
+    def test_a_conflict_allows_only_the_invocations_it_can_need(self):
+        self.log(phase="conflict", role="implementation", base="b" * 40, round=None)
+        for _ in range(3 + 2 * 2 + 2):
+            self.log(phase="iteration", role="implementation", head=None, round=None)
+        self.assertEqual(self.red(), [])
+        self.log(phase="iteration", role="implementation", head=None, round=None)
+        self.assertEqual(self.red(), ["invocation-limit"])
+
     def test_a_rewritten_branch(self):
         self.git("checkout", "-qb", "ralph/1-x")
         self.git("commit", "-q", "--allow-empty", "-m", "one")
