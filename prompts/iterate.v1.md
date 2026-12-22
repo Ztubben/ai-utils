@@ -101,9 +101,42 @@ commit at Feature completion time. Never rewrite history yourself — only add f
 
 ## 3. Gating
 
-Run the superproject's configured **gating** steps locally (`ralph --run-gating`),
-in order, fail-fast. Keep output low-verbosity. The story does **not** count until
-every gating step passes. If a step fails, fix and re-run — do not commit red.
+- During development, run only targeted tests that exercise the change. Include
+  the new or changed test modules and their direct neighbours.
+- Run the superproject's full configured gate locally with `ralph --run-gating`
+  once at the end, after targeted tests pass. Run the steps in order, fail-fast,
+  with low-verbosity output. If the gate fails, fix the problem and re-run the
+  failing tests first. When they pass, run the full gate once more. If it then
+  fails on something else, repeat that cycle until the gate is green. Every gating
+  step must pass for the story to count. Do not commit red.
+- If the full gate could exceed a single command's time limit, run it in the
+  background and redirect its output to a file: a temporary file outside the
+  checkout (`mktemp`), so it is never committed. Poll for its completion status or
+  process exit. Keep each wait shorter than the tool limit and read the result
+  as soon as it finishes. Never sleep for a fixed, guessed time.
+- Set an overall deadline before you start a background gate: twice its usual
+  duration, or one hour if you do not know it. The gate prints nothing while a step
+  runs, so an empty file alone does not mean it hangs. Past the deadline, stop the
+  gate and find the cause with targeted tests.
+- Never leave a gate running. Wait for it, or stop it, including its child
+  processes, before you hand off, signal done or exit.
+- Never run two full gates at once. To check for a pre-existing failure,
+  re-run only the failing tests on the base branch in a separate checkout.
+  `<base>` is the branch the story was cut from (section 1). Keep the worktree
+  detached and outside this checkout, and remove it whatever the result; a
+  leftover worktree that holds a branch blocks later checkouts of it:
+
+  ```sh
+  git fetch origin
+  git worktree add --detach <tmp-dir> origin/<base>
+  # re-run only the failing tests in <tmp-dir>
+  git worktree remove --force <tmp-dir>
+  ```
+
+- A pre-existing failure still makes the gate red. Fix it if the fix is small and
+  safe. Otherwise do not signal done: end with
+  `RALPH-NEEDS-HUMAN: <failing tests, and that they also fail on the base branch>`
+  (section 5).
 
 ## 4. Commit the Handoff
 
