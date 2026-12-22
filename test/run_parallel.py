@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -34,7 +35,7 @@ def has_class_fixtures(cls):
     return False
 
 
-def discover(tier):
+def discover(tier, destination):
     # The unit and scenario trees can contain modules with the same name.
     # This function runs in a separate interpreter for each tier.
     directory = str(TEST_DIR / tier)
@@ -58,20 +59,62 @@ def discover(tier):
             group = cls
         groups[group].append(case.id())
 
-    print(json.dumps(list(groups.values())))
+    if not groups:
+        print(f"test/run.sh: no tests found in {tier}", file=sys.stderr)
+        return 1
+
+    # A file, because importing the tests may print or warn on either stream.
+    Path(destination).write_text(json.dumps(list(groups.values())))
     return 0
+
+
+class Children:
+    """The running jobs, so an interrupt can stop them and start no more."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = set()
+        self.stopping = False
+
+    def start(self, command, env):
+        with self.lock:
+            if self.stopping:
+                raise OSError("interrupted before it started")
+            proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True,
+                                    errors="replace")
+            self.running.add(proc)
+            return proc
+
+    def finished(self, proc):
+        with self.lock:
+            self.running.discard(proc)
+
+    def stop(self):
+        with self.lock:
+            self.stopping = True
+            for proc in self.running:
+                proc.terminate()
+
+
+CHILDREN = Children()
 
 
 def run_job(command, env):
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="ralph-test-") as directory:
+    # A process a test left behind can still be writing here. That must not
+    # cost the gate this job's result, or any later one.
+    with tempfile.TemporaryDirectory(prefix="ralph-test-",
+                                     ignore_cleanup_errors=True) as directory:
         try:
-            result = subprocess.run(command, env=dict(env, TMPDIR=directory),
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace")
+            proc = CHILDREN.start(command, dict(env, TMPDIR=directory))
         except OSError as exc:
             return 1, str(exc), start, time.monotonic()
-    return result.returncode, result.stdout, start, time.monotonic()
+        try:
+            output, _ = proc.communicate()
+        finally:
+            CHILDREN.finished(proc)
+    return proc.returncode, output, start, time.monotonic()
 
 
 def python_jobs(tier):
@@ -80,13 +123,17 @@ def python_jobs(tier):
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(paths)
-    rc, output, _, _ = run_job([sys.executable, __file__, "--discover", tier], env)
-    if rc:
-        print(output, end="", file=sys.stderr)
-        return [], True
+    with tempfile.TemporaryDirectory(prefix="ralph-discover-") as directory:
+        found = Path(directory) / "tests.json"
+        rc, output, _, _ = run_job(
+            [sys.executable, __file__, "--discover", tier, str(found)], env)
+        if rc:
+            print(output, end="", file=sys.stderr)
+            return [], True
+        groups = json.loads(found.read_text())
 
     jobs = []
-    for names in json.loads(output):
+    for names in groups:
         command = [sys.executable, "-m", "unittest", "-q", *names]
         label = names[0] if len(names) == 1 else f"{names[0]} and {len(names) - 1} more"
         jobs.append((tier, label, command, env))
@@ -135,14 +182,20 @@ def main():
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {pool.submit(run_job, command, env): (tier, label)
                    for tier, label, command, env in jobs}
-        for future in as_completed(pending):
-            tier, label = pending[future]
-            rc, output, start, end = future.result()
-            durations[tier].append((start, end))
-            if rc:
-                failed = True
-                print(f"\n== {tier}: {label} failed (exit {rc}) ==", file=sys.stderr)
-                print(output, end="", file=sys.stderr, flush=True)
+        try:
+            for future in as_completed(pending):
+                tier, label = pending[future]
+                rc, output, start, end = future.result()
+                durations[tier].append((start, end))
+                if rc:
+                    failed = True
+                    print(f"\n== {tier}: {label} failed (exit {rc}) ==", file=sys.stderr)
+                    print(output, end="", file=sys.stderr, flush=True)
+        except KeyboardInterrupt:
+            # Leaving the pool waits for its jobs, so end them first.
+            pool.shutdown(wait=False, cancel_futures=True)
+            CHILDREN.stop()
+            raise
 
     for tier in tiers:
         if durations[tier]:
@@ -154,6 +207,10 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--discover":
-        sys.exit(discover(sys.argv[2]))
-    sys.exit(main())
+    if len(sys.argv) == 4 and sys.argv[1] == "--discover":
+        sys.exit(discover(*sys.argv[2:]))
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("test/run.sh: interrupted", file=sys.stderr)
+        sys.exit(130)

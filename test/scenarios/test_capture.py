@@ -50,8 +50,6 @@ class CaptureRoundTrip(unittest.TestCase):
     def setUpClass(cls):
         spec = harness.load("afk_happy_path")
         spec["agents"] = {"implementation": "cooperative", "review": "strict"}
-        # The source snapshot needs the whole negotiation from one Tick.
-        spec["config"]["review"]["wait_minutes"] = 0.5
         cls.source = harness.World(spec)
         tick = cls.source.tick()
         assert tick.returncode == 0, tick.stdout

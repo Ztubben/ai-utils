@@ -393,7 +393,7 @@ exec "%s.real" "$@"
         proc.wait()
         proc.stderr.close()
 
-    def until(self, condition, what, timeout=10):
+    def until(self, condition, what, timeout=30):
         deadline = time.time() + timeout
         while time.time() < deadline:
             if condition():
@@ -411,13 +411,15 @@ exec "%s.real" "$@"
                 for oid in self.renewed(path)]
 
     def test_a_heartbeat_keeps_a_claim_past_its_lease(self):
-        config = self.config(1)
+        # Long enough that a loaded machine cannot stall a renewal past it.
+        config = self.config(5)
         got = self.cli("--claim", "136", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
         taken = json.loads(self.world.git("show", "-s", "--format=%B", oid))
         proc, out = self.heartbeat("136", oid, config)
-        time.sleep(1.4)   # past the lease the Claim was taken with
+        self.until(lambda: time.time() > taken["expiry"] and len(self.renewed(out)) > 1,
+                   "the heartbeat renewed past the lease the Claim was taken with")
         self.assertIsNone(proc.poll(), proc.stderr.read() if proc.poll() else "")
         renewals = self.leases(out)
         self.assertGreater(len(renewals), 1, renewals)
@@ -435,8 +437,8 @@ exec "%s.real" "$@"
         self.assertIn(HOST + ":1", refused.stderr)
 
     def test_an_expired_claim_is_taken_over_and_the_old_holder_cannot_renew(self):
-        # Long enough that the reads below cannot themselves outlive the lease.
-        config = self.config(2)
+        # The reads below must not outlive the lease, however loaded the machine.
+        config = self.config(600)
         got = self.cli("--claim", "136", config)
         self.assertEqual(got.returncode, 0, got.stderr)
         oid = got.stdout.strip()
@@ -444,7 +446,11 @@ exec "%s.real" "$@"
         self.assertEqual(early.returncode, 2, early.stdout)
         self.assertIn(HOST + ":1", early.stderr)
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "136")
-        time.sleep(2.2)
+        # Swap in a short lease and let that one run out.
+        got = self.cli("--renew-claim", "136", oid, self.config(1))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        oid = got.stdout.strip()
+        time.sleep(1.1)
         # A crashed or suspended holder releases its issue within one lease: the
         # Claim no longer counts as held, and another Slot takes it over.
         self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.strip(), "")
@@ -462,9 +468,11 @@ exec "%s.real" "$@"
                       self.world.git("ls-remote", "origin", "refs/ralph/claims/136"))
 
     def test_simultaneous_takeovers_of_an_expired_claim_have_one_winner(self):
-        config = self.config(1)
-        self.assertEqual(self.cli("--claim", "136", config, slot="3").returncode, 0)
+        self.assertEqual(self.cli("--claim", "136", self.config(1), slot="3").returncode, 0)
         time.sleep(1.1)
+        # The winner's own lease must outlast the loser's attempt, or a delayed
+        # loser would rightly take that one over too.
+        config = self.config(600)
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = [pool.submit(self.cli, "--claim", "136", config, slot=slot, cwd=cwd)
                      for slot, cwd in (("1", self.world.checkout),
@@ -845,15 +853,18 @@ exit "$rc"
 
     def test_a_long_iteration_renews_its_claim_and_still_releases_it(self):
         # The lease the Slot reads is origin/main's, so the short one lands there.
-        self.world.merge_to_main(".ralph.yml", "concurrency:\n  claim_ttl: 1\n",
+        self.world.merge_to_main(".ralph.yml", "concurrency:\n  claim_ttl: 5\n",
                                  "a lease an iteration outlives")
         self.world.set_backlog([ready_story()])
         for provider in ("claude", "codex"):
             _write_exec(os.path.join(self.world.mockbin, provider), """#!/usr/bin/env bash
 cat >/dev/null
 lease() { git ls-remote origin "refs/ralph/claims/$RALPH_ITERATION_ISSUE" | cut -f1; }
-echo "lease-before=$(lease)" >> "$RALPH_LOG"
-sleep 1.4
+before="$(lease)"
+echo "lease-before=$before" >> "$RALPH_LOG"
+sleep 5.4
+# On a loaded machine the first renewal may land later than that.
+for _ in {1..100}; do [[ "$(lease)" != "$before" ]] && break; sleep 0.1; done
 echo "lease-after=$(lease)" >> "$RALPH_LOG"
 """)
         proc = self.world.tick()

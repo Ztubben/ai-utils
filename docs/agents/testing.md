@@ -213,3 +213,6 @@ for the code it touches. Add a new learning here, in the file that owns it.
   machine running the gate. A scenario that prepares a complete Negotiation
   Round sequence in a single Tick needs enough review-window time for its
   Git and fake GitHub calls when other tests run alongside it.
+  Likewise, give a Claim test a short lease only where the lease must expire,
+  and wait on the event rather than a fixed sleep. An empty Python tier fails
+  the gate, and an interrupt stops running jobs and exits 130.
