@@ -240,7 +240,7 @@ class TolerantDecoding(unittest.TestCase):
             try:
                 self.assertEqual(ralph_review_round._gh(["x"], root), "x\ufffd\ufffdy")
                 self.assertEqual(ralph_review_respond._gh(["x"], root), "x\ufffd\ufffdy")
-                self.assertEqual(ralph_review_respond.Checkout(root).head(), "x\ufffd\ufffdy")
+                self.assertEqual(ralph_review_respond.Checkout(root, "main").head(), "x\ufffd\ufffdy")
             finally:
                 os.environ["PATH"] = old
 

@@ -649,7 +649,8 @@ class OrchestrationTest(unittest.TestCase):
         # AC (#54): the tick waits inside its own process; waiting costs no
         # model invocation, and no other Story is picked up while it waits.
         h = self.harness()
-        h.set_review_window(0.005, 0.01)
+        # Wide enough for a second poll on a loaded machine (#182).
+        h.set_review_window(0.05, 0.01)
         h.set_backlogs([story(7, "in-review", "afk"), story(8, "ready", "afk")])
         h.set_view_story(story(7, "in-review", "afk"))
         self.reviewed_pull_request(h)

@@ -337,26 +337,23 @@ def conduct(story, pull_request, result, context, launch, publish, checkout):
 class Checkout:
     """The two git facts a response round needs, read from a real checkout.
 
-    With ``branch`` (the pull request's own head branch) the head is read from
-    that branch's ref, not from whatever the checkout has checked out: the
+    The head is read from the ref of ``branch`` (the pull request's own head
+    branch), not from whatever the checkout has checked out: the
     Implementation Agent may have committed in a separate worktree while the
     orchestration checkout sits on an unrelated branch, whose ``HEAD`` is then
     no evidence at all of what the Story's branch now holds.
     """
 
-    def __init__(self, root, branch=None):
+    def __init__(self, root, branch):
         self.root = root
         self.branch = branch
 
     def ref(self):
-        return "refs/heads/%s" % self.branch if self.branch else "HEAD"
+        return "refs/heads/%s" % self.branch
 
     def push_command(self, new_head):
-        """Publish *new_head* to the Story's branch -- by name when known."""
-        if self.branch:
-            return ["git", "push", "origin",
-                    "%s:%s" % (self.ref(), self.ref())]
-        return ["git", "push", "origin", "HEAD"]
+        """Publish *new_head* to the Story's branch, by name."""
+        return ["git", "push", "origin", "%s:%s" % (self.ref(), self.ref())]
 
     def _git(self, args):
         return subprocess.run(["git"] + args, cwd=self.root,

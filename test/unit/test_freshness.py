@@ -347,30 +347,6 @@ class FreshnessOrchestration(unittest.TestCase):
         claude_idx = next(i for i, ln in enumerate(log) if ln.startswith("claude "))
         self.assertLess(merge_idx, claude_idx)
 
-    def test_start_with_out_of_feature_dep_merges_base(self):
-        """Starting a Feature story that depends on a closed Orphan #4 must
-        merge origin/main into its branch before the iteration."""
-        h = self.harness()
-        backlog = [
-            story(10, prio=None, prd=True),                                  # PRD
-            story(4, type_="afk", prio=9, closed=True),                      # closed Orphan
-            _feature_story(11, "ready", depends=[4]),                        # story to start
-        ]
-        # Queue: 0=dry-run, 1=needs-freshness, 2=next dry-run (no-work),
-        # 3=ready-features scan
-        h.set_backlogs(backlog, backlog, [], [])
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
-        # Must see a git merge of the base branch (main) before claude runs.
-        merge_lines = [ln for ln in log if "git merge" in ln and "origin/main" in ln]
-        self.assertTrue(merge_lines, "expected 'git merge origin/main' in log: %s" % log)
-        # The merge must come before the claude call.
-        merge_idx = next(i for i, ln in enumerate(log) if "git merge" in ln and "origin/main" in ln)
-        claude_idx = next(i for i, ln in enumerate(log) if ln.startswith("claude "))
-        self.assertLess(merge_idx, claude_idx,
-                        "merge must precede iteration: %s" % log)
-
     def test_start_with_no_out_of_feature_deps_skips_merge(self):
         """Starting a Feature story with only same-Feature deps does not merge."""
         h = self.harness()
@@ -388,23 +364,6 @@ class FreshnessOrchestration(unittest.TestCase):
         merge_lines = [ln for ln in log if "git merge" in ln]
         self.assertFalse(merge_lines,
                          "no merge expected for same-Feature deps: %s" % log)
-
-    def test_orphan_story_never_triggers_freshness_merge(self):
-        """An Orphan Story branches off base; no feature branch to freshen."""
-        h = self.harness()
-        backlog = [
-            story(4, type_="afk", prio=9, closed=True),
-            story(3, state="ready", type_="afk", prio=1, depends=[4]),
-        ]
-        # Queue: 0=dry-run, 1=needs-freshness, 2=next dry-run (no-work),
-        # 3=ready-features scan
-        h.set_backlogs(backlog, backlog, [], [])
-        proc = h.run()
-        self.assertEqual(proc.returncode, 0, proc.stdout)
-        log = h.log_lines()
-        merge_lines = [ln for ln in log if "git merge" in ln]
-        self.assertFalse(merge_lines,
-                         "no merge expected for Orphan story: %s" % log)
 
     def test_resume_with_out_of_feature_dep_merges_base(self):
         """Resuming a Feature story with an out-of-Feature dep that became

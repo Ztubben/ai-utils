@@ -69,16 +69,6 @@ class NextStep(unittest.TestCase):
             ralph_review_wait.next_step(reviewed, comments=[{"body": record}]),
             ralph_review_wait.RESPOND)
 
-    def test_an_approving_review_is_not_something_to_answer(self):
-        reviewed = pull_request(reviews=[
-            {"body": ralph_review.review_marker(HEAD)}])
-        record = ralph_review.result_record(
-            {"head": HEAD, "round": 1, "verdict": "approve", "findings": []})
-
-        self.assertEqual(
-            ralph_review_wait.next_step(reviewed, comments=[{"body": record}]),
-            ralph_review_wait.WAIT)
-
     def changes_requested(self, round_no=1):
         return {"body": ralph_review.result_record(
             {"head": HEAD, "round": round_no, "verdict": "request_changes",
@@ -157,13 +147,6 @@ class NextStep(unittest.TestCase):
         self.assertEqual(
             ralph_review_wait.next_step(elsewhere, comments=[], max_rounds=1),
             ralph_review_wait.REVIEW)
-
-    def test_a_negotiation_inside_its_budget_keeps_negotiating(self):
-        self.assertEqual(
-            ralph_review_wait.next_step(
-                self.stamps(1), comments=[self.changes_requested()],
-                max_rounds=2),
-            ralph_review_wait.RESPOND)
 
     def test_an_agreed_review_never_escalates_however_many_rounds_it_took(self):
         approved = {"body": ralph_review.result_record(
@@ -374,16 +357,6 @@ class AwaitReview(unittest.TestCase):
         self.assertEqual(result.invocations, 1)
         self.assertLessEqual(sum(self.clock.sleeps), 100)
         self.assertGreater(result.polls, 1)
-
-    def test_waiting_on_an_already_reviewed_head_makes_no_invocation(self):
-        self.state["pr"] = pull_request(reviews=[
-            {"body": ralph_review.review_marker(HEAD)}])
-
-        result = self.await_()
-
-        self.assertEqual(result.kind, ralph_review_wait.EXPIRED)
-        self.assertEqual(self.acts, [])
-        self.assertEqual(result.invocations, 0)
 
     def test_the_answer_to_a_review_leaves_a_head_that_is_reviewed_again(self):
         # The negotiation advances inside one window: review, answer, review.

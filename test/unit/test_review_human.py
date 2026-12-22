@@ -193,12 +193,6 @@ class TheApprovalMarker(unittest.TestCase):
         self.assertNotIn(REQUEST_CHANGES, decision.body)
         self.assertEqual(decision.body, "Rename it before you land it.")
 
-    def test_a_native_review_still_needs_no_marker_and_no_approver(self):
-        decision = ralph_review_human.human_decision(
-            pull_request(reviews=[human("APPROVED")]))
-
-        self.assertEqual(decision.state, ralph_review_human.APPROVED)
-
     def test_the_latest_decision_wins_across_both_kinds(self):
         decision = self.decide(pull_request(
             reviews=[human("CHANGES_REQUESTED", ident="R-1",

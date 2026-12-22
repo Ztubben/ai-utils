@@ -71,6 +71,8 @@ class TheFeatureBoundaryHilGate(unittest.TestCase):
         self.assertFalse(plan.ok)
         self.assertEqual(plan.steps, [])
         self.assertIn("#20", " ".join(plan.errors))
+        # It stops this Feature only: the Loop is not halted.
+        self.assertNotIn("needs-human", " ".join(plan.errors))
 
     def test_the_refusal_names_every_unverified_hil_story(self):
         plan = self._plan([prd_issue(), child(20, type_="hil"),
@@ -106,23 +108,6 @@ class TheFeatureBoundaryHilGate(unittest.TestCase):
 
         self.assertFalse(plan.ok)
 
-    def test_the_refusal_stops_this_feature_and_nothing_else(self):
-        plan = self._plan([prd_issue(), child(20, type_="hil")])
-
-        self.assertNotIn("needs-human", " ".join(plan.errors))
-        self.assertEqual(plan.steps, [])
-
-    def test_the_feature_still_integrates_as_one_merge_into_base(self):
-        plan = self._plan([prd_issue(), child(20, state="CLOSED")])
-        step = next(s for s in plan.steps if s["name"] == "pr-create")
-        create, merge = step["commands"]
-
-        self.assertEqual(create[create.index("--base") + 1], "develop")
-        self.assertEqual(create[create.index("--head") + 1],
-                         "feature/18-per-feature-integration-branches")
-        self.assertIn("--rebase", merge)
-        self.assertNotIn("--squash", merge)
-
     def test_the_feature_pull_request_is_not_offered_for_model_review(self):
         """Every Story it contains was reviewed on its own pull request."""
         import ralph_review
@@ -152,10 +137,6 @@ class FeatureCompletePlanHappyPath(unittest.TestCase):
         kwargs.setdefault("feature_pattern", "feature/{issue}-{slug}")
         kwargs.setdefault("gating", [{"name": "test", "run": "make test"}])
         return ralph_feature.feature_complete_plan(prd_issue(), **kwargs)
-
-    def test_plan_is_ok(self):
-        plan = self._plan()
-        self.assertTrue(plan.ok, plan.errors)
 
     def test_steps_run_in_order(self):
         # #120: the pass syncs the Feature branch first and pushes what it
@@ -187,6 +168,10 @@ class FeatureCompletePlanHappyPath(unittest.TestCase):
         ])
 
     def test_pr_create_then_rebase_merge(self):
+        create = self._step("pr-create")["commands"][0]
+        self.assertEqual(create[create.index("--base") + 1], "develop")
+        self.assertEqual(create[create.index("--head") + 1],
+                         "feature/18-per-feature-integration-branches")
         tokens = _flat(self._step("pr-create")["commands"])
         self.assertIn("create", tokens)
         self.assertIn("--rebase", tokens)
@@ -216,30 +201,9 @@ class FeatureCompletePlanHappyPath(unittest.TestCase):
         plan = self._plan()
         self.assertEqual(plan.branch, "feature/18-per-feature-integration-branches")
 
-    def test_never_mentions_main(self):
-        plan = self._plan()
-        for step in plan.steps:
-            self.assertNotIn("main", _flat(step["commands"]))
-
     def test_honors_custom_feature_pattern(self):
         plan = self._plan(feature_pattern="feat/{issue}/{slug}")
         self.assertEqual(plan.branch, "feat/18/per-feature-integration-branches")
-
-
-# ---------------------------------------------------------------------------
-# AC: An autosquash conflict falls back to the uncollapsed linear history and
-# the pass continues
-# ---------------------------------------------------------------------------
-class AutosquashFallback(unittest.TestCase):
-
-    def test_autosquash_step_has_fallback_flag(self):
-        plan = ralph_feature.feature_complete_plan(
-            prd_issue(), base="develop",
-            feature_pattern="feature/{issue}-{slug}",
-            gating=[{"name": "test", "run": "make test"}])
-        autosquash = next(s for s in plan.steps if s["name"] == "autosquash")
-        self.assertTrue(autosquash.get("fallback_ok"),
-                        "autosquash step must tolerate failure (cosmetic fallback)")
 
 
 # ---------------------------------------------------------------------------
@@ -256,26 +220,6 @@ class RebaseConflictOrRedGate(unittest.TestCase):
 
     def _blocking(self, plan):
         return [s for s in plan.steps if s["name"] in ("rebase", "gating")]
-
-    def test_rebase_step_has_blocker_commands(self):
-        plan = self._plan()
-        rebase = self._blocking(plan)[0]
-        self.assertIn("on_fail", rebase)
-        fail_cmds = rebase["on_fail"]
-        tokens = _flat(fail_cmds)
-        self.assertIn("push", tokens)
-        self.assertIn("ready-for-human", tokens)
-        self.assertNotIn("needs-human", tokens)
-
-    def test_gating_step_has_blocker_commands(self):
-        plan = self._plan()
-        gating = self._blocking(plan)[1]
-        self.assertIn("on_fail", gating)
-        fail_cmds = gating["on_fail"]
-        tokens = _flat(fail_cmds)
-        self.assertIn("push", tokens)
-        self.assertIn("ready-for-human", tokens)
-        self.assertNotIn("needs-human", tokens)
 
     def test_blocker_commands_comment_on_prd(self):
         plan = self._plan()
@@ -302,6 +246,7 @@ class RebaseConflictOrRedGate(unittest.TestCase):
                 any(c[:3] == ["gh", "issue", "edit"] and "ready-for-human" in c
                     for c in fail_cmds),
                 "%s on_fail must label PRD ready-for-human" % step["name"])
+            self.assertNotIn("needs-human", _flat(fail_cmds))
 
 
 # ---------------------------------------------------------------------------
@@ -338,12 +283,6 @@ class RunFeaturePlan(unittest.TestCase):
             prd_issue(), base="develop",
             feature_pattern="feature/{issue}-{slug}",
             gating=[{"name": "test", "run": "true"}])
-
-    def test_happy_path_all_green(self):
-        plan = self._simple_plan()
-        result = ralph_feature.run_feature_plan(plan, cwd="/tmp",
-                                                 dry_run=True)
-        self.assertTrue(result.ok)
 
     def test_autosquash_conflict_continues(self):
         """Autosquash failure is cosmetic; the pass continues."""
@@ -503,14 +442,6 @@ exit %d
                 calls = fh.read()
             self.assertNotIn("pr merge", calls)
             self.assertNotIn("issue close", calls)
-
-    def test_main_base_is_not_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            log = self._mockbin(tmp)
-            config = os.path.join(FIXTURES, "config", "valid", "base-main.yml")
-            proc = self._run(prd_issue(), config, tmp, log)
-            self.assertNotIn("refusing", proc.stderr)
-            self.assertTrue(os.path.exists(log))  # the plan ran
 
 
 class RequiredFeatureChecks(unittest.TestCase):

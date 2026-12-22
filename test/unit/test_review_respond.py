@@ -556,17 +556,6 @@ with open("issue-comments.json", "w") as fh:
         self.assertEqual(remote_head, self._rev())
         self.assertNotEqual(remote_head, self.head)
 
-    def test_a_refused_response_never_reaches_the_remote(self):
-        self._agent(fix="amend")
-        self._gh()
-
-        self.run_respond()
-
-        remote_head = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=self.remote,
-            stdout=subprocess.PIPE, text=True).stdout.strip()
-        self.assertEqual(remote_head, self.head)
-
     def test_a_dispute_answers_in_the_thread_and_the_record_but_writes_no_commit(self):
         self._agent(fix="dispute")
         self._gh()
@@ -652,6 +641,10 @@ with open("issue-comments.json", "w") as fh:
         self.assertIn("append", proc.stderr)
         self.assertNotIn("replies", calls)
         self.assertNotIn("ralph-review-response:v1", calls)
+        # The rewritten commit never reached the remote.
+        self.assertEqual(subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.remote,
+            stdout=subprocess.PIPE, text=True).stdout.strip(), self.head)
         # Refused *and* remembered: it spends an Attempt on the Story (#100).
         self.assertIn("gh issue comment 55 --body " + ralph_failure.ATTEMPT_MARKER, calls)
 
@@ -789,12 +782,6 @@ class StoryInAWorktreeWhileTheCheckoutIsParked(unittest.TestCase):
             [checkout.push_command(self.reviewed)], cwd=self.repo)
         self.assertFalse(run.ok)
         self.assertEqual(self.remote_head(), self.reviewed)
-
-    def test_without_a_branch_the_parked_head_is_what_would_be_read(self):
-        # The old behaviour, kept only for a pull request read without its
-        # headRefName: it names exactly the hazard the branch-aware read removes.
-        self.assertEqual(ralph_review_respond.Checkout(self.repo).head(),
-                         self.parked)
 
     def test_completion_cleanup_deletes_the_remote_branch_despite_the_worktree(self):
         pr = {"number": 70, "headRefName": self.branch}
