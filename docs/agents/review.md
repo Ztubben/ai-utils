@@ -438,7 +438,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   without one carries nothing. The status goes first, because a record without its status
   would leave a head nobody reviews. (5) `own_patch` returns None for an empty or unreadable
   patch, and None equals nothing. (6) `protected_approval` lifts the control-plane hold only
-  for the paths listed in `protected`, and never stands in for the review half. (7) The round
+  for the paths listed in `protected`, only while an `APPROVED` arbitration of the head it
+  names is on record too (`gate_for` resolves it), and never stands in for the review half. (7) The round
   limit is counted by `rounds_disputed`, which restarts at an approving review or a human
   Approve; `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
   starts at the merge base (`at_own_change`), or a head that fell behind would show the base's
