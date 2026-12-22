@@ -554,6 +554,10 @@ def render_report(data):
             lines.append("- %s (#%s, %s): **%s**" % (run["id"], run["case"],
                                                      run["pairing"], run["status"]))
             lines += ["    " + line for text in run["detail"] for line in text.splitlines()]
+    disputed = [r for r in runs if r["status"] == COMPLETED and r["detail"]]
+    if disputed:
+        lines += ["", "## Completed without an approval", ""]
+        lines += ["- %s: %s" % (run["id"], "; ".join(run["detail"])) for run in disputed]
     lines += ["", "## Findings raised in round one", "",
               "Findings are matched to confirmed ones by path and wording. Judge the "
               "unconfirmed ones by hand: add those that hold to `confirmed_findings` in "

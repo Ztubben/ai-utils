@@ -13,6 +13,8 @@ not HITL) and `docs/adr/0001–0011`.
 - `skills/*/SKILL.md` — authoring skills shipped with the tool (e.g. `ralph-story`, which
   specializes `to-issues` to emit the canonical backlog shape). A skill's `examples/` hold
   well-formed sample issues that a test asserts stay canonical.
+- `replay/cases/*.yml` — historical Stories pinned for `ralph --replay` (opt-in; the gate only
+  checks their shape, `--check-cases` proves their checks).
 - `.ralph.yml.sample` — documented sample config that MUST validate (a test asserts it).
 - `test/run.sh` — the green gate. `test/unit/` = Python `unittest` (fixtures under `test/fixtures/`); `test/bats/` = bats orchestration (bats is **required**: `run.sh` fails fast without it, #86); `test/scenarios/` = the multi-Tick scenario tier (PRD #85), run when present -- read `docs/scenario-harness.md` before writing a scenario, profile or invariant, and reproduce a Loop bug as a red scenario before fixing it. `run.sh` ends by naming the tiers that ran.
 
@@ -62,5 +64,6 @@ Before changing a module, read its notes file; put a new learning in the file th
 - `docs/agents/tick.md` — `bin/ralph.sh`, Story Claims (`ralph_claim`), frozen tooling (Tooling Commit copies, pruning,
   Last-Known-Good and its fallback issue, PRD #145), the Superproject pointer check, `ralph --init`,
   schedulers, `ai-utils`' own deployment.
+- `docs/agents/replay.md` — `ralph --replay` (`ralph_replay`): cases, isolation, scoring, the report.
 - `docs/agents/testing.md` — tick harnesses, the scenario harness and its invariants,
   profiles and replays, incident capture, the terminology guard.

@@ -1,0 +1,14 @@
+criteria:
+  1:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_replay.py -k Selection -k ShippedCases -k test_the_agent_sees_the_criteria_and_base -k test_the_alternating_pairing
+      - bin/ralph --replay 173 190 194 --check-cases
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_replay.py -k test_both_reviewers_get_the_same_evidence -k test_the_saved_patch_goes_to_both_reviewers -k test_nothing_live_is_touched
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_replay.py -k test_a_story_is_implemented_reviewed_reworked_and_scored -k test_the_report_says_who_caught -k test_an_unusable_answer
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_replay.py -k test_a_story_is_implemented_reviewed_reworked_and_scored -k exhausted -k killed -k ctrl_c
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_replay.py
+    ci: test

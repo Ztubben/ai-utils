@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -81,10 +82,10 @@ if script.get("say"):
 if script.get("exhausted"):
     print("You've hit your session limit")
     sys.exit(1)
-def commit(text, message):
+def commit(text, message, *more):
     open("answer.txt", "w").write(text)
     git("add", "answer.txt")
-    git("commit", "-m", message)
+    git("commit", "--allow-empty", "-m", message, *more)
 if role == "implement":
     if script.get("handoff") and "HANDOFF-NOTE" not in prompt:
         done("HANDOFF-NOTE: half way")
@@ -93,7 +94,7 @@ if role == "implement":
 head = re.search(r"Exact head commit: (\w+)", prompt).group(1)
 round_no = int(re.search(r"Review round: (\d+)", prompt).group(1))
 if role == "respond":
-    commit("right\n", "fix [F-1]")
+    commit("right\n", "fix [F-1]", *(["--amend"] if script.get("rewrite") else []))
     done(json.dumps({"contract": "ralph-response/v1", "head": head, "round": round_no,
         "model": "x", "summary": "fixed", "dispositions": [
             {"id": "F-1", "disposition": "accepted", "note": "fixed"}]}))
@@ -102,7 +103,7 @@ finding = {"id": "F-1", "blocking": True, "category": "defect",
            "claim": script.get("claim", "The answer is wrong."), "evidence": "answer.txt",
            "requirement": "the answer is right", "verification": "read it",
            "location": {"path": "answer.txt", "line": 1}}
-raised = [finding] if wrong and not script.get("approve") else []
+raised = [finding] if wrong or script.get("stubborn") else []
 done(json.dumps({"contract": "ralph-review/v1", "head": head, "model": model,
     "round": round_no, "summary": "looked", "findings": raised,
     "verdict": "request_changes" if raised else "approve"}), script.get("usage", True))
@@ -335,6 +336,26 @@ class FullReplay(ReplayFixture):
         self.assertEqual([c["met"] for c in run["checks"]["before_review"]], [False])
         self.assertIsNone(run["checks"]["after_review"])
 
+    def test_a_story_still_disputed_at_the_round_limit_says_so(self):
+        self.script(model_opus__review={"stubborn": True})
+        report = self.replay("--pairing", "sol:opus")
+
+        run, = self.record()["runs"]
+        self.assertEqual(run["status"], "completed", run)
+        self.assertEqual([r["verdict"] for r in run["rounds"]], ["request_changes"] * 3)
+        self.assertEqual(run["rework_rounds"], 2)
+        self.assertEqual([c["met"] for c in run["checks"]["after_review"]], [True])
+        self.assertIn("still disputed after round 3", report)
+
+    def test_a_fix_that_rewrites_history_is_not_accepted(self):
+        self.script(model_sol__respond={"rewrite": True})
+        self.replay("--pairing", "sol:opus", code=1)
+
+        run, = self.record()["runs"]
+        self.assertNotEqual(run["status"], "completed")
+        self.assertEqual(run["rework_rounds"], 0)
+        self.assertIsNone(run["checks"]["after_review"])
+
     def test_the_saved_patch_goes_to_both_reviewers(self):
         self.replay("--pairing", "sol:opus")
         saved = os.path.join(self.out, self.record()["runs"][0]["patch"])
@@ -379,7 +400,59 @@ class FullReplay(ReplayFixture):
         self.assertIn("unavailable", row)
 
 
+    def test_ctrl_c_reports_what_ran_and_cleans_up(self):
+        self.script(model_sol__implement={"hang": True})
+        proc = subprocess.Popen(
+            [RALPH, "--replay", self.case, "--out", self.out, "--pairing", "sol:opus"],
+            cwd=self.repo, env=self.env(), text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not os.path.exists(os.path.join(self.fake, "hanging")):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        os.killpg(proc.pid, signal.SIGINT)
+        output, _ = proc.communicate(timeout=60)
+
+        self.assertEqual(proc.returncode, 130, output)
+        self.assertIn("interrupted", output)
+        self.assertEqual([r["status"] for r in self.record()["runs"]], ["interrupted"])
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("ralph-replay-work-")],
+                         [])
+
+
+class Scoring(ReplayFixture):
+    def test_a_check_that_hangs_is_stopped_and_not_met(self):
+        work = ralph_replay.Workspace(self.repo)
+        self.addCleanup(work.close)
+        with mock.patch.object(ralph_replay, "CHECK_TIMEOUT", 0.2):
+            result = work._run_check(self.repo, "sleep 60 & sleep 60")
+        self.assertEqual((result["met"], result["exit"]), (False, None))
+        self.assertIn("stopped after", result["output"])
+
+    def test_a_pinned_commit_this_clone_lacks_is_fetched_without_a_ref(self):
+        clone = os.path.join(self.tmp, "clone")
+        self.git("clone", "-q", "--no-local", "--single-branch", "--branch", "main",
+                 self.repo, clone)
+        refs = subprocess.check_output(["git", "for-each-ref"], cwd=clone)
+        self.assertEqual(ralph_replay.ensure_commits(clone, [self.base, self.reviewed]), [])
+        subprocess.check_call(["git", "cat-file", "-e", self.reviewed], cwd=clone)
+        self.assertEqual(subprocess.check_output(["git", "for-each-ref"], cwd=clone), refs)
+        missing, = ralph_replay.ensure_commits(clone, ["1" * 40])
+        self.assertIn("1" * 40, missing)
+
+
 class Selection(ReplayFixture):
+    def test_a_saved_patch_for_another_case_or_base_is_refused(self):
+        self.replay(*REVIEW_BOTH)
+        saved = os.path.join(self.out, self.record()["runs"][0]["patch"])
+        again = os.path.join(self.tmp, "again")
+        args = ("--out", again, "--review-only", "--patch", saved, "--review", "opus")
+        other = self.write_case(number=8)
+        self.assertIn("no --patch covers", self.ralph("--replay", other, *args, code=2))
+        moved = self.write_case(base=self.reference)
+        self.assertIn("another base", self.ralph("--replay", moved, *args, code=2))
+        self.assertFalse(os.path.exists(again))
+
     def test_an_unusable_selection_launches_nothing(self):
         for args, reason in (
                 (("--pairing", "sol:nobody"), "nobody"),
@@ -422,7 +495,10 @@ class ShippedCases(unittest.TestCase):
             self.assertTrue(case["checks"], name)
             self.assertNotIn("- [x]", case["story"]["body"])
             for finding in case["reviewed"]["confirmed_findings"]:
-                self.assertTrue(finding["match"], name)
+                # The wording of the finding that was confirmed must itself match.
+                raised = dict(finding, location={"path": finding["path"]})
+                self.assertEqual(ralph_replay.score_findings([finding], [raised])["missed"],
+                                 [], name)
 
     def test_the_prompt_keeps_the_agent_off_everything_live(self):
         with open(ralph_replay.PROMPT) as fh:
