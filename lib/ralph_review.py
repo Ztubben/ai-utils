@@ -146,10 +146,13 @@ def needs_review(pr, comments=None):
     time against the durable discussion the dispute added -- for the reviewer
     to withdraw or uphold its finding.  Counting answers against reviews bounds
     that: one answer buys exactly one re-review, so a model that only ever
-    disputes cannot spin the pull request through unlimited invocations.
+    disputes cannot spin the pull request through unlimited invocations.  A
+    review carried onto this head by a base update counts as one given here.
     """
     head = (pr or {}).get("headRefOid")
-    return rounds_reviewed(pr, head) <= rounds_answered(comments, head)
+    carried = bool((base_update(comments, head) or {}).get("review"))
+    return (rounds_reviewed(pr, head) + carried
+            <= rounds_answered(comments, head))
 
 
 def _record(template, payload):
@@ -263,6 +266,37 @@ def control_plane_held(comments, head):
     return False
 
 
+# Ralph merged the base into a pull request's head (#168, ADR-0011).  The record
+# says what of the old head's evidence still holds on the new one, and names the
+# head each piece was originally given on.
+BASE_UPDATE_TEMPLATE = "<!-- ralph-base-update:v1 head=%s -->"
+_BASE_UPDATE_PATTERN = re.compile(
+    r"<!--\s*ralph-base-update:v1\s+head=(\S+)\s*-->\s*```json\s*(.*?)```",
+    re.DOTALL)
+
+
+def base_update_record(payload):
+    """The Story comment recording one base update, keyed by the new head."""
+    return "%s\n\n```json\n%s\n```" % (
+        BASE_UPDATE_TEMPLATE % payload["head"],
+        json.dumps(payload, indent=2, sort_keys=True))
+
+
+def base_update(comments, head):
+    """The base update that produced *head*, or None."""
+    found = None
+    for comment in comments or []:
+        body = comment if isinstance(comment, str) else (comment or {}).get("body")
+        for recorded_head, payload in _BASE_UPDATE_PATTERN.findall(body or ""):
+            if recorded_head != head:
+                continue
+            try:
+                found = json.loads(payload)
+            except ValueError:
+                continue
+    return found
+
+
 def negotiation_history(comments):
     """Every recorded round of the negotiation, oldest first.
 
@@ -311,6 +345,29 @@ def rounds_spent(comments):
     review records nothing here and so never advances the count.
     """
     return len(story_rounds(comments))
+
+
+def rounds_disputed(comments):
+    """Rounds spent on the disagreement that is still open (#168).
+
+    What the round limit bounds.  An approving review or a human's Approve ends
+    a disagreement, so rounds before it are not charged to a later one: a Story
+    approved in its last round and then changed by a base update is owed a
+    review, not an escalation with nothing unsettled to escalate.
+    """
+    spent = 0
+    for comment in comments or []:
+        body = comment if isinstance(comment, str) else (comment or {}).get("body")
+        if any(record.get("decision") == "APPROVED"
+               for record in arbitrations([comment])):
+            spent = 0
+        for _head, _round, payload in _RESULT_PATTERN.findall(body or ""):
+            try:
+                verdict = json.loads(payload).get("verdict")
+            except ValueError:
+                continue
+            spent = spent + 1 if verdict == "request_changes" else 0
+    return spent
 
 
 def previous_findings(comments):

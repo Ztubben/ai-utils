@@ -150,3 +150,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`TickHarness.set_merged_story_pull_requests`, the scenario `seed_reviewed_story`). (4) Story comments are read through `ralph_review_round.story_comments`, which
   raises `RuntimeError` (not `CalledProcessError`) on a `gh` failure; `gather_inheritance`
   turns that into a named `story/#N` refusal so the Feature takes the blocker path (F-1).
+
+- **A Story completes only on a head that contains its base** (#168, ADR-0011). The check and
+  the merge that repairs it belong to the review window (`review.md`), just before
+  `ralph_review_complete.complete`; `complete` itself does not check again, and neither does
+  `--complete-story` by hand. The gap between check and merge is left to branch protection's
+  "Require branches to be up to date before merging". A Feature's inheritance needs nothing
+  extra: the updated head carries `ralph/model-review`, or an approval that `approval_for`
+  resolves through the base-update record.

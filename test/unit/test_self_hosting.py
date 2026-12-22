@@ -106,6 +106,20 @@ class CiPublishesTheCheckTheGateRequires(unittest.TestCase):
         for step in self.config["gating"]:
             self.assertIn(step["name"], job_names)
 
+    def test_a_hung_gating_job_is_stopped_long_before_githubs_default(self):
+        # #175: a job without a limit holds its runner for GitHub's 6 hours.
+        # A normal run takes 7-12 minutes, so the limit leaves room for a slow
+        # runner and still ends a hang within the hour.
+        for step in self.config["gating"]:
+            jobs = [job for doc in self.documents()
+                    for job_id, job in (doc.get("jobs") or {}).items()
+                    if (job.get("name") or job_id) == step["name"]]
+            self.assertTrue(jobs, step["name"])
+            for job in jobs:
+                self.assertIn("timeout-minutes", job)
+                self.assertGreaterEqual(job["timeout-minutes"], 20)
+                self.assertLessEqual(job["timeout-minutes"], 60)
+
     def test_ci_runs_on_pull_requests_targeting_the_base_branch(self):
         base = self.config["branching"]["base"]
         # `on` is YAML 1.1's boolean true, which is why this reads oddly.

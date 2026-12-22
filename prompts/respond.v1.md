@@ -57,7 +57,7 @@ finding does not hold, answer it with a **disputed** disposition instead of a ch
 
 Your dispute does not end the matter. Ralph sends the same commit back to a **fresh**
 Review Agent, which reads your evidence and either withdraws the finding or upholds it.
-Two rounds that settle nothing hand the disagreement to a human, who arbitrates from the
+A negotiation that spends its rounds settling nothing goes to a human, who arbitrates from the
 pull request — so make the argument to be read, not to win.
 
 ## Output

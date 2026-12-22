@@ -195,10 +195,14 @@ def approval_for(comments, head):
 
     Bound to the commit it approved: an approval of an earlier head says
     nothing about work pushed after it, and treating it as blanket permission
-    would let anything merge behind one click.
+    would let anything merge behind one click.  The one exception is a base
+    update that left the Story's own change identical (#168): its record on the
+    new head names the head the approval was given on.
     """
+    carried = (ralph_review.base_update(comments, head) or {}).get("approval")
     for record in ralph_review.arbitrations(comments):
-        if record.get("decision") == APPROVED and record.get("head") == head:
+        if (record.get("decision") == APPROVED
+                and record.get("head") in (head, carried or head)):
             return record
     return None
 

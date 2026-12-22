@@ -1,10 +1,10 @@
 """Hand a deadlocked negotiation to a human (#57).
 
-Two Negotiation Rounds that settle nothing are the end of what two models can
-usefully do to each other.  What happens then is deliberately narrow: *this*
-Story moves to `state:blocked` and a native GitHub review is requested from the
-configured human, with both sides' arguments summarized on the pull request so
-the human can arbitrate without reading the whole thread.
+A round budget (`review.max_rounds`) spent without settling is the end of what
+two models can usefully do to each other.  What happens then is deliberately
+narrow: *this* Story moves to `state:blocked` and a native GitHub review is
+requested from the configured human, with both sides' arguments summarized on
+the pull request so the human can arbitrate without reading the whole thread.
 
 It is emphatically not the global halt.  Unrelated Stories stay selectable, and
 whether the loop as a whole should stop remains the circuit breaker's decision,

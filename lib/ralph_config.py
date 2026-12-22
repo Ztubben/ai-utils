@@ -17,12 +17,6 @@ except ImportError:  # pragma: no cover - environment guard
     sys.stderr.write("ralph: PyYAML is required (pip install pyyaml)\n")
     raise
 
-try:
-    import jsonschema
-except ImportError:  # pragma: no cover - environment guard
-    sys.stderr.write("ralph: jsonschema is required (pip install jsonschema)\n")
-    raise
-
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SCHEMA = os.path.join(REPO_ROOT, "schema", "ralph.schema.json")
 
@@ -244,6 +238,14 @@ def validate_text(text, source, schema_path=DEFAULT_SCHEMA):
         return ValidationResult(False, ["%s: config is empty" % source])
     if not isinstance(data, dict):
         return ValidationResult(False, ["%s: top-level config must be a mapping" % source])
+
+    # Imported here, not at the top: it is most of a short CLI call's start-up,
+    # and most calls that import this module never validate a config (#175).
+    try:
+        import jsonschema
+    except ImportError:  # pragma: no cover - environment guard
+        sys.stderr.write("ralph: jsonschema is required (pip install jsonschema)\n")
+        raise
 
     schema = _load_schema(schema_path)
     validator = jsonschema.Draft7Validator(schema)
