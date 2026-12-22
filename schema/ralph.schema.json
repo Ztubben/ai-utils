@@ -13,7 +13,7 @@
       "minimum": 1
     },
     "gating": {
-      "description": "Ordered, named quality checks Ralph runs locally; a story is not green until all pass.",
+      "description": "Ordered, named quality checks Ralph runs locally; a story is not green until all pass. CI must publish a check under each step's name on every Story pull request; completion refuses a head missing one.",
       "type": "array",
       "minItems": 1,
       "items": {

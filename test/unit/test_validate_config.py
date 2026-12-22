@@ -76,6 +76,23 @@ class ValidConfigTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
                 self.assertIn(message, proc.stdout + proc.stderr)
 
+    def test_a_gating_step_may_not_take_the_review_contexts_name(self):
+        # #173: the model review would answer for that step's CI check.
+        import tempfile
+        import ralph_review_render
+        self.assertEqual(ralph_config.RESERVED_CHECK,
+                         ralph_review_render.CHECK_CONTEXT)
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml") as fh:
+            fh.write("version: 1\nnotify:\n  github: maintainer\ngating:\n"
+                     "  - name: test\n    run: 'true'\n"
+                     "  - name: %s\n    run: 'true'\n"
+                     % ralph_review_render.CHECK_CONTEXT)
+            fh.flush()
+            proc = subprocess.run([RALPH, "--check-config", fh.name],
+                                  text=True, capture_output=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("gating/1/name", proc.stderr)
+
     def test_minimal_config_is_valid(self):
         result = ralph_config.load_and_validate(valid("minimal.yml"))
         self.assertTrue(result.ok, result.errors)

@@ -92,7 +92,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   QUIT and TERM before `release_story_claim`, and its children (`--release-claim`, its
   `git push`) inherit the ignore, so a repeated Ctrl-C or TERM cannot strand a
   Claim. The Tick starts each unit in a background shell (`run_unit`) so Bash can
-  run the Tick's trap during `wait`. The trap records the first signal and sends
+  run the Tick's trap during `wait`. GOTCHA: that shell ends in an explicit `exit`
+  (`unit_shell`), because bash 5.1 reports 0 for a background function that returns
+  non-zero with an EXIT trap set; and it is a function, not a `{ ...; } &` group,
+  whose children would ignore SIGINT (#173). The trap records the first signal and sends
   TERM to the active unit's PID, including when the original signal targeted the
   Tick PID alone. The Tick waits through release before ending, skips the
   remaining passes, and exits 130 for INT, 131 for QUIT or 143 for TERM.
@@ -428,8 +431,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   after a clean `no-work` exit only, so with story work in the backlog a finished Feature never
   integrated. They still run *after* the loop, not before it: the queue-driven tick harnesses
   count `gh issue list` reads, and a pass at the start would shift every test's queue.
-  `ralph_feature.feature_complete_plan` (same issue) is now sync → autosquash → rebase → gating
-  → **push** → pr-create → prd-close → cleanup: it checks out `feature/...` hard-synced to
+  `ralph_feature.feature_complete_plan` (same issue) is now sync → autosquash → rebase → config
+  (#190, see `completion.md`) → gating → **push** → pr-create → prd-close → cleanup: it checks out `feature/...` hard-synced to
   origin whatever `HEAD` was, autosquashes and rebases onto **`origin/<base>`** (the local base
   is never fetched into), and pushes the gated branch `--force-with-lease` by full ref name
   before `gh pr create`, so what merges is what was gated. The blocker path pushes the same
@@ -479,7 +482,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   paths, `notify`), `.github/workflows/test.yml` (CI — the same `test/run.sh` the gating
   step runs, job named `test` so the check name matches the gating step name), and
   `main`'s branch protection. README's *Self-hosting* section carries the protection
-  settings as a reproducible `gh api` call. GOTCHAS: (1) `main` requires the `test` and
+  settings as a reproducible `gh api` call. The workflow also runs on pull requests into
+  `feature/**`: a Story pull request targets its Feature branch, and completion refuses a
+  head without the `test` check (#173). GOTCHAS: (1) `main` requires the `test` and
   `ralph/model-review` contexts but **no approving reviews** — Ralph opens its pull requests
   with the operator's own credential and cannot approve them, so a required approval would
   human-gate every AFK Story; the approvals that matter (protected path, deadlock, override)
