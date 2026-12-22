@@ -503,8 +503,8 @@ assign_story_models() {
 # to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
 # only a human Approve is missing: the Story stays In Review and the tick moves
 # on. RC_REVIEW_PARKED (23) when its base conflicts with it, or a red check's
-# repair published no fix (#228): the Story is on needs-human and the tick moves on. Any other non-zero leaves the Story In
-# Review for the next tick.
+# repair published no fix (#228): the Story is on needs-human and the tick moves
+# on. Any other non-zero leaves the Story In Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
 RC_REVIEW_COMPLETED=16
@@ -1415,8 +1415,9 @@ work_backlog() {
               ;;
             "$RC_REVIEW_BLOCKED")
               # A model that kept answering with nothing usable (#95), or CI that
-              # stayed red (#228), spent the Story's Attempts: it is state:blocked, like a deadlock,
-              # and the tick moves on -- the breaker decides for the loop.
+              # stayed red (#228), spent the Story's Attempts: it is
+              # state:blocked, like a deadlock, and the tick moves on -- the
+              # breaker decides for the loop.
               log "#$issue is blocked: its Attempts ran out on unusable model output or red CI"
               check_breaker
               n=$(( n + 1 ))
