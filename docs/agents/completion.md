@@ -117,6 +117,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   fallback. Only `branching` comes from the Tick's config. GOTCHA: a mock `git` that drives
   a completion pass must answer that `git show`.
 
+- **A stopped Feature completion says why** (#191): `run_feature_plan` returns a `Failure`
+  (what failed, plus its output's last `TAIL_LINES` lines, at most `TAIL_CHARS`
+  characters, control characters stripped). The CLI prints it under `BLOCKED:` for every
+  step that has one; only the `rebase` and `gating` blockers also put it on the PRD, via
+  `{failure}` in their `on_fail` comment. A failed `sync` stays off the PRD. The fence is
+  longer than any backtick run in the tail, and placeholders are filled in one pass, so
+  output is never read as Markdown or as a placeholder. Gating output is decoded with
+  `errors="replace"`: a step printing non-UTF-8 bytes used to crash the pass.
+
 - Feature PRs **inherit** their Stories' model reviews (#172, ADR-0010; this replaces
   #171's F-1 "missing review" triage). After the failing-check verdict and before
   the merge, `_checked_feature_pr` calls `gather_inheritance` (merged, Ralph-managed

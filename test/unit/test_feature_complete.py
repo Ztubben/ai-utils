@@ -384,7 +384,7 @@ class TheGatedBranchIsWhatMerges(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # #190: the rebased Feature head's `.ralph.yml` governs its gating and checks
 # ---------------------------------------------------------------------------
-class TheHeadsConfigGoverns(unittest.TestCase):
+class RealGitFeature(unittest.TestCase):
     """Real git, a logging `gh`: the pass starts on the base's checkout."""
 
     def git(self, *args):
@@ -427,6 +427,9 @@ class TheHeadsConfigGoverns(unittest.TestCase):
                 fh.write(text)
             self.git("add", ".ralph.yml")
         self.git("commit", "-q", "-m", "config")
+
+
+class TheHeadsConfigGoverns(RealGitFeature):
 
     def complete(self, base, head):
         """Run the pass; return (result, gating steps run, required checks)."""
@@ -522,6 +525,137 @@ class TheHeadsConfigGoverns(unittest.TestCase):
     def test_a_missing_head_config_blocks(self):
         self.assert_blocked(*self.complete(self.steps("test"), None),
                             ".ralph.yml")
+
+
+# ---------------------------------------------------------------------------
+# #191: a stopped pass says which step failed, and what it printed
+# ---------------------------------------------------------------------------
+class ABlockedPassSaysWhy(RealGitFeature):
+    """The real CLI on real git: what the tick prints, what the PRD is told."""
+
+    def publish(self, head, story=None, base_moves=None):
+        """A Feature branch on origin, optionally with the base moved on."""
+        self.commit_config(self.steps("base-only"))
+        self.git("push", "-q", "origin", "HEAD:main")
+        self.branch = ralph_feature.feature_complete_plan(prd_issue()).branch
+        self.git("switch", "-q", "-c", self.branch)
+        self.commit_config(head)
+        self.commit_files(story or {})
+        self.git("push", "-q", "origin", self.branch)
+        self.git("checkout", "-q", "--detach", "origin/main")
+        self.git("branch", "-q", "-D", self.branch)
+        self.commit_files(base_moves or {})
+        self.git("push", "-q", "origin", "HEAD:main")
+
+    def commit_files(self, files):
+        for name, text in files.items():
+            with open(os.path.join(self.repo, name), "w") as fh:
+                fh.write(text)
+            self.git("add", name)
+        if files:
+            self.git("commit", "-q", "-m", "files")
+
+    def run_cli(self):
+        """(exit code, what the tick prints, the gh calls)."""
+        prd = os.path.join(self.root, "prd.json")
+        with open(prd, "w") as fh:
+            json.dump(prd_issue(), fh)
+        proc = subprocess.run([RALPH, "--complete-feature", prd, ".ralph.yml"],
+                              cwd=self.repo, capture_output=True, text=True)
+        with open(self.calls) as fh:
+            return proc.returncode, proc.stderr, fh.read()
+
+    def gate(self, run, name="unit tests"):
+        self.publish(head_config(("lint", "echo lint-output"), (name, run)))
+        code, printed, calls = self.run_cli()
+        self.assertEqual(code, 1, printed)
+        self.assertIn("BLOCKED: feature completion at step 'gating'", printed)
+        self.assertIn("issue edit 18 --add-label ready-for-human", calls)
+        return printed, calls
+
+    def fenced(self, calls):
+        """The body of the comment's fence, found as Markdown finds it."""
+        lines = calls.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("```"))
+        fence = lines[start]
+        self.assertEqual(fence.strip("`"), "")
+        end = next(i for i in range(start + 1, len(lines))
+                   if set(lines[i].strip()) == {"`"}
+                   and len(lines[i].strip()) >= len(fence))
+        self.assertTrue(lines[end + 1].startswith("gh issue edit"), lines[end:])
+        return lines[start + 1:end]
+
+    def test_a_red_gate_names_the_step_and_shows_its_output(self):
+        printed, calls = self.gate("echo out-line; echo err-line >&2; exit 3")
+        for told in (printed, calls):
+            self.assertIn("unit tests", told)
+            self.assertIn("exit 3", told)
+            self.assertIn("out-line", told)
+            self.assertIn("err-line", told)
+            self.assertNotIn("lint-output", told)
+        self.assertEqual(self.fenced(calls), ["out-line", "err-line"])
+
+    def test_a_silent_failure_is_still_named(self):
+        printed, calls = self.gate("exit 1")
+        self.assertIn("unit tests", printed)
+        self.assertEqual(self.fenced(calls), ["(no output)"])
+
+    def test_the_output_is_bounded_to_its_tail(self):
+        printed, calls = self.gate("seq -f 'line-%g.' 1 5000; exit 1")
+        for told in (printed, calls):
+            self.assertIn("line-5000.", told)
+            self.assertNotIn("line-4900.", told)
+        printed, calls = self.reset_and_gate(
+            "head -c 500000 /dev/zero | tr '\\0' x; echo THE-END; exit 1")
+        for told in (printed, calls):
+            self.assertIn("THE-END", told)
+            self.assertLess(len(told), 10000)
+
+    def reset_and_gate(self, run, **kwargs):
+        self.doCleanups()
+        self.setUp()
+        return self.gate(run, **kwargs)
+
+    def test_the_output_cannot_break_out_of_the_fence(self):
+        printed, calls = self.gate(
+            "printf '```\\n# heading\\n`````\\n{errors} {failure}\\n'; exit 1")
+        self.assertEqual(self.fenced(calls),
+                         ["```", "# heading", "`````", "{errors} {failure}"])
+
+    def test_unprintable_output_still_reaches_the_prd(self):
+        printed, calls = self.gate(
+            "printf 'a\\000b\\377 \\033[31mred\\033[0m\\n'; exit 1",
+            name="un`it\n# x")
+        self.assertEqual(self.fenced(calls), ["ab\ufffd red"])
+        self.assertIn("`un'it # x`", calls)
+
+    def test_a_rebase_conflict_shows_the_conflicting_paths(self):
+        self.publish(self.steps("feature-gate"), story={"clash.txt": "story\n"},
+                     base_moves={"clash.txt": "base\n"})
+        code, printed, calls = self.run_cli()
+        self.assertEqual(code, 1, printed)
+        self.assertIn("BLOCKED: feature completion at step 'rebase'", printed)
+        self.assertIn("Merge conflict in clash.txt", printed)
+        self.assertIn("Merge conflict in clash.txt", "\n".join(self.fenced(calls)))
+
+    def test_a_failed_sync_names_the_command_and_tells_only_the_tick(self):
+        self.publish(self.steps("feature-gate"))
+        self.git("worktree", "add", "-q", "-b", self.branch,
+                 os.path.join(self.root, "held"), "origin/" + self.branch)
+        code, printed, calls = self.run_cli()
+        self.assertEqual(code, 1, printed)
+        self.assertIn("BLOCKED: feature completion at step 'sync'", printed)
+        self.assertIn("git checkout -q --no-track -B " + self.branch, printed)
+        self.assertIn(os.path.join(self.root, "held"), printed)
+        self.assertNotIn("issue comment", calls)
+        self.assertNotIn("issue edit", calls)
+
+    def test_an_invalid_head_config_is_named_to_the_tick_too(self):
+        self.publish("{}")
+        code, printed, calls = self.run_cli()
+        self.assertEqual(code, 1, printed)
+        self.assertIn("BLOCKED: feature completion at step 'config'", printed)
+        self.assertIn("gating", printed)
 
 
 # ---------------------------------------------------------------------------

@@ -150,6 +150,7 @@ def run_gating(steps, cwd=None):
         proc = subprocess.run(
             step["run"], shell=True, cwd=cwd,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            errors="replace",  # a step may print any bytes; its exit code decides
         )
         results.append(StepResult(step["name"], step["run"], proc.returncode, proc.stdout))
         if proc.returncode != 0:
