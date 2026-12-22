@@ -35,6 +35,11 @@ and stop — the `needs-human` circuit breaker is NOT tripped (independent featu
 don't poison each other). The same is true of the HIL refusal: it stops this
 Feature and nothing else.
 
+**A stopped pass says why (#191).** The step that failed hands back a `Failure`:
+what failed (the gating step, or the command) and the bounded tail of its output.
+The CLI prints it under `BLOCKED:`; a rebase or gating blocker also puts it on the
+PRD, fenced.
+
 The deterministic, host-testable seam mirrors AFK/HIL completion: a pure command
 *plan* (`feature_complete_plan`) returns the ordered steps without running
 anything, so the merge policy and main-safety guard are unit-testable.
@@ -43,6 +48,8 @@ wrapper (`ralph --complete-feature`) prints and sets exit codes.
 """
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 
@@ -59,6 +66,12 @@ DEFAULT_BASE = ralph_iterate.DEFAULT_BASE
 READY_FOR_HUMAN_LABEL = "ready-for-human"
 MODEL_REVIEW = ralph_review_complete.CHECK_CONTEXT
 CONFIG_FILE = ".ralph.yml"
+# How much of a failed step's output a report carries: whichever is less.
+TAIL_LINES = 30
+TAIL_CHARS = 3000
+NAME_CHARS = 200
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 class Plan:
@@ -70,12 +83,48 @@ class Plan:
         self.base = base
 
 
+def _printable(text):
+    """*text* without what a terminal acts on or an argv cannot carry (NUL)."""
+    return _CONTROL.sub("", _ANSI.sub("", text))
+
+
+class Failure:
+    """What failed, on one line, and the bounded tail of what it printed."""
+
+    def __init__(self, kind, name, output, returncode=None):
+        name = " ".join(_printable(name).split()).replace("`", "'")
+        self.what = "%s `%s` failed" % (kind, name[:NAME_CHARS])
+        if returncode is not None:
+            self.what += " (exit %d)" % returncode
+        lines = _printable(output or "").rstrip().split("\n")[-TAIL_LINES:]
+        self.tail = "\n".join(lines)[-TAIL_CHARS:] or "(no output)"
+
+    def markdown(self):
+        """For a comment. The fence outruns every backtick run in the tail, so
+        nothing printed can close it."""
+        longest = max(map(len, re.findall("`+", self.tail)), default=0)
+        fence = "`" * max(3, longest + 1)
+        return "%s. The end of its output:\n\n%s\n%s\n%s" % (
+            self.what, fence, self.tail, fence)
+
+    def text(self):
+        """For the tick's output, indented under its `BLOCKED:` line."""
+        return "  %s:\n%s\n" % (self.what, "\n".join(
+            "    " + line for line in self.tail.split("\n")))
+
+
+def _command_failure(args, output, returncode):
+    return Failure("command", shlex.join(args), output, returncode)
+
+
 class PlanResult:
-    def __init__(self, ok, failed_step=None, on_fail_ran=False, pending=False):
+    def __init__(self, ok, failed_step=None, on_fail_ran=False, pending=False,
+                 failure=None):
         self.ok = ok
         self.failed_step = failed_step
         self.on_fail_ran = on_fail_ran
         self.pending = pending
+        self.failure = failure  # a Failure, when a step's own output says why
 
 
 def unverified_hil_stories(prd, raw_backlog):
@@ -307,12 +356,14 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
 
     # Blocker commands: push the branch, comment on PRD, label ready-for-human.
     # These are shared by the rebase, config and gating failure paths.
-    def _blocker_commands(reason_placeholder):
+    # The runner fills `{failure}` with what failed and the tail of its output.
+    def _blocker_commands(reason_placeholder, detail=""):
         return [
             push,
             ["gh", "issue", "comment", str(prd_number),
              "--body", "Feature completion blocked: %s on `%s`. "
-             "Branch pushed as-is for human triage." % (reason_placeholder, branch)],
+             "Branch pushed as-is for human triage.%s"
+             % (reason_placeholder, branch, detail)],
             ["gh", "issue", "edit", str(prd_number),
              "--add-label", READY_FOR_HUMAN_LABEL],
         ]
@@ -349,7 +400,7 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
             "commands": [
                 ["git", "rebase", remote_base],
             ],
-            "on_fail": _blocker_commands("rebase conflict"),
+            "on_fail": _blocker_commands("rebase conflict", "\n\n{failure}"),
             "abort_on_fail": [
                 ["git", "rebase", "--abort"],
             ],
@@ -367,7 +418,7 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
         {
             "name": "gating",
             "commands": [],
-            "on_fail": _blocker_commands("gating failure"),
+            "on_fail": _blocker_commands("gating failure", "\n\n{failure}"),
         },
         # Step 4: publish what was gated, so that is what the PR merges (#120).
         # Without it the PR merged the remote branch as it was, and the
@@ -510,7 +561,10 @@ def _checked_feature_pr(plan, step, required, cwd):
             return PlanResult(True, pending=True)
         run([head if arg == "{head}" else arg for arg in step["commands"][1]])
         return PlanResult(True)
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError):
+    except subprocess.CalledProcessError as error:
+        return PlanResult(False, failed_step="pr-create", failure=_command_failure(
+            error.cmd, error.stderr or error.stdout, error.returncode))
+    except (OSError, ValueError, KeyError, TypeError):
         return PlanResult(False, failed_step="pr-create")
 
 
@@ -533,6 +587,7 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
     for step in plan.steps:
         name = step["name"]
         failed = name in inject_failures
+        failure = None
 
         if not dry_run and not failed:
             if name == "pr-create":
@@ -545,16 +600,24 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
                 config = head_config(plan.branch, cwd)
                 failed, errors = not config.ok, config.errors
                 gating = config.config.get("gating", [])
+                if failed:
+                    failure = Failure("config", CONFIG_FILE, "\n".join(errors))
             # Local gating and GitHub checks are independent requirements.
             elif name == "gating":
-                failed = not ralph_iterate.run_gating(gating, cwd=cwd).ok
+                red = ralph_iterate.run_gating(gating, cwd=cwd).failed
+                if red:
+                    failed = True
+                    failure = Failure("gating step", red.name, red.output,
+                                      red.returncode)
             else:
                 for args in step["commands"]:
                     proc = subprocess.run(
                         args, cwd=cwd,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, errors="replace")
                     if proc.returncode != 0:
                         failed = True
+                        failure = _command_failure(args, proc.stdout, proc.returncode)
                         break
 
         if failed:
@@ -573,12 +636,17 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
             if step.get("on_fail"):
                 on_fail_ran = True
                 if not dry_run:
+                    fills = {"{errors}": "; ".join(errors),
+                             "{failure}": failure.markdown() if failure else ""}
                     for args in step["on_fail"]:
-                        subprocess.run([arg.replace("{errors}", "; ".join(errors))
+                        # One pass, so a placeholder a step printed stays text.
+                        subprocess.run([re.sub(r"\{(?:errors|failure)\}",
+                                               lambda m: fills[m.group()], arg)
                                         for arg in args], cwd=cwd,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-            return PlanResult(False, failed_step=name, on_fail_ran=on_fail_ran)
+            return PlanResult(False, failed_step=name, on_fail_ran=on_fail_ran,
+                              failure=failure)
 
     return PlanResult(True)
 
@@ -639,6 +707,8 @@ def _cmd_complete(rest):
               % (prd["number"], plan.base))
         return 0
     sys.stderr.write("BLOCKED: feature completion at step '%s'\n" % run.failed_step)
+    if run.failure:
+        sys.stderr.write(run.failure.text())
     if run.on_fail_ran:
         sys.stderr.write("  branch pushed, PRD commented + labeled ready-for-human\n")
     return 1
