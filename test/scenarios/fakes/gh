@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import support
@@ -66,9 +67,10 @@ def _url(state, kind, number, anchor=""):
                                                  kind, number, anchor)
 
 
-def _git_remote(*args):
+def _git_remote(*args, env=None, input=None):
     remote = os.environ["SCENARIO_REMOTE"]
-    proc = subprocess.run(["git", "--git-dir", remote] + list(args),
+    proc = subprocess.run(["git", "--git-dir", remote] + list(args), input=input,
+                          env=dict(os.environ, **(env or {})),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     return proc.returncode, proc.stdout.strip()
 
@@ -158,8 +160,67 @@ def head_oid(pr):
     return _ref_oid(pr["headRefName"])
 
 
-def rollup(state, sha):
-    entries = [dict(check) for check in state["ci"]]
+def mergeable(pr):
+    """Whether GitHub could build this pull request's trial merge."""
+    if pr["state"] != "OPEN":
+        return "UNKNOWN"
+    rc, _ = _git_remote("merge-tree", "--write-tree", "--no-messages",
+                        _ref_oid(pr["baseRefName"]) or "", _ref_oid(pr["headRefName"]) or "")
+    return {0: "MERGEABLE", 1: "CONFLICTING"}.get(rc, "UNKNOWN")
+
+
+def ci_started(state, pr):
+    """The commits CI runs on, or ran on: GitHub starts none on a head that
+    conflicts with its base, and a run already started is not undone."""
+    started, head = state.setdefault("ci_heads", []), head_oid(pr)
+    if head and head not in started and mergeable(pr) != "CONFLICTING":
+        started.append(head)
+    return started
+
+
+def ci_pending(state, sha):
+    """Still running: `ci_pending_reads` reads of each new head come first."""
+    return state.get("ci_reads", {}).get(sha, 0) < state.get("ci_pending_reads", 0)
+
+
+def observe_ci(state, pr):
+    """Time passes once per `gh pr view` of an open head.
+
+    While its CI runs, the next of the world's `base_moves` (`{path: text}`)
+    lands on the pull request's base, one per head -- which is how a base moves
+    again *because* the Loop waited for CI on an updated head.
+    """
+    head = head_oid(pr)
+    if pr["state"] != "OPEN" or head not in ci_started(state, pr):
+        return
+    reads = state.setdefault("ci_reads", {})
+    reads[head] = reads.get(head, 0) + 1
+    if reads[head] == 1 and state.get("base_moves"):
+        move_base(pr["baseRefName"], state["base_moves"].pop(0))
+
+
+def move_base(branch, files):
+    """Another Story's change lands on *branch*, straight on the remote."""
+    old = _ref_oid(branch)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        _git_remote("read-tree", old, env=env)
+        for path, text in files.items():
+            _, blob = _git_remote("hash-object", "-w", "--stdin", input=text)
+            _git_remote("update-index", "--add", "--cacheinfo",
+                        "100644,%s,%s" % (blob, path), env=env)
+        _, tree = _git_remote("write-tree", env=env)
+    rc, new = _git_remote("commit-tree", tree, "-p", old, "-m", "another Story landed")
+    if rc != 0:
+        raise Unemulated("base move on %s" % branch)
+    _git_remote("update-ref", "refs/heads/%s" % branch, new, old)
+
+
+def rollup(state, sha, started=True):
+    entries = [dict(check) for check in state["ci"]] if started else []
+    if ci_pending(state, sha):
+        for entry in entries:
+            entry.update(status="IN_PROGRESS", conclusion=None)
     latest = {}
     for status in state["statuses"].get(sha or "", []):
         latest[status["context"]] = status
@@ -173,6 +234,13 @@ def rollup(state, sha):
 def pr_view(state, pr):
     head = head_oid(pr)
     base = pr.get("mergedBaseOid") or _ref_oid(pr["baseRefName"])
+    started = pr["state"] != "OPEN" or head in ci_started(state, pr)
+    if pr["state"] == "OPEN":
+        # GitHub reports the base as it was when the head last moved, not the
+        # base's current tip (seen on #215), so nothing may trust it to be.
+        if pr.get("seenHead") != head:
+            pr.update(seenHead=head, seenBase=base)
+        base = pr["seenBase"]
     return {"number": pr["number"], "title": pr["title"], "body": pr["body"],
             "state": pr["state"], "headRefName": pr["headRefName"],
             "baseRefName": pr["baseRefName"], "headRefOid": head,
@@ -180,7 +248,8 @@ def pr_view(state, pr):
             "author": {"login": OPERATOR},
             "comments": [comment_view(c) for c in pr["comments"]],
             "reviews": [review_view(r) for r in pr["reviews"]],
-            "statusCheckRollup": rollup(state, head),
+            "statusCheckRollup": rollup(state, head, started),
+            "mergeable": mergeable(pr),
             "createdAt": pr.get("createdAt"),
             "mergedAt": pr.get("mergedAt")}
 
@@ -316,7 +385,10 @@ def cmd_pr(state, args):
         return emit([select_fields(pr_view(state, p), opts["--json"]) for p in prs], opts)
     if sub == "view":
         (ref,), opts = parse(rest, ("--json", "--jq"))
-        return emit(select_fields(pr_view(state, get_pr(state, ref)), opts["--json"]), opts)
+        pr = get_pr(state, ref)
+        view = select_fields(pr_view(state, pr), opts["--json"])
+        observe_ci(state, pr)
+        return emit(view, opts)
     if sub == "create":
         _, opts = parse(rest, ("--base", "--head", "--title", "--body"))
         head, base = opts["--head"], opts["--base"]
@@ -334,6 +406,8 @@ def cmd_pr(state, args):
               "url": _url(state, "pull", number), "comments": [], "reviews": [],
               "reviewComments": [], "createdAt": _tick(state)}
         state["pulls"][str(number)] = pr
+        if state.get("conflict_on_create"):
+            move_base(base, state.pop("conflict_on_create"))
         return print(pr["url"])
     if sub == "edit":
         (ref,), opts = parse(rest, ("--title", "--body", "--base"),
@@ -384,6 +458,8 @@ def merge(state, pr, opts):
     rc, _ = _git_remote("merge-base", "--is-ancestor", base, head)
     if rc != 0:
         raise Unemulated("pr merge of a head that does not contain its base")
+    if state["ci"] and (head not in ci_started(state, pr) or ci_pending(state, head)):
+        raise Refused("the required checks have not passed on %s" % head)
     message = "%s (#%s)" % (pr["title"], pr["number"])
     if methods[0] == "--rebase":
         new = head

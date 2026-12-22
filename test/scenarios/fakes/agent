@@ -296,6 +296,16 @@ def implement_with_evidence(context):
         folder + "greeting.png": PIXEL, folder + "run.txt": b"hello\n"})
 
 
+def edit_shared(context):
+    """Change line 6 of a file the world already has, so a base that touches
+    the lines around it merges cleanly and still changes the Story's patch."""
+    run(["git", "fetch", "-q", "origin"])
+    lines = run(["git", "show", "origin/HEAD:shared.txt"]).splitlines()
+    lines[5] = "line 6, changed by the Story"
+    return implement_cooperatively(context, extra={
+        "shared.txt": ("\n".join(lines) + "\n").encode()})
+
+
 def hand_off_unchanged(context):
     """Hand off again and change nothing (#111).
 
@@ -369,6 +379,7 @@ PROFILES = {
     "strict": {"review": requesting_changes},
     "literal-noop": {"iteration": noop_iteration, "review": noop_review,
                      "response": noop_response, "arbitration": noop_arbitration},
+    "edit-shared": {"iteration": edit_shared},
     "evidence": {"iteration": implement_with_evidence},
     "needs-human": {"iteration": needs_a_human},
     "idle-handoff": {"iteration": hand_off_unchanged},
