@@ -35,6 +35,10 @@ and stop — the `needs-human` circuit breaker is NOT tripped (independent featu
 don't poison each other). The same is true of the HIL refusal: it stops this
 Feature and nothing else.
 
+**A Feature branch another worktree holds is skipped (#192)**, typically one the
+operator has checked out: the CLI names it on one line and leaves everything,
+the PRD included, as it was for a later Tick.
+
 **A stopped pass says why (#191).** The step that failed hands back a `Failure`:
 what failed (the gating step, or the command) and the bounded tail of its output.
 The CLI prints it under `BLOCKED:`; a rebase or gating blocker also puts it on the
@@ -568,6 +572,25 @@ def _checked_feature_pr(plan, step, required, cwd):
         return PlanResult(False, failed_step="pr-create")
 
 
+def branch_worktree(branch, cwd):
+    """The path of another worktree that holds *branch*, or None.
+
+    NUL-delimited, so git quotes no path. A list that cannot be read reports no
+    holder: git itself still refuses the checkout, and `sync` then says why.
+    """
+    proc = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=cwd,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        return None
+    here, path = os.path.realpath(cwd), None
+    for field in map(os.fsdecode, proc.stdout.split(b"\0")):
+        if field.startswith("worktree "):
+            path = field[len("worktree "):]
+        elif field == "branch refs/heads/" + branch and path != here:
+            return path
+    return None
+
+
 def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
     """Execute a feature completion plan step-by-step.
 
@@ -697,6 +720,16 @@ def _cmd_complete(rest):
         for err in plan.errors:
             sys.stderr.write("  - %s\n" % err)
         return 2
+
+    # git never lets two worktrees hold one branch, so `sync` could only fail
+    # (#192). Nothing is touched: the PRD stays eligible for a later Tick.
+    held_by = branch_worktree(plan.branch, os.getcwd())
+    if held_by is not None:
+        # As bytes: a path need not be valid in the terminal's encoding.
+        sys.stdout.buffer.write(os.fsencode(
+            "SKIPPED: Feature #%s for this tick; its branch %s is checked out "
+            "in another worktree: %s\n" % (prd["number"], plan.branch, held_by)))
+        return 0
 
     run = run_feature_plan(plan, cwd=os.getcwd())
     if run.pending:

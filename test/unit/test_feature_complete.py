@@ -530,8 +530,8 @@ class TheHeadsConfigGoverns(RealGitFeature):
 # ---------------------------------------------------------------------------
 # #191: a stopped pass says which step failed, and what it printed
 # ---------------------------------------------------------------------------
-class ABlockedPassSaysWhy(RealGitFeature):
-    """The real CLI on real git: what the tick prints, what the PRD is told."""
+class RealCliFeature(RealGitFeature):
+    """The real CLI on real git, against a published Feature branch."""
 
     def publish(self, head, story=None, base_moves=None):
         """A Feature branch on origin, optionally with the base moved on."""
@@ -557,13 +557,22 @@ class ABlockedPassSaysWhy(RealGitFeature):
 
     def run_cli(self):
         """(exit code, what the tick prints, the gh calls)."""
+        proc, calls = self.run_pass()
+        return proc.returncode, proc.stderr, calls
+
+    def run_pass(self):
         prd = os.path.join(self.root, "prd.json")
         with open(prd, "w") as fh:
             json.dump(prd_issue(), fh)
         proc = subprocess.run([RALPH, "--complete-feature", prd, ".ralph.yml"],
-                              cwd=self.repo, capture_output=True, text=True)
+                              cwd=self.repo, capture_output=True, text=True,
+                              errors="surrogateescape")
         with open(self.calls) as fh:
-            return proc.returncode, proc.stderr, fh.read()
+            return proc, fh.read()
+
+
+class ABlockedPassSaysWhy(RealCliFeature):
+    """What the tick prints, and what the PRD is told."""
 
     def gate(self, run, name="unit tests"):
         self.publish(head_config(("lint", "echo lint-output"), (name, run)))
@@ -639,14 +648,14 @@ class ABlockedPassSaysWhy(RealGitFeature):
         self.assertIn("Merge conflict in clash.txt", "\n".join(self.fenced(calls)))
 
     def test_a_failed_sync_names_the_command_and_tells_only_the_tick(self):
-        self.publish(self.steps("feature-gate"))
-        self.git("worktree", "add", "-q", "-b", self.branch,
-                 os.path.join(self.root, "held"), "origin/" + self.branch)
+        self.publish(self.steps("feature-gate"), story={"clash.txt": "story\n"})
+        with open(os.path.join(self.repo, "clash.txt"), "w") as fh:
+            fh.write("untracked, so git refuses to overwrite it\n")
         code, printed, calls = self.run_cli()
         self.assertEqual(code, 1, printed)
         self.assertIn("BLOCKED: feature completion at step 'sync'", printed)
         self.assertIn("git checkout -q --no-track -B " + self.branch, printed)
-        self.assertIn(os.path.join(self.root, "held"), printed)
+        self.assertIn("clash.txt", printed)
         self.assertNotIn("issue comment", calls)
         self.assertNotIn("issue edit", calls)
 
@@ -656,6 +665,55 @@ class ABlockedPassSaysWhy(RealGitFeature):
         self.assertEqual(code, 1, printed)
         self.assertIn("BLOCKED: feature completion at step 'config'", printed)
         self.assertIn("gating", printed)
+
+
+# ---------------------------------------------------------------------------
+# #192: a Feature branch another worktree holds is skipped, not failed
+# ---------------------------------------------------------------------------
+class AFeatureBranchHeldByAnotherWorktree(RealCliFeature):
+    """Real git: the operator has the Feature branch checked out elsewhere."""
+
+    def refs(self):
+        return (self.git("for-each-ref"), self.git("ls-remote", "origin"),
+                self.git("rev-parse", "HEAD"))
+
+    def test_it_is_skipped_untouched_until_the_branch_is_released(self):
+        for name in ("held", "with  two spaces", "it's \"quoted\" \\ \t\u00e5",
+                     os.fsdecode(b"not-utf8-\xff")):
+            with self.subTest(name=name):
+                self.doCleanups()
+                self.setUp()
+                # Red, so that reaching the gate shows as a blocker below.
+                self.publish(head_config(("gate", "exit 1")))
+                held = os.path.join(os.path.realpath(self.root), name)
+                self.git("worktree", "add", "-q", "-b", self.branch, held,
+                         "origin/" + self.branch)
+                # Origin moves on: a fetch by the skipped pass would show.
+                self.git("push", "-q", self.git("remote", "get-url", "origin"),
+                         "HEAD:refs/heads/later")
+                before = self.refs()
+                self.assertNotIn("origin/later", before[0])
+
+                proc, calls = self.run_pass()
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                line, = [l for l in proc.stdout.split("\n") if "SKIPPED" in l]
+                for told in ("#18", self.branch, held):
+                    self.assertIn(told, line)
+                self.assertNotIn("BLOCKED", proc.stderr)
+                self.assertEqual(self.refs(), before)
+                self.assertNotIn("gh issue comment", calls)
+                self.assertNotIn("gh issue edit", calls)
+                self.assertNotIn("gh pr", calls)
+
+                self.git("-C", held, "checkout", "-q", "--detach")
+                proc, _ = self.run_pass()
+                self.assertIn("at step 'gating'", proc.stderr)
+
+    def test_the_passes_own_checkout_of_the_branch_is_not_a_holder(self):
+        self.publish(head_config(("gate", "exit 1")))
+        self.git("checkout", "-q", self.branch)
+        code, printed, _ = self.run_cli()
+        self.assertIn("at step 'gating'", printed)
 
 
 # ---------------------------------------------------------------------------
