@@ -92,9 +92,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   QUIT and TERM before `release_story_claim`, and its children (`--release-claim`, its
   `git push`) inherit the ignore, so a repeated Ctrl-C or TERM cannot strand a
   Claim. The Tick starts each unit in a background shell (`run_unit`) so Bash can
-  run the Tick's trap during `wait`. GOTCHA: that shell ends in an explicit `exit`,
-  because bash 5.1 reports 0 for a background function that returns non-zero with
-  an EXIT trap set (#173). The trap records the first signal and sends
+  run the Tick's trap during `wait`. GOTCHA: that shell ends in an explicit `exit`
+  (`unit_shell`), because bash 5.1 reports 0 for a background function that returns
+  non-zero with an EXIT trap set; and it is a function, not a `{ ...; } &` group,
+  whose children would ignore SIGINT (#173). The trap records the first signal and sends
   TERM to the active unit's PID, including when the original signal targeted the
   Tick PID alone. The Tick waits through release before ending, skips the
   remaining passes, and exits 130 for INT, 131 for QUIT or 143 for TERM.
