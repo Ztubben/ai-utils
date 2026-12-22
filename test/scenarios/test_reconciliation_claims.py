@@ -6,14 +6,18 @@ import unittest
 import harness
 import invariants
 import ralph_review
+import yaml
 
 
-def seed_reviewed_story(world, story=1, feature='feature/10-greeting-feature'):
+def seed_reviewed_story(world, story=1, feature='feature/10-greeting-feature',
+                        head_gating=None):
     """Story #1 already merged into its Feature through a reviewed pull request.
 
     The Feature pull request inherits that review (#172), so a Feature world
     needs the Story pull request it inherits from: its head reviewed, and the
-    Feature branch carrying exactly its change.
+    Feature branch carrying exactly its change. *head_gating* makes the Story
+    replace `.ralph.yml`'s gating steps too, so the Feature's differ from the
+    base's (#190).
     """
     def git(*args):
         return subprocess.run(['git'] + list(args), cwd=world.checkout, env=world.env,
@@ -23,6 +27,11 @@ def seed_reviewed_story(world, story=1, feature='feature/10-greeting-feature'):
     git('checkout', '-q', '-b', branch)
     with open('%s/greeting.txt' % world.checkout, 'w') as fh:
         fh.write('hello\n')
+    if head_gating is not None:
+        with open('%s/.ralph.yml' % world.checkout, 'w') as fh:
+            yaml.safe_dump(dict(world.spec['config'], gating=head_gating), fh,
+                           sort_keys=False)
+        git('add', '.ralph.yml')
     git('add', 'greeting.txt')
     git('commit', '-q', '-m', 'feat: greeting')
     head = git('rev-parse', 'HEAD')
@@ -51,7 +60,7 @@ def seed_reviewed_story(world, story=1, feature='feature/10-greeting-feature'):
 
 
 class ReconciliationClaims(unittest.TestCase):
-    def world(self, feature=False, blocker=False):
+    def world(self, feature=False, blocker=False, head_gating=None):
         spec = harness.load('afk_happy_path')
         spec.pop('matrix', None)
         spec['slots'] = ['1', '2']
@@ -68,7 +77,7 @@ class ReconciliationClaims(unittest.TestCase):
         world = harness.World(spec)
         self.addCleanup(world.cleanup)
         if feature:
-            seed_reviewed_story(world)
+            seed_reviewed_story(world, head_gating=head_gating)
         else:
             proc = world.tick()
             self.assertEqual(proc.returncode, 0, proc.stdout)
