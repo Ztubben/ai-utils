@@ -747,6 +747,41 @@ class CliAwaitReview(unittest.TestCase):
         # so it fails -- and the Story is complete regardless.
         self.assertIn("could not delete the story branch", proc.stderr)
 
+    def test_a_head_held_for_a_human_exits_with_its_own_code(self):
+        # #195. This temp dir is no git repository, so the reviewed diff cannot
+        # be read and the control-plane rule fails closed: the head is protected.
+        head = "a" * 40
+        marked = ralph_review.MANAGED_PR_MARKER + "\n\nRefs #54\n"
+        with open(os.path.join(self.root, ".ralph.yml"), "a") as fh:
+            fh.write("control_plane:\n  protected:\n    - prompts/**\n")
+        self._gh([{"number": 70, "body": marked}],
+                 {"number": 70, "body": marked, "state": "OPEN",
+                  "headRefOid": head, "baseRefOid": "b" * 40,
+                  "reviews": [], "comments": [], "statusCheckRollup": [
+                      {"name": "t", "status": "COMPLETED",
+                       "conclusion": "SUCCESS"},
+                      {"context": "ralph/model-review", "state": "SUCCESS"}]})
+        self._write("comments.json", json.dumps({"comments": [
+            {"body": ralph_review.control_plane_hold_record(
+                head, ["prompts/review.v1.md"])}]}))
+        path = os.path.join(self.root, "gh")
+        with open(path) as fh:
+            script = fh.read()
+        with open(path, "w") as fh:
+            fh.write(script.replace(
+                "exit 0\n", 'if [[ "$1 $2" == "issue view" ]]; then '
+                'cat "%s/comments.json"; fi\nexit 0\n' % self.root))
+        self._provider_that_must_not_run()
+
+        proc, calls = self.run_await()
+
+        self.assertEqual(proc.returncode, ralph_review_wait.EXIT_HELD,
+                         proc.stdout + proc.stderr)
+        self.assertIn("held for a human approval", proc.stdout)
+        self.assertEqual(calls.count("gh pr view"), 1)
+        self.assertNotIn("gh pr comment", calls)
+        self.assertNotIn("LAUNCHED", calls)
+
     def test_nothing_to_negotiate_ends_the_wait_at_once(self):
         self._gh([{"number": 12, "body": "a human pull request"}], {})
         self._provider_that_must_not_run()

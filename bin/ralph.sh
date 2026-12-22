@@ -500,12 +500,14 @@ assign_story_models() {
 # Returns RC_REVIEW_WINDOW (14) when the window closed: the caller owes a
 # Handoff. RC_REVIEW_ESCALATED (15) when the round budget ran out with the two
 # models still disagreeing: that Story is now state:blocked with a human asked
-# to arbitrate, and the tick moves on to other work. Any other non-zero leaves
-# the Story In Review for the next tick.
+# to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
+# only a human Approve is missing: the Story stays In Review and the tick moves
+# on. Any other non-zero leaves the Story In Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
 RC_REVIEW_COMPLETED=16
 RC_REVIEW_BLOCKED=19
+RC_REVIEW_HELD=22
 await_review() {
   local issue="$1" story_file rc=0
   story_file="$(mktemp)"
@@ -1415,6 +1417,16 @@ work_backlog() {
               log "#$issue is blocked: its model produced nothing usable until its Attempts ran out"
               check_breaker
               n=$(( n + 1 ))
+              continue
+              ;;
+            "$RC_REVIEW_HELD")
+              # Only a person's Approve is missing (#195), so no Handoff is due
+              # and no Slot waits. The Story stays In Review, where resume-first
+              # would pick it again: skip it for the rest of this tick. That
+              # bounds the loop, so it costs none of RALPH_MAX_ITERATIONS --
+              # Stories held for days must not starve the ready ones.
+              log "#$issue is held for a human approval; it stays in review and the tick works on"
+              skipped="$skipped $issue"
               continue
               ;;
             "$RC_REVIEW_ESCALATED")

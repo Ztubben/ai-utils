@@ -222,6 +222,12 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Git and fake GitHub calls when other tests run alongside it.
   An empty Python tier fails the gate, and an interrupt stops running jobs and
   exits 130.
+  GOTCHA (#195): start a background gate with SIGINT and SIGQUIT at their
+  defaults. A job started with `&` from a non-interactive shell ignores both,
+  every child inherits that, and the interrupt tests in `test_gate`,
+  `test_reclaim` and `test_reclaim_safety` fail. A fake that hangs until it is
+  interrupted must `exec sleep`: Bash looping over short sleeps swallows a SIGINT
+  that lands just as a sleep ends, so it hangs now and then under load.
 - Harness barriers (#180) use `test/scenarios/fakes/support.py`'s `wait_until`
   with a monotonic deadline; `SCENARIO_WAIT_TIMEOUT` bounds fake resume waits
   (default 300 seconds). A harness pause names its Slot and requested pause

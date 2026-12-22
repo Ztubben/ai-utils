@@ -987,6 +987,34 @@ class OrchestrationTest(unittest.TestCase):
         # Nothing is blocked: the negotiation is over, not broken.
         self.assertFalse(any("state:blocked" in ln for ln in log), log)
 
+    def test_a_story_held_for_a_human_lets_the_tick_work_on(self):
+        # AC (#195): waiting on a person holds no Slot. The Story keeps its
+        # state and gets no Handoff; the same tick starts unrelated ready work.
+        h = self.harness()
+        h.set_review_window(0.005, 0.01)
+        with open(os.path.join(h.tmp, ".ralph.yml"), "a") as fh:
+            fh.write("control_plane:\n  protected:\n    - prompts/**\n")
+        with open(os.path.join(h.queue, "changed.txt"), "w") as fh:
+            fh.write("prompts/review.v1.md\n")
+        backlog = [story(7, "in-review", "afk"), story(8, "ready", "afk")]
+        # Still In Review on the next selection: only the tick's own skip list
+        # keeps resume-first from picking it again.
+        h.set_backlogs(backlog, backlog, [], [], [])
+        h.set_view_stories(*backlog)
+        self.approved_pull_request(h)
+
+        proc = h.run()
+
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        log = h.log_lines()
+        self.assertIn("#7 is held for a human approval", proc.stdout)
+        self.assertFalse(any("issue edit 7" in ln for ln in log), log)
+        self.assertFalse(any("issue comment 7" in ln and "handoff" in ln.lower()
+                             for ln in log), log)
+        launched = h.agent_calls()
+        self.assertEqual(len(launched), 1, log)
+        self.assertIn("issue=8", launched[0])
+
     def test_a_human_approval_lets_a_protected_change_complete(self):
         h = self.harness()
         h.set_review_window(0.005, 0.01)

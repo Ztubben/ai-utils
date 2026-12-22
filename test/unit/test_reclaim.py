@@ -151,9 +151,12 @@ class TickOnGit(unittest.TestCase):
                         "#!/usr/bin/env bash\ncat >/dev/null\n" + script)
 
     def held_agents(self):
-        """Agents that say they started, then work until they are stopped."""
+        """Agents that say they started, then work until they are stopped.
+
+        `exec`, not a loop of short sleeps: Bash swallows a SIGINT that lands
+        just as its child exits normally, and the loop then never ends."""
         self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
-while :; do sleep 0.05; done
+exec sleep 600
 """)
 
     def working_agents(self):
@@ -424,7 +427,7 @@ exec "%s" "$@"
 if [[ "$1 $2 $3" == "issue view 11" ]] \\
    && git ls-remote origin refs/ralph/claims/10 | grep -q .; then
   echo reconciling >> "$RALPH_LOG"
-  while :; do sleep 0.05; done
+  exec sleep 600  # not a loop of sleeps: see `held_agents`
 fi
 exec "%s.real" "$@"
 """ % gh)

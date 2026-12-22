@@ -254,11 +254,11 @@ class TheReviewWindowOverAProtectedPath(unittest.TestCase):
     def test_a_ready_protected_change_asks_the_human_instead_of_completing(self):
         self.assertEqual(self.step(), ralph_review_wait.HOLD)
 
-    def test_the_notice_is_asked_for_once_and_then_simply_waited_on(self):
+    def test_the_notice_is_asked_for_once_and_then_the_head_is_held(self):
         held = [{"body": ralph_review.control_plane_hold_record(
             HEAD, ["prompts/review.v1.md"])}]
 
-        self.assertEqual(self.step(comments=held), ralph_review_wait.WAIT)
+        self.assertEqual(self.step(comments=held), ralph_review_wait.HELD)
 
     def test_the_human_approval_completes_it(self):
         self.assertEqual(self.step(comments=human_approval()),
@@ -267,6 +267,94 @@ class TheReviewWindowOverAProtectedPath(unittest.TestCase):
     def test_an_unprotected_change_completes_without_a_human(self):
         self.assertEqual(self.step(protected=()),
                          ralph_review_wait.COMPLETE)
+
+
+class TheWaitEndsOnAHold(unittest.TestCase):
+    """A person answers in hours or days: no window is polled out for one (#195)."""
+
+    OLD_HEAD = "1" * 40
+
+    def setUp(self):
+        self.clock = 0.0
+        self.sleeps = []
+        self.acts = []
+        self.comments = []
+        self.pr = pull_request()
+        self.verdict = (True, [], False)
+
+    def hold_record(self, head=HEAD):
+        return {"body": ralph_review.control_plane_hold_record(
+            head, ["prompts/review.v1.md"])}
+
+    def act(self, step, pull_request_):
+        self.acts.append(step)
+        if step == ralph_review_wait.HOLD and self.verdict[0]:
+            self.comments.append(self.hold_record(pull_request_["headRefOid"]))
+        return self.verdict
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.clock += seconds
+
+    def await_(self, sleep=None):
+        return ralph_review_wait.await_review(
+            ralph_review_wait.WaitPolicy(window_seconds=100, first_poll=30,
+                                         max_rounds=2),
+            fetch=lambda: self.pr, act=self.act, sleep=sleep or self.sleep,
+            now=lambda: self.clock, read_comments=lambda: self.comments,
+            read_protected=lambda pr: ("prompts/review.v1.md",),
+            required=("test",))
+
+    def test_posting_the_notice_ends_the_wait(self):
+        result = self.await_()
+
+        self.assertEqual(result.kind, ralph_review_wait.HELD)
+        self.assertEqual(self.acts, [ralph_review_wait.HOLD])
+        self.assertEqual((result.polls, result.invocations), (1, 0))
+        self.assertEqual(self.sleeps, [])
+
+    def test_a_notice_already_on_the_head_ends_the_wait_after_one_read(self):
+        self.comments = [self.hold_record()]
+
+        result = self.await_()
+
+        self.assertEqual(result.kind, ralph_review_wait.HELD)
+        self.assertEqual(self.acts, [])
+        self.assertEqual((result.polls, result.invocations), (1, 0))
+        self.assertEqual(self.sleeps, [])
+
+    def test_a_notice_that_could_not_be_posted_is_a_failed_step(self):
+        self.verdict = (False, ["gh refused the comment"], False)
+
+        self.assertEqual(self.await_().kind, ralph_review_wait.FAILED)
+
+    def test_a_new_head_owing_ci_gets_the_bounded_window_again(self):
+        self.comments = [self.hold_record(self.OLD_HEAD)]
+        self.pr["statusCheckRollup"][0] = {"name": "test",
+                                           "status": "IN_PROGRESS"}
+        self.pr["reviews"] = [{"body": ralph_review.review_marker(HEAD)}]
+
+        result = self.await_()
+
+        self.assertEqual(result.kind, ralph_review_wait.EXPIRED)
+        self.assertEqual(self.acts, [])
+        self.assertEqual(sum(self.sleeps), 100)
+
+    def test_a_new_head_is_held_with_a_fresh_notice_once_it_is_ready(self):
+        self.comments = [self.hold_record(self.OLD_HEAD)]
+        self.pr["statusCheckRollup"][0] = {"name": "test",
+                                           "status": "IN_PROGRESS"}
+        self.pr["reviews"] = [{"body": ralph_review.review_marker(HEAD)}]
+
+        def ci_finishes(seconds):
+            self.sleep(seconds)
+            self.pr = pull_request()
+
+        result = self.await_(sleep=ci_finishes)
+
+        self.assertEqual(result.kind, ralph_review_wait.HELD)
+        self.assertEqual(self.acts, [ralph_review_wait.HOLD])
+        self.assertTrue(ralph_review.control_plane_held(self.comments, HEAD))
 
 
 if __name__ == "__main__":

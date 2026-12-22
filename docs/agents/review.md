@@ -319,9 +319,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   ready — asking a person to approve work CI has not finished checking spends their
   attention on a head that may not survive. (2) The notice (`hold_plan` → a pull-request
   comment naming the paths, an `--add-reviewer`, and a per-head record) is posted **once
-  per head**, guarded by `ralph_review.control_plane_held`; after that the poll simply
-  returns `WAIT`. Nothing is blocked and nothing is closed: the negotiation is over, not
-  broken. (3) `protected_for` shells git **only when patterns are declared**, so a
+  per head**, guarded by `ralph_review.control_plane_held`. Both posting it (`HOLD`) and
+  finding it already on the head (`HELD`) end the wait at once with exit **22**
+  (`EXIT_HELD`, #195): a person answers in hours or days, so no window is spent on one.
+  Nothing is blocked and nothing is closed: the negotiation is over, not broken. The
+  Story keeps `state:in-review`, each later tick makes one read of its pull request, and
+  the first tick after the Approve completes it. A new head owes CI and review again, so
+  it gets the bounded window and then a fresh notice. (3) `protected_for` shells git **only when patterns are declared**, so a
   repository that protects nothing pays nothing on every poll of every window. (4) The
   wait's `read_protected` **fails closed**: if the reviewed diff cannot be read it
   reports an unknown protected path rather than an empty list, because failing open
@@ -347,7 +351,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `WaitPolicy` (`from_config`, `expired`, `sleep_for`), `next_step(pr)` →
   `REVIEW`/`WAIT`/`GONE`, and `await_review(policy, fetch, act, sleep, now)` returning a
   `WaitResult`; the CLI is `--await-review STORY [CONFIG] [ROOT]` (0 nothing left to wait
-  on, **14** window closed → the caller owes a Handoff, 1 a step failed). Config is the new
+  on, **14** window closed → the caller owes a Handoff, **22** held for a human approval →
+  no Handoff, the tick works on, 1 a step failed). Config is the new
   optional `review:` section — `wait_minutes` (default 60) and `poll_seconds` (default 30),
   both **numbers** so a test can ask for a sub-second window without an env back door.
   GOTCHAS: (1) the window expiry Handoff is **comment-only**
@@ -362,8 +367,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   successful read there is nothing to wait on, so it ends the wait. (4) `sleep_for` clips
   the final sleep to what is left of the window; overrunning it would hold the tick's lock
   past the point a Handoff was due. (5) The tick calls `--await-review` (not
-  `--review-round`) for an In Review Story and always ends the tick afterwards, so waiting
-  never competes with new work; the Story keeps `state:in-review`, which is what makes the
+  `--review-round`) for an In Review Story and ends the tick after a closed window or a
+  failed step, so waiting never competes with new work (a completed, blocked, escalated or
+  held Story has nothing left to wait for, and the tick goes on); the Story keeps `state:in-review`, which is what makes the
   next tick resume it (and rediscover its pull request) ahead of any `state:ready` work.
   The tick-level lock guarantee is tested with a `RALPH_LOCK_PROBE` `flock -n` probe fired
   from inside the mock `gh` — it reports "free" when nothing holds the lock, so the
