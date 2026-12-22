@@ -442,8 +442,14 @@ def update(story, pull_request, config, root, protected=(), comments=None):
             sys.stderr.write("ralph: could not move %s back to %s: %s\n"
                              % (ref, local, exc))
         return EXIT_RETRY
-    if conflict is None and not _run(recorded, root, "base update"):
-        return 1
+    if conflict is None:
+        if not _run(recorded, root, "base update"):
+            return 1
+    else:
+        # It dates approvals. Losing it is safe: the review does so as well.
+        _run([["gh", "issue", "comment", str(number), "--body",
+               ralph_review.resolution_published_record(new)]],
+             root, "resolution published")
     print("OK: merged %s at %s into #%s's pull request; %s" % (
         base_branch, base[:12], number,
         "the resolved conflict is owed CI and a review" if conflict is not None

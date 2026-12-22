@@ -247,14 +247,19 @@ class Approval(unittest.TestCase):
                     "body": ralph_review.base_update_record(
                         {"head": HEAD, "from": old, "conflict": {
                             "merge": HEAD, "protected": ["prompts/a.md"]}})}
+        published = {"createdAt": "2026-08-28T12:00:05Z",
+                     "body": ralph_review.resolution_published_record(HEAD)}
         for submitted, head in (("2026-08-28T11:59:59Z", old),
-                                ("2026-08-28T12:00:01Z", HEAD)):
+                                ("2026-08-28T12:00:00Z", old),
+                                ("2026-08-28T12:00:01Z", old),
+                                ("2026-08-28T12:00:05Z", old),
+                                ("2026-08-28T12:00:06Z", HEAD)):
             with self.subTest(submitted):
                 decision = ralph_review_human.human_decision(pull_request(
                     reviews=[human("APPROVED", submitted=submitted)]))
-                flat = self.commands(comments=[resolved], decision=decision)
+                flat = self.commands(comments=[resolved, published], decision=decision)
                 recorded = [command[-1] for command in self.plan(
-                    comments=[resolved], decision=decision).commands
+                    comments=[resolved, published], decision=decision).commands
                     if ralph_review.arbitrations([command[-1]])]
                 self.assertEqual(
                     ralph_review.arbitrations(recorded)[0]["head"], head)

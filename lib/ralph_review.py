@@ -357,19 +357,50 @@ def unapproved_resolutions(comments):
     return pending
 
 
+# The resolved head was pushed.  Its record is posted before the push, so that
+# one cannot say when the resolution became visible; this one can.
+RESOLUTION_PUBLISHED_TEMPLATE = "<!-- ralph-resolution-published:v1 head=%s -->"
+
+
+def resolution_published_record(head):
+    """The Story comment recording that a resolved head is now published."""
+    return ("%s\nThe resolved conflict is pushed. An approval given before this "
+            "does not cover it." % RESOLUTION_PUBLISHED_TEMPLATE % head)
+
+
+def _published_at(record, later):
+    """When *record*'s resolution is known to have been public, or None.
+
+    *later* are the comments after the record.  A review of any head but the one
+    the resolution started from proves it too: the note may have been lost, or
+    the push refused and the conflict then resolved by a human.
+    """
+    marker = RESOLUTION_PUBLISHED_TEMPLATE % record["head"]
+    for comment in later:
+        if isinstance(comment, str):
+            continue
+        body = (comment or {}).get("body") or ""
+        if marker in body or any(entry["head"] != record["from"]
+                                 for entry in story_rounds([comment])):
+            return comment.get("createdAt")
+    return None
+
+
 def head_when(comments, submitted_at, head):
     """The head a decision submitted at *submitted_at* can have been about.
 
-    An attempt at a conflict takes minutes.  An approval given meanwhile is
-    read only after the resolution was pushed, and must not cover it.
+    An attempt at a conflict takes minutes.  An approval given before its
+    resolution was public is read only afterwards, and must not cover it.  What
+    cannot be dated, or shares a second, counts as given before: a human is then
+    asked once more.
     """
-    for comment in comments or []:
-        created = "" if isinstance(comment, str) else (
-            (comment or {}).get("createdAt") or "")
-        if not submitted_at or submitted_at >= created:
-            continue
+    comments = list(comments or [])
+    for index, comment in enumerate(comments):
         for record in _base_updates(comment):
-            if record.get("conflict"):
+            if not record.get("conflict"):
+                continue
+            published = _published_at(record, comments[index + 1:])
+            if not (submitted_at and published and submitted_at > published):
                 return record["from"]
     return head
 
