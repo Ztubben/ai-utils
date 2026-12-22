@@ -266,6 +266,23 @@ def control_plane_held(comments, head):
     return False
 
 
+# The one repair of a head whose CI finished red (#228). It rides in the comment
+# that records the repair's Attempt, so a head never has one without the other.
+CI_REPAIR_TEMPLATE = "<!-- ralph-ci-repair:v1 head=%s -->"
+
+
+def ci_repair_marker(head):
+    return CI_REPAIR_TEMPLATE % head
+
+
+def ci_repaired(comments, head):
+    """Has *head* already had its repair, on whichever Tick or Slot?"""
+    marker = ci_repair_marker(head)
+    return any(marker in ((comment if isinstance(comment, str)
+                           else (comment or {}).get("body")) or "")
+               for comment in comments or [])
+
+
 # Ralph merged the base into a pull request's head (#168, ADR-0011).  The record
 # says what of the old head's evidence still holds on the new one, and names the
 # head each piece was originally given on.

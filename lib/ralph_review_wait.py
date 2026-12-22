@@ -19,6 +19,7 @@ import ralph_review  # noqa: E402
 import ralph_review_complete  # noqa: E402
 import ralph_review_deadlock  # noqa: E402
 import ralph_review_human  # noqa: E402
+import ralph_review_repair  # noqa: E402
 import ralph_review_respond  # noqa: E402
 import ralph_review_round  # noqa: E402
 import ralph_review_update  # noqa: E402
@@ -57,8 +58,9 @@ EXIT_ESCALATED = 15
 # straight on to the next one rather than ending on it.
 EXIT_COMPLETED = 16
 
-# A model that produced nothing usable spends an Attempt each time; when that
-# blocks the Story it is one Story's ending, like a deadlock (#95).
+# A model that produced nothing usable spends an Attempt each time, and so does
+# every head whose CI finished red (#228); when that blocks the Story it is one
+# Story's ending, like a deadlock (#95).
 EXIT_BLOCKED = 19
 
 # Only a person's Approve is missing. A person answers in hours or days, so no
@@ -66,13 +68,21 @@ EXIT_BLOCKED = 19
 # other work (#195). (17, 18, 20 and 21 are other modules' codes.)
 EXIT_HELD = 22
 
-# The base conflicts with the Story, and only a person can merge it (#168). The
-# Story is parked on needs-human; nothing failed, so no Attempt and no breaker.
+# Only a person can go on: the base conflicts with the Story (#168), or a red
+# check's repair published no fix (#228). The Story is parked on needs-human;
+# parking spends no Attempt and the breaker is not asked.
 EXIT_PARKED = 23
 
 
 class Parked(Exception):
-    """A step parked the Story on a human: the window ends, nothing failed."""
+    """A step parked the Story on a human: the window ends, nothing failed.
+
+    The message says why, as the end of a sentence about the Story.
+    """
+
+
+class Blocked(Exception):
+    """A step spent the Story's last Attempt itself. The message says on what."""
 
 
 # However long the window is, a poll never falls further apart than this: the
@@ -427,7 +437,7 @@ def _cmd_await(rest):
                 story, pull_request, validated.config, root,
                 protected=read_protected(pull_request))
             if rc == ralph_review_update.PARKED:
-                raise Parked()
+                raise Parked("conflicts with its base")
             return outcome(rc, "base update")
         if step == COMPLETE:
             rc = ralph_review_complete.complete(story, pull_request,
@@ -446,6 +456,14 @@ def _cmd_await(rest):
             rc = ralph_review_deadlock.escalate(story, pull_request,
                                                 validated.config, root)
             return outcome(rc, "escalation")
+        if step == REPAIR:
+            rc = last["rc"] = ralph_review_repair.repair(
+                story, pull_request, validated.config, root)
+            if rc == ralph_review_repair.PARKED:
+                raise Parked("has a red check its repair did not fix")
+            if rc == ralph_review_repair.BLOCKED:
+                raise Blocked("CI stayed red")
+            return outcome(rc, "repair of a red check")
         if step == RESPOND:
             rc = last["rc"] = ralph_review_respond.respond_to_review(
                 story, pull_request, validated.config, root)
@@ -525,11 +543,14 @@ def _cmd_await(rest):
         # Attempt (#139).
         sys.stderr.write("REFUSED: await-review (%s)\n" % exc)
         return ralph_claim.EXIT_CLAIM_LOST
-    except Parked:
-        print("OK: #%s conflicts with its base and is parked on needs-human; it "
-              "stays In Review. Unrelated Stories keep running."
-              % story["number"])
+    except Parked as exc:
+        print("OK: #%s %s and is parked on needs-human; it stays In Review. "
+              "Unrelated Stories keep running." % (story["number"], exc))
         return EXIT_PARKED
+    except Blocked as exc:
+        print("OK: #%s is blocked: %s until its Attempts ran out. Unrelated "
+              "Stories keep running." % (story["number"], exc))
+        return EXIT_BLOCKED
     number = story.get("number", "?")
     if result.kind == STOPPED:
         print("OK: stopped waiting on #%s; the next tick resumes it" % number)
