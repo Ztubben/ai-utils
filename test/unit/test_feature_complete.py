@@ -688,9 +688,11 @@ class AFeatureBranchHeldByAnotherWorktree(RealCliFeature):
                 held = os.path.join(os.path.realpath(self.root), name)
                 self.git("worktree", "add", "-q", "-b", self.branch, held,
                          "origin/" + self.branch)
-                # Origin moves on: a fetch by the skipped pass would show.
-                self.git("push", "-q", self.git("remote", "get-url", "origin"),
-                         "HEAD:refs/heads/later")
+                # Origin moves on: a fetch by the skipped pass would show. Made in
+                # origin itself, since some git versions record even a push to
+                # its URL as a remote-tracking ref.
+                self.git("-C", self.git("remote", "get-url", "origin"),
+                         "update-ref", "refs/heads/later", "refs/heads/main")
                 before = self.refs()
                 self.assertNotIn("origin/later", before[0])
 
