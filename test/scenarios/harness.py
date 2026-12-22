@@ -51,6 +51,11 @@ import invariants  # noqa: E402
 
 GH_FAKE = os.path.join(FAKES, "gh")
 
+
+def _open_as(state, issue):
+    return issue["state"] == "OPEN" and "state:" + state in issue["labels"]
+
+
 # What each expected terminal state means, read off the Story's durable state.
 TERMINAL = {
     "passing": lambda issue: issue["state"] == "CLOSED",
@@ -63,10 +68,11 @@ TERMINAL = {
     "awaiting-bench": lambda issue: "state:awaiting-bench" in issue["labels"],
     # Declared expectations that a Story is *not* finished -- a provider out of
     # session budget makes no progress by design. Exempt from the terminal
-    # invariant only because the scenario says so, explicitly.
-    "in-progress": lambda issue: "state:in-progress" in issue["labels"],
-    "in-review": lambda issue: "state:in-review" in issue["labels"],
-    "ready": lambda issue: "state:ready" in issue["labels"],
+    # invariant only because the scenario says so, explicitly. A closed Story
+    # keeps its last label, so the state is read too (#173).
+    "in-progress": lambda issue: _open_as("in-progress", issue),
+    "in-review": lambda issue: _open_as("in-review", issue),
+    "ready": lambda issue: _open_as("ready", issue),
 }
 
 
