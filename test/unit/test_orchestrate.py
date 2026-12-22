@@ -363,6 +363,20 @@ class TickHarness:
                 fi
               done
             fi
+            if [[ "$1 $2" == "ls-remote origin" && "$3" == refs/heads/* ]]; then
+              # Where a pull request's base and head branches are now (#168).
+              # The base has not moved, so the head contains it.
+              for ref in "${@:3}"; do
+                oid=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                [[ "$ref" == refs/heads/ralph/* ]] && oid="$(cat "$RALPH_GH_QUEUE_DIR/head.txt")"
+                printf '%s\\t%s\\n' "$oid" "$ref"
+              done
+              exit 0
+            fi
+            if [[ "$1" == "merge-base" && "$2" != --is-ancestor ]]; then
+              echo "$2"
+              exit 0
+            fi
             if [[ "$1" == "ls-remote" ]]; then
               # Which branches origin already has. Unpinned means "none", which
               # is what an unstarted Feature looks like.
@@ -898,6 +912,8 @@ class OrchestrationTest(unittest.TestCase):
             [{"number": 70, "body": body}],
             {"number": 70, "body": body, "state": "OPEN",
              "headRefOid": head, "baseRefOid": "b" * 40, "comments": [],
+             "headRefName": "ralph/%d-story-%d" % (issue, issue),
+             "baseRefName": "main",
              "reviews": [{"body": "<!-- ralph-review:v1 head=%s -->" % head,
                           "state": "COMMENTED", "id": "R-0",
                           "author": {"login": "ralph"}}],
@@ -1131,6 +1147,8 @@ class TheStoryIsTheUnitOfThePullRequest(unittest.TestCase):
             [{"number": 70, "body": body}],
             {"number": 70, "body": body, "state": "OPEN",
              "headRefOid": head, "baseRefOid": "b" * 40, "comments": [],
+             "headRefName": "ralph/%d-story-%d" % (issue, issue),
+             "baseRefName": FEATURE_BRANCH,
              "reviews": [{"body": "<!-- ralph-review:v1 head=%s -->" % head,
                           "state": "COMMENTED", "id": "R-0",
                           "author": {"login": "ralph"}}],

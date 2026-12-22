@@ -423,3 +423,38 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `refs/heads/<headRefName>` and publication explicitly pushes
   `refs/heads/<headRefName>:refs/heads/<headRefName>`; the checkout's `HEAD` is
   never publication evidence. The descendant check still refuses rewrites.
+
+- **Bringing the head up to date with its base** (#168, ADR-0011, `lib/ralph_review_update.py`).
+  `next_step` returns `UPDATE` in two places: where it would return `COMPLETE` but the head
+  lacks its base's tip, and right after the `ARBITRATE` check when GitHub says `CONFLICTING`
+  (no CI ever starts there, so waiting cannot help). `update` merges the base into the exact
+  head with `git merge-tree` and `commit-tree`, on objects only, then: fence, move the local
+  Story ref, push `refs/heads/<headRefName>` to itself, status, record. GOTCHAS: (1) the base's tip comes from `branch_tips` (`ls-remote`), never
+  from `baseRefOid`, which GitHub leaves stale, nor from a tracking ref, which Slots share.
+  (2) `behind` is a callable, because it asks origin: only a Story about to complete or one
+  that conflicts pays for it. A failed read counts as behind, so nothing completes on it, and
+  the update step then reports the error as retryable (12). (3) `git merge-tree` exits 1 for a
+  conflict **and** for a commit it cannot read; only the first prints a tree. (4) The record
+  (`ralph-base-update:v1`, on the Story, keyed by the new head) is what carries evidence:
+  `review`, `approval` and `protected_approval` each name the head *originally* judged, also
+  over a chain of updates. `needs_review`, `approval_for` and `gate_for` read it; a head
+  without one carries nothing. The status goes first, because a record without its status
+  would leave a head nobody reviews. (5) `own_patch` returns None for an empty or unreadable
+  patch, and None equals nothing. (6) `protected_approval` lifts the control-plane hold only
+  for the paths listed in `protected`, only while an `APPROVED` arbitration of the head it
+  names is on record too (`gate_for` resolves it), and never stands in for the review half. (7) The round
+  limit is counted by `rounds_disputed`, which restarts at an approving review or a human
+  Approve; `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
+  starts at the merge base (`at_own_change`), or a head that fell behind would show the base's
+  newer changes reversed. A mock `git` that drives a window to completion must therefore
+  answer `ls-remote origin refs/heads/...` and `merge-base`. (9) `update` refuses (1) without a
+  local Story ref; a clone that never worked the Story gets one from origin's exact tip in
+  `ensure_branch`, which the window calls first. The Slot detaches before its branch is moved,
+  so its files keep matching `HEAD`. A refused push moves the ref back, or a later fix round
+  would publish the merge without its record. A branch another worktree holds is retried (12).
+  (10) A local Story ref with commits the pull request lacks, ahead or diverged, refuses the
+  update (1) and moves neither ref: they may exist nowhere else. A ref that is only stale is
+  moved. Every later update is refused too, until a person pushes those commits or moves them.
+- **A conflicting base parks the Story** (#168): `park_plan` with the base and the conflicted
+  paths, exit **23** (`EXIT_PARKED`). Nothing is pushed, no Attempt is recorded and the breaker
+  is not asked. It is fenced like the push.
