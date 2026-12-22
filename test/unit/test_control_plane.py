@@ -140,7 +140,8 @@ class MatchingAProtectedPath(unittest.TestCase):
 class TheGateOverAProtectedPath(unittest.TestCase):
     def gate(self, comments=None, protected=("prompts/review.v1.md",)):
         return ralph_review_complete.gate_for(
-            pull_request(), comments or [], protected=protected)
+            pull_request(), comments or [], protected=protected,
+            required=("test",))
 
     def test_an_approving_model_review_alone_does_not_open_it(self):
         # AC: the mechanism can never approve changes to itself.
@@ -169,7 +170,8 @@ class TheGateOverAProtectedPath(unittest.TestCase):
             {"context": "ralph/model-review", "state": "SUCCESS"}])
 
         gate = ralph_review_complete.gate_for(
-            red, [], protected=("prompts/review.v1.md",))
+            red, [], protected=("prompts/review.v1.md",),
+            required=("test",))
 
         self.assertFalse(gate.ok)
         self.assertFalse(gate.held_for_human)
@@ -180,7 +182,7 @@ class CompletionOverAProtectedPath(unittest.TestCase):
              protected=("prompts/review.v1.md",)):
         return ralph_review_complete.completion_plan(
             story(type_=type_), pull_request(), comments or [],
-            protected=protected)
+            protected=protected, required=("test",))
 
     def test_an_afk_story_is_not_merged_on_a_model_review_alone(self):
         plan = self.plan()
@@ -246,7 +248,8 @@ class TheReviewWindowOverAProtectedPath(unittest.TestCase):
 
     def step(self, comments=None, protected=("prompts/review.v1.md",)):
         return ralph_review_wait.next_step(
-            pull_request(), comments or [], max_rounds=2, protected=protected)
+            pull_request(), comments or [], max_rounds=2, protected=protected,
+            required=("test",))
 
     def test_a_ready_protected_change_asks_the_human_instead_of_completing(self):
         self.assertEqual(self.step(), ralph_review_wait.HOLD)

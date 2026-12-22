@@ -100,12 +100,22 @@ for the code it touches. Add a new learning here, in the file that owns it.
 
 - Feature completion (#171, `ralph_feature`) finds an existing open PR by both
   head and base before creating one. After publishing, it compares the PR head
-  with the named local Feature ref, requires every `gating[].name` context and
-  `ralph/model-review` to explicitly succeed, and pins `gh pr merge --rebase`
+  with the named local Feature ref, requires every `gating[].name` context of the
+  Feature head's config (next bullet) and `ralph/model-review` to explicitly succeed, and pins `gh pr merge --rebase`
   with `--match-head-commit`. Missing/pending checks return a successful pending
   result before PRD close or cleanup; a later Tick reuses the PR. Failing checks
   name the contexts and PR URL on the PRD and add only `ready-for-human`. No
   Feature-level Review Agent or synthetic approval is launched by this pass.
+
+- **The rebased Feature head's `.ralph.yml` governs its gating and required checks**
+  (#190), never the base's, which is what the Slot has checked out when the Tick starts.
+  The plan is built before that head exists, so its `config` step (between `rebase` and
+  `gating`) reads it at run time: `head_config` validates the *committed* file
+  (`git show refs/heads/<feature>:.ralph.yml`, not the worktree's). `.ralph.yml` is a
+  protected path, so the Feature's changes to it were human-approved on Story PRs. Missing or
+  invalid blocks the Feature at `config`, with every field path on the PRD; there is no
+  fallback. Only `branching` comes from the Tick's config. GOTCHA: a mock `git` that drives
+  a completion pass must answer that `git show`.
 
 - Feature PRs **inherit** their Stories' model reviews (#172, ADR-0010; this replaces
   #171's F-1 "missing review" triage). After the failing-check verdict and before
