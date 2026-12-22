@@ -321,6 +321,16 @@ def respond_by_fixing_and_remapping(context):
         context, "cat test-story-%s.txt" % context["story"]))
 
 
+def edit_shared(context):
+    """Change line 6 of a file the world already has, so a base that touches
+    the lines around it merges cleanly and still changes the Story's patch."""
+    run(["git", "fetch", "-q", "origin"])
+    lines = run(["git", "show", "origin/HEAD:shared.txt"]).splitlines()
+    lines[5] = "line 6, changed by the Story"
+    return implement_cooperatively(context, extra={
+        "shared.txt": ("\n".join(lines) + "\n").encode()})
+
+
 def hand_off_unchanged(context):
     """Hand off again and change nothing (#111).
 
@@ -394,6 +404,7 @@ PROFILES = {
     "strict": {"review": requesting_changes},
     "literal-noop": {"iteration": noop_iteration, "review": noop_review,
                      "response": noop_response, "arbitration": noop_arbitration},
+    "edit-shared": {"iteration": edit_shared},
     "evidence": {"iteration": implement_with_evidence},
     "criteria-mapping": {"iteration": implement_with_mapping,
                          "response": respond_by_fixing_and_remapping},

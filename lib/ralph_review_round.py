@@ -200,8 +200,8 @@ def _load(path):
 # The fields a round needs about a pull request: the exact commits it is bound
 # to, the CI snapshot it reports without waiting for, and the durable
 # discussion that is the only prior-round evidence it may read.
-PR_FIELDS = ("number,url,body,state,baseRefOid,headRefOid,headRefName,"
-             "statusCheckRollup,comments,reviews")
+PR_FIELDS = ("number,url,body,state,baseRefOid,baseRefName,headRefOid,headRefName,"
+             "mergeable,statusCheckRollup,comments,reviews")
 
 
 def _gh(args, cwd):

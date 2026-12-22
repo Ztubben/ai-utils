@@ -67,6 +67,14 @@ adds a test; no harness code is needed.
   machine, since a window that closes early leaves the Story open.
 - `github.issues` is the starting backlog; the canonical labels are seeded for
   you. `github.ci` is the CI rollup every head reports.
+  A head that conflicts with its base reports none, as on GitHub, and a merge is
+  refused until the checks have run.
+- `github.ci_pending_reads: N` keeps CI running for the first N reads of each new
+  head. `github.base_moves` is a list of `{path: text}`: at the first read of each
+  new head, the next one lands on the pull request's base, so a base can move
+  *because* the Loop waited for CI. `conflict_on_create` is set in the state
+  file, not in the world: one `{path: text}` that lands on the base as the pull
+  request is created, before CI can start (`test_base_update.py`).
 - `agents` names a behaviour profile per **role** (`implementation`, `review`)
   or per **phase** (`iteration`, `review`, `response`, `arbitration`); a phase
   entry wins, so a Story can iterate cooperatively and then answer a review
@@ -185,6 +193,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings. |
 | `criteria-mapping` | Iteration and response only: the cooperative work plus a Criteria Mapping, which the fix changes. |
 | `needs-human` | Iteration only: says what a human must do and ends with the `RALPH-NEEDS-HUMAN:` signal, changing nothing. |
+| `edit-shared` | Iteration only: the cooperative work plus a change to line 6 of the world's `shared.txt`, so a base that changes a nearby line merges cleanly and still changes the Story's patch. |
 | `evidence` | Iteration only: the cooperative work plus an image and a text file under the Evidence folder. Asks a human to attach them, as golf_practice #45 did, when its prompt names no Evidence folder. |
 | `idle-handoff` | Iteration only: writes another Handoff through `ralph --checkpoint` and changes nothing else, as autopilot_controller #162 did over a bench measurement. |
 | `empty-usage` | Exits cleanly with no output and zero tokens. |

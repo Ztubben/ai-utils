@@ -252,12 +252,73 @@ def _load(path):
         return json.load(fh)
 
 
+def run_git(args, root, input=None):
+    """Run git with bytes in and out, and stderr kept apart from the answer."""
+    return subprocess.run(["git"] + list(args), cwd=root, input=input,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def read_git(args, root, input=None):
+    """What git answered, as bytes; a failure raises with git's own words."""
+    proc = run_git(args, root, input=input)
+    if proc.returncode:
+        raise RuntimeError("git %s: %s" % (
+            args[0], proc.stderr.decode(**TEXT).strip() or
+            "exited %d" % proc.returncode))
+    return proc.stdout
+
+
+def branch_tips(root, *branches):
+    """The commits these branches are at on origin right now, all present here.
+
+    Asked of origin, because neither a tracking ref nor the ``baseRefOid``
+    GitHub reports is the current tip (PR #215 reported an older one).  No
+    tracking ref is written: Slots share them, and two fetches of one ref
+    collide on its lock.
+    """
+    refs = ["refs/heads/%s" % branch for branch in branches]
+    listed = read_git(["ls-remote", "origin"] + refs, root).decode(**TEXT)
+    found = {ref: oid for oid, _, ref in
+             (line.partition("\t") for line in listed.splitlines())}
+    missing = [ref for ref in refs if ref not in found]
+    if missing:
+        raise RuntimeError("origin has no %s" % ", ".join(missing))
+    tips = [found[ref] for ref in refs]
+    if any(run_git(["cat-file", "-e", oid + "^{commit}"], root).returncode
+           for oid in tips):
+        read_git(["fetch", "--quiet", "--no-tags", "--refmap=", "origin"] + refs,
+                 root)
+    return tips
+
+
+def merge_base(root, base, head):
+    """Where *head* last met *base*: its own change is everything after it."""
+    return read_git(["merge-base", base, head], root).decode(**TEXT).strip()
+
+
+def at_own_change(pull_request, root):
+    """This pull request with ``baseRefOid`` where its own change begins (#168).
+
+    On a head that fell behind, a diff against any base tip also shows the
+    base's newer changes, reversed, as if the Story had made them.  A merged
+    pull request is left alone: its base contains it.
+    """
+    branch = (pull_request or {}).get("baseRefName")
+    head = _oid(pull_request or {}, "head")
+    if not branch or not head or pull_request.get("state") == "MERGED":
+        return pull_request
+    base, = branch_tips(root, branch)
+    return dict(pull_request, baseRefOid=merge_base(root, base, head),
+                baseRefName=None)
+
+
 def head_diff(pull_request, root):
-    """The reviewed base/head diff, read at an exactly-resolved head.
+    """The Story's own diff, read at an exactly-resolved head.
 
     A bundle bound to a moving ref would have the reviewer judging a head that
     no longer exists, so the head is asserted to resolve to itself first.
     """
+    pull_request = at_own_change(pull_request, root)
     head, base = _oid(pull_request, "head"), _oid(pull_request, "base")
     if not head or not base:
         # Refused here rather than deeper: without both exact commits there is
@@ -282,6 +343,8 @@ def bundle_for(story, pull_request, round_no, root, comments=None,
     adjudicates; round one has nothing to read there.  ``config`` says where the
     Evidence folder, and so the Criteria Mapping, is.
     """
+    # Resolved once, so the bundle names the very commit its diff starts from.
+    pull_request = at_own_change(pull_request, root)
     diff, changed = head_diff(pull_request, root)
     mapping = ralph_review_criteria.collect(
         story, _oid(pull_request, "head"), ralph_review_criteria.folder_of(config),
