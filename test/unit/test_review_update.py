@@ -204,8 +204,8 @@ class OwnPatch(Repository):
             self.root, self.start, head, paths=[]))
 
 
-class Updating(Repository):
-    """`update` as a poll calls it: what is pushed, said and recorded."""
+class Updates(Repository):
+    """`update` as a poll calls it, and what it left behind."""
 
     CONFIG = {"concurrency": {"claim_ttl": 60}, "gating": [{"name": "test"}],
               "notify": {"github": "carl"}}
@@ -237,6 +237,13 @@ class Updating(Repository):
                            start=self.start)
         return head, self.commit("main", base or {"other.txt": "o\n"})
 
+    def local(self):
+        return self.git("rev-parse", "refs/heads/" + BRANCH)
+
+
+class Updating(Updates):
+    """What a base that merges cleanly gets pushed, said and recorded."""
+
     def test_an_identical_change_carries_review_and_approval(self):
         head, base = self.behind()
 
@@ -251,9 +258,6 @@ class Updating(Repository):
         calls = self.gh_calls()
         self.assertLess(calls.index("statuses/" + new),
                         calls.index("ralph-base-update:v1"))
-
-    def local(self):
-        return self.git("rev-parse", "refs/heads/" + BRANCH)
 
     def test_the_local_story_ref_is_what_is_published(self):
         # Checked out here or not, and even when another machine pushed last.

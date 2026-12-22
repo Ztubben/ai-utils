@@ -117,6 +117,22 @@ class NextStep(unittest.TestCase):
                 max_rounds=2),
             ralph_review_wait.ESCALATE)
 
+    def test_a_resolved_conflict_gets_its_round_though_the_rounds_are_spent(self):
+        # Code nobody reviewed (#219), not one more turn of the old dispute.
+        earlier = [{"body": ralph_review.result_record(
+            {"head": "0" * 40, "round": n, "verdict": "request_changes",
+             "findings": []})} for n in (1, 2)]
+        for conflict, step in (({"merge": "d" * 40}, ralph_review_wait.REVIEW),
+                               (None, ralph_review_wait.ESCALATE)):
+            with self.subTest(conflict):
+                record = {"head": HEAD, "from": "0" * 40, "review": None}
+                if conflict:
+                    record["conflict"] = conflict
+                comments = earlier + [
+                    {"body": ralph_review.base_update_record(record)}]
+                self.assertEqual(ralph_review_wait.next_step(
+                    pull_request(), comments=comments, max_rounds=2), step)
+
     def test_a_dispute_in_the_last_round_goes_to_a_human_not_a_third_review(self):
         self.assertEqual(
             ralph_review_wait.next_step(
