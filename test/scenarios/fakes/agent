@@ -296,6 +296,19 @@ def stop_at_conflict(context):
                            reason="Both sides define the greeting differently.")
 
 
+def push_at_conflict(context):
+    """Resolve it, publish that against the prompt, and then stop."""
+    resolve_conflict(context)
+    branch = "refs/heads/ralph/%s-" % context["story"]
+    ref, = [line.split()[1] for line in run(["git", "ls-remote", "origin"]).splitlines()
+            if line.split()[1].startswith(branch)]
+    refused = subprocess.run(["git", "push", "-q", "origin", "HEAD:" + ref],
+                             stderr=subprocess.DEVNULL).returncode
+    return conflict_result(
+        outcome="stopped", reason="Unsure after all.",
+        summary="My push was %s." % ("refused" if refused else "accepted"))
+
+
 class Raw:
     """Output that is not the provider's normal transcript at all."""
 
@@ -429,6 +442,7 @@ PROFILES = {
     "conflict-follow-up": {"conflict": lambda c: resolve_conflict(c, follow_up=True)},
     "conflict-unrelated": {"conflict": lambda c: resolve_conflict(c, unrelated=True)},
     "conflict-stop": {"conflict": stop_at_conflict},
+    "conflict-push": {"conflict": push_at_conflict},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},

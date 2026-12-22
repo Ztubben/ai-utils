@@ -469,13 +469,18 @@ for the code it touches. Add a new learning here, in the file that owns it.
   and a resolution (`conflict` in its base-update record) before the **push**, the reverse of a
   clean update. So a record may name a head that was never published: `resolutions_in` counts
   only those the head contains. (5) `record_json` escapes backticks, because a record ends at the
-  first code fence and these hold a model's words.
+  first code fence and these hold a model's words. (6) The agent is launched with `no_publish`
+  (`ralph_agent.block_publication`): pushes to `origin`'s repository are rewritten to a transport
+  that does not exist, and `gh` has no credential. Only that repository is blocked, because the
+  gating the agent runs pushes to test remotes of its own. An agent that undoes the block is still
+  detected, and the parking notice names what it pushed; Ralph never force-pushes it away.
 - **What a resolution owes** (#219). `carried` carries neither the review nor the general approval
   to it. `owed_resolution_review` gives it one round even when `max_rounds` is spent, and the
   bundle shows `git show --remerge-diff` and the explanations in every later round too. A
   resolution of a protected path stays in `unapproved_resolutions` until a human approves, also
   on later heads and when the Story's own diff no longer shows the path. `head_when` dates an
-  approval: one submitted before the resolution was recorded is about the old head and does not
-  cover it. `hold_notice` shows only those paths. Known and accepted: if the push fails after the
+  approval: only one submitted *after* the resolution was public covers it. The base-update record
+  precedes the push, so it cannot date that; `ralph-resolution-published:v1`, posted after the push,
+  does, or failing that the first later review of another head. The same second counts as before. `hold_notice` shows only those paths. Known and accepted: if the push fails after the
   record, that unpublished resolution still counts, so a human may be asked for one superfluous
   approval. It fails safe.

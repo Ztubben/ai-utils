@@ -278,11 +278,20 @@ class BaseUpdate:
         self.assertIn('README.md, which did not conflict', parked)
         self.assertEqual(self.resolved(world), [])
 
+    def test_an_agent_that_pushes_its_own_resolution_reaches_no_remote(self):
+        world = self.world([self.CLASH], conflict='conflict-push')
+        output = self.tick(world)
+        (head, _base), = self.attempts(world)
+        parked = self.assert_parked(world, head, output)
+        self.assertIn('My push was refused.', parked)
+        self.assertNotIn('against its instructions', parked)
+
     def test_a_refused_attempt_parks_the_story_and_is_never_repeated(self):
         world = self.world([self.CLASH], conflict='conflict-stop')
         output = self.tick(world)
         (head, _base), = self.attempts(world)
         parked = self.assert_parked(world, head, output)
+        self.assertIn('Read both sides.', parked)
         self.assertIn('Both sides define the greeting differently.', parked)
 
         # A human who only removes the label has changed neither commit.

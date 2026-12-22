@@ -249,7 +249,7 @@ def attempt(story, pull_request, config, root, base, automatic, paths, slot,
     prompt = conflict_prompt(story, pull_request, base, paths,
                              base_commits(root, head, base, paths))
     outcome, errors = ralph_agent.launch_role(config, "implementation", prompt,
-                                              story=story)
+                                              story=story, no_publish=root)
     if outcome is None:
         return Attempt(errors)
     event = ralph_usage.invocation_event(

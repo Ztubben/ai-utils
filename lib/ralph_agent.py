@@ -27,6 +27,7 @@ import atexit
 import functools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -93,6 +94,54 @@ def credential_free_config_dir():
         atexit.register(shutil.rmtree, path, True)
         _CREDENTIAL_FREE_CONFIG_DIR = path
     return _CREDENTIAL_FREE_CONFIG_DIR
+
+
+def _git_config(root, *args):
+    proc = subprocess.run(["git"] + list(args), cwd=root, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding="utf-8",
+                          errors="surrogateescape")
+    # Not configured is an answer; so is a remote that does not exist.
+    return proc.stdout.splitlines() if proc.returncode == 0 else []
+
+
+def _spellings(url):
+    """*url*, and the other ways to write the same repository."""
+    found = [url]
+    if url.startswith("/"):
+        return found + ["file://" + url]
+    match = re.match(r"(?:\w+://)?(?:[^@/]*@)?([^/:]+)(?::\d+)?[:/]+(.+)$", url)
+    if match:
+        host, path = match.groups()
+        if path.endswith(".git"):
+            path = path[:-len(".git")]
+        found += [form % (host, path) for form in (
+            "https://%s/%s", "ssh://git@%s/%s", "git@%s:%s")]
+    return found
+
+
+def block_publication(env, root):
+    """Make *env* unable to publish to the `origin` of the checkout *root* (#219).
+
+    A push to that repository is rewritten to a transport that does not exist,
+    and `gh` finds no credential. Fetching, and pushes to any other repository
+    (a test's own), still work. The agent runs as the same user, so this stops
+    one that ignores its instructions, not one that sets out to undo it.
+    """
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
+        env.pop(name, None)
+    env["GH_CONFIG_DIR"] = credential_free_config_dir()
+    urls = (_git_config(root, "config", "--get-all", "remote.origin.url")
+            + _git_config(root, "remote", "get-url", "--push", "--all", "origin"))
+    rules = [("pushInsteadOf", form) for url in urls for form in _spellings(url)]
+    # Git exempts an explicit push URL from `pushInsteadOf`.
+    rules += [("insteadOf", url) for url in _git_config(
+        root, "config", "--get-all", "remote.origin.pushurl")]
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for key, value in dict.fromkeys(rules):
+        env["GIT_CONFIG_KEY_%d" % count] = "url.ralph-publishes-this://.%s" % key
+        env["GIT_CONFIG_VALUE_%d" % count] = value
+        count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
 
 
 def _run_process(argv, prompt, env, term_after=None):
@@ -191,9 +240,12 @@ class AgentAdapter:
     session_env = ()       # inherited session state stripped from the child
     memory_env = {}        # env forced on the child to close cross-run memory
 
-    def __init__(self, model=None, role="implementation", handoff_tokens=None):
+    def __init__(self, model=None, role="implementation", handoff_tokens=None,
+                 no_publish=None):
         self.model = model
         self.role = role
+        # A checkout whose `origin` the agent must not publish to, or None.
+        self.no_publish = no_publish
         # Context size at which an implementation run is told to hand off
         # (`limits.handoff_context_tokens`); None installs no signal.
         self.handoff_tokens = handoff_tokens
@@ -231,6 +283,8 @@ class AgentAdapter:
             for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
                 env.pop(name, None)
             env["GH_CONFIG_DIR"] = credential_free_config_dir()
+        if self.no_publish:
+            block_publication(env, self.no_publish)
         return env
 
     def unwrap(self, output):
@@ -431,8 +485,10 @@ def adapter_for_role(config, role, implementation=None, review=None,
 
 
 def launch_role(config, role, prompt, implementation=None, review=None,
-                allow_same_model=False, run=None, story=None):
-    """Launch `role` in a fresh process. Returns (Outcome, errors)."""
+                allow_same_model=False, run=None, story=None, no_publish=None):
+    """Launch `role` in a fresh process. Returns (Outcome, errors).
+
+    With *no_publish*, a checkout, the agent cannot push to its `origin`."""
     adapter, errors = adapter_for_role(config, role,
                                        implementation=implementation,
                                        review=review,
@@ -440,6 +496,7 @@ def launch_role(config, role, prompt, implementation=None, review=None,
                                        story=story)
     if adapter is None:
         return None, errors
+    adapter.no_publish = no_publish
     return adapter.launch(prompt, run=run), []
 
 

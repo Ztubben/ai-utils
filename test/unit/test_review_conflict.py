@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -19,6 +20,8 @@ import ralph_claim  # noqa: E402
 import ralph_failure  # noqa: E402
 import ralph_review  # noqa: E402
 import ralph_review_conflict  # noqa: E402
+import ralph_review_human  # noqa: E402
+import ralph_review_render  # noqa: E402
 import ralph_review_update  # noqa: E402
 import test_review_update  # noqa: E402
 
@@ -65,9 +68,11 @@ class Conflicting(test_review_update.Updates):
         """Launching the agent does *work* in the Slot and answers *says*."""
         says = answer("story.txt") if says is None else says
 
-        def launch(_config, role, prompt, story=None, **_kwargs):
+        def launch(_config, role, prompt, story=None, no_publish=None):
             self.assertEqual(role, "implementation")
             self.prompt = prompt
+            self.agent_env = ralph_agent.ClaudeAdapter(
+                role=role, no_publish=no_publish).environment()
             work()
             return ralph_agent.Outcome(
                 kind, "claude", "the-model", 0,
@@ -269,7 +274,7 @@ class Attempting(Conflicting):
 
     def test_nothing_unverified_unexplained_or_unsure_is_published(self):
         cases = {
-            "They contradict each other.": (lambda: None, STOPPED,
+            "the agent tried: Read both.": (lambda: None, STOPPED,
                                             ralph_agent.NORMAL),
             "story.txt has no explanation": (self.resolve, answer(),
                                              ralph_agent.NORMAL),
@@ -288,7 +293,23 @@ class Attempting(Conflicting):
     def test_an_agent_that_could_not_be_launched_parks_the_story(self):
         self.assert_parked(self.update(self.head), "no agent here")
 
-    def test_an_agent_that_pushed_is_named(self):
+    def test_an_agent_cannot_push_the_story_branch(self):
+        refused = []
+
+        def push():
+            self.resolve()
+            for remote in ("origin", self.origin, "file://" + self.origin):
+                refused.append(subprocess.run(
+                    ["git", "push", "-q", remote, "HEAD:refs/heads/" + BRANCH],
+                    cwd=self.root, env=self.agent_env,
+                    stderr=subprocess.DEVNULL).returncode)
+        self.agent(push, STOPPED)
+        self.assert_parked(self.update(self.head), "They contradict each other.")
+        self.assertEqual(len([code for code in refused if code]), 3)
+
+    def test_an_agent_that_got_round_the_block_is_named(self):
+        # Same user, same machine: nothing can stop an agent that sets out to
+        # undo the block, so the human is told what it left on the remote.
         def push():
             self.resolve()
             self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH)
@@ -369,6 +390,49 @@ class Attempting(Conflicting):
         self.assertEqual(self.record()["conflict"]["protected"], ["story.txt"])
         self.assertEqual(len(ralph_review.unapproved_resolutions(
             approvals + self.comments())), 1)
+
+    def test_an_approval_given_before_the_push_does_not_cover_the_resolution(self):
+        # Every command gets the next second, and each is a moment to approve in.
+        self.agent(self.resolve)
+        comments, pushed, clock = [], [], [10]
+        run_plan = ralph_review_render.run_plan
+
+        def dated(commands, **kwargs):
+            for command in commands:
+                clock[0] += 10
+                at = "2026-12-01T00:00:%02dZ" % clock[0]
+                if command[:3] == ["gh", "issue", "comment"]:
+                    comments.append({"body": command[-1], "createdAt": at})
+                elif command[:2] == ["git", "push"]:
+                    pushed.append(clock[0])
+            return run_plan(commands, **kwargs)
+        with mock.patch.object(ralph_review_render, "run_plan", dated):
+            self.assertEqual(self.update(self.head, (), ["story.txt"],
+                                         ["story.txt"]), 0)
+        new, push = self.on_origin(), pushed[0]
+
+        def approved_at(second, comments):
+            decision = ralph_review_human.Decision(
+                1, "APPROVED", "carl", "", "2026-12-01T00:00:%02dZ" % second)
+            plan = ralph_review_human.approval_plan(
+                self.STORY, self.pull_request(new), decision, comments)
+            return plan.head, len(ralph_review.unapproved_resolutions(
+                comments + [{"body": plan.commands[-1][-1]}]))
+
+        # Before the record, in its own second, between the two, and at the push.
+        for second in (push - 15, push - 10, push - 5, push):
+            with self.subTest(second):
+                self.assertEqual(approved_at(second, comments), (self.head, 1))
+        self.assertEqual(approved_at(clock[0] + 1, comments), (new, 0))
+
+        # The note that it was pushed may be lost; its review dates it as well.
+        unnoted = [c for c in comments if "resolution-published" not in c["body"]]
+        self.assertEqual(approved_at(58, unnoted), (self.head, 1))
+        reviewed = unnoted + [{
+            "createdAt": "2026-12-01T00:00:57Z", "body": ralph_review.result_record(
+                {"head": new, "round": 1, "verdict": "approve", "findings": []})}]
+        self.assertEqual(approved_at(57, reviewed), (self.head, 1))
+        self.assertEqual(approved_at(58, reviewed), (new, 0))
 
 
 class ThePrompt(unittest.TestCase):
