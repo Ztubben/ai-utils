@@ -28,6 +28,9 @@ Otherwise a workable story additionally requires:
   - exactly one type:* label (afk|hil)
   - a `## Acceptance Criteria` checklist with at least one `- [ ]` item
   - HIL stories also carry a `## Bench Test Procedure` section
+  - no acceptance criterion waits on the pull request (#194): the agent ticks
+    every box before one exists. An error on an AFK story, a warning on a HIL
+    story, where a human may act on it (in the Bench Test Procedure).
 """
 import json
 import re
@@ -48,11 +51,41 @@ MODEL_LABEL_PREFIXES = {"implementation": "model:impl:",
                         "review": "model:review:"}
 
 
+# Wording that makes a criterion depend on the pull request. A plain mention of
+# one ("the orchestrator opens a PR") is not a dependency, and neither is code
+# named after it ("the PR body builder", "the PR branch").
+_PR = (r"(?:(?:the|this|that|its|a|an|draft|open|story|story['\u2019]s)\s+)*"
+       r"(?:PR|pull[ -]request)\b")
+_PR_DEPENDENT = re.compile(
+    r"\battach(?:ed)?\b[^.;]*\b(?:on|with)\s+%(pr)s"
+    r"|\b(?:in|to|into)\s+%(pr)s"
+    r"(?!\s+(?:branch|head|base|(?:body|description)\s+(?:builder|renderer|parser)))"
+    r"|\b(?:PR|pull[ -]request)(?:['\u2019]s)?\s+(?:body|description)\b"
+    r"(?!\s+(?:builder|renderer|parser))" % {"pr": _PR}, re.IGNORECASE)
+# Evidence "attached" with no destination can only mean the pull request. Anything
+# else that is attached (a debugger, a handler), a condition ("when no photo is
+# attached") and a feature ("a user can attach an image") are ordinary behavior.
+# The article after the noun tells a verb apart: "logs an error", "reports a fault".
+_EVIDENCE_NOUN = (r"\b(?:screen[ -]?shots?|photos?|pictures?|images?|videos?|recordings?"
+                  r"|captures?|logs?|outputs?|traces?|reports?|results?|measurements?"
+                  r"|evidence)\b(?!\s+(?:an?|the|no|that|every|each|all)\b)")
+_SAME_CLAUSE = r"(?:(?!\b(?:when|if|unless|while|until|without|no|can|may)\b).)*"
+_EVIDENCE_ATTACHED = re.compile(
+    r"^%(clause)s%(noun)s%(clause)s\battached\b"
+    r"(?=\s*(?:[^\w\s]|$)|\s+(?:and|as|for|from|with|by|before|after|here)\b)"
+    r"|^attach\b(?:(?!\bto\b).)*%(noun)s(?!\s+to\b)"
+    % {"clause": _SAME_CLAUSE, "noun": _EVIDENCE_NOUN}, re.IGNORECASE)
+# Quoted wording is what a criterion talks about, not what it asks for.
+_QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d")
+
+
 class StoryResult:
-    def __init__(self, ok, errors, fields=None):
+    def __init__(self, ok, errors, fields=None, warnings=None):
         self.ok = ok
         self.errors = errors
         self.fields = fields or {}
+        # Worth telling the author, but never a reason to refuse the story.
+        self.warnings = warnings or []
 
 
 def _label_names(story):
@@ -76,6 +109,41 @@ def _has_section(body, heading):
     """True if the body has a `## <heading>` markdown section header."""
     pattern = r"^\s*#{1,6}\s+%s\s*$" % re.escape(heading)
     return re.search(pattern, body, re.MULTILINE) is not None
+
+
+def _acceptance_criteria(body):
+    """The checkbox items under `## Acceptance Criteria`, wrapped lines joined."""
+    criteria, level, item = [], 0, False
+    for line in body.splitlines():
+        heading = re.match(r"\s*(#{1,6})\s+(.*?)\s*$", line)
+        if heading:
+            item = False
+            depth, text = len(heading.group(1)), heading.group(2)
+            if text == "Acceptance Criteria":
+                level = depth
+            elif depth <= level or text == "Bench Test Procedure":
+                level = 0
+            continue
+        if not level:
+            continue
+        box = re.match(r"\s*[-*+]\s+\[[ xX]\]\s+(.*?)\s*$", line)
+        if box:
+            criteria.append(box.group(1))
+            item = True
+        elif not line.strip():
+            item = False
+        elif item:
+            criteria[-1] += " " + line.strip()
+    return criteria
+
+
+def _pr_dependent_criteria(body):
+    """The acceptance criteria that cannot be met before a pull request exists."""
+    def depends(criterion):
+        text = _QUOTED.sub("``", criterion)
+        return _PR_DEPENDENT.search(text) or _EVIDENCE_ATTACHED.search(text)
+
+    return [c for c in _acceptance_criteria(body) if depends(c)]
 
 
 def _parse_depends_on(body):
@@ -129,7 +197,7 @@ def model_assignment(story):
 
 
 def validate_story(story):
-    errors = []
+    errors, warnings = [], []
     names = _label_names(story)
     body = story.get("body") or ""
 
@@ -195,6 +263,17 @@ def validate_story(story):
             errors.append(
                 "body: a HIL story requires a `## Bench Test Procedure` section")
 
+        if types in (["afk"], ["hil"]):
+            is_hil = types == ["hil"]
+            for criterion in _pr_dependent_criteria(body):
+                (warnings if is_hil else errors).append(
+                    "body: acceptance criterion depends on the pull request, "
+                    "which does not exist until the story is green: %r (%s)"
+                    % (criterion,
+                       "a step for a human belongs in the Bench Test Procedure"
+                       if is_hil else
+                       "ask for files committed under the Evidence folder instead"))
+
     fields = {
         "number": story.get("number"),
         "title": story.get("title"),
@@ -208,7 +287,7 @@ def validate_story(story):
         "has_bench": _has_section(body, "Bench Test Procedure"),
         "models": models,
     }
-    return StoryResult(not errors, errors, fields)
+    return StoryResult(not errors, errors, fields, warnings)
 
 
 def _load(path):
@@ -230,6 +309,8 @@ def main(argv):
     result = validate_story(story)
     label = story.get("number")
     ident = "#%s" % label if label else argv[0]
+    for warning in result.warnings:
+        sys.stderr.write("WARNING: %s: %s\n" % (ident, warning))
     if result.ok:
         f = result.fields
         if f["is_prd"]:

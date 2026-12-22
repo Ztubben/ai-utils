@@ -1,0 +1,71 @@
+{
+  "description": "golf_practice #45: an AFK Story whose only open criterion is committed screenshots reaches Passing through a pull request that shows them, never parked on a human.",
+  "config": {
+    "version": 1,
+    "branching": {
+      "base": "main",
+      "afk_merge": "squash"
+    },
+    "gating": [
+      {
+        "name": "test",
+        "run": "true"
+      }
+    ],
+    "notify": {
+      "github": "maintainer"
+    },
+    "models": {
+      "profiles": [
+        {
+          "key": "impl",
+          "provider": "claude",
+          "model": "claude-scenario"
+        },
+        {
+          "key": "rev",
+          "provider": "codex",
+          "model": "codex-scenario"
+        }
+      ],
+      "defaults": {
+        "implementation": "impl",
+        "review": "rev"
+      }
+    },
+    "review": {
+      "wait_minutes": 2,
+      "poll_seconds": 0.05
+    }
+  },
+  "github": {
+    "ci": [
+      {
+        "__typename": "CheckRun",
+        "name": "test",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "issues": [
+      {
+        "number": 1,
+        "title": "Show the greeting",
+        "labels": [
+          "type:afk",
+          "prio:1",
+          "state:ready"
+        ],
+        "body": "## What to build\nA greeting on the screen.\n\n## Acceptance Criteria\n- [x] the greeting exists\n- [ ] screenshots of the greeting are committed under the Evidence folder\n\nParent: None\nDepends on: None\n"
+      }
+    ]
+  },
+  "agents": {
+    "implementation": "evidence",
+    "review": "cooperative"
+  },
+  "ticks": 3,
+  "expect": {
+    "1": "passing"
+  }
+}

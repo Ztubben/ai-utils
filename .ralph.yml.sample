@@ -105,6 +105,12 @@ control_plane:
 tooling:
   allow_pointer_drift: false   # default: false
 
+# Where a Story's Evidence (screenshots, captured output) is committed on its own
+# branch. The orchestrator shows these files on the Story's pull request, so no
+# criterion has to ask for something to be attached there.
+evidence:
+  folder: docs/evidence/{issue}/   # must contain {issue}; this is the default
+
 # Who to tag when the circuit breaker trips (needs-human), and who is asked to
 # approve a protected control-plane change or arbitrate a deadlock.
 notify:

@@ -13,8 +13,12 @@ a Feature costs nothing until its first Story starts.
 """
 import json
 import os
+import posixpath
+import re
 import subprocess
 import sys
+from collections import namedtuple
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ralph_config  # noqa: E402
@@ -44,19 +48,64 @@ class Plan:
         self.created_feature = created_feature
 
 
-def pull_request_body(number):
+# The files a Story committed under its Evidence folder (#194): `files` are
+# repository-relative paths as of commit `head`, `repository_url` the web address
+# they are linked at.
+Evidence = namedtuple("Evidence", "folder files head repository_url")
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
+# GitHub refuses a body over 65,536 characters, which would strand the Story.
+EVIDENCE_LIMIT = 60000
+
+
+def _evidence_section(evidence):
+    """Show each image inline and link every other file, pinned to the head.
+
+    The links go through `blob/<sha>`, with `?raw=true` for an image: GitHub
+    serves those under the reader's own session, so they also work in a private
+    repository, and the commit keeps them valid after the branch is deleted.
+    """
+    def url(view, path):
+        return "%s/%s/%s/%s" % (evidence.repository_url, view, evidence.head,
+                                quote(path, errors="surrogateescape"))
+
+    lines, size = [], 0
+    images_last = sorted(evidence.files,
+                         key=lambda p: p.lower().endswith(IMAGE_SUFFIXES))
+    for index, path in enumerate(images_last):
+        name = re.sub(r"([\\`*_\[\]<>#@!|~&])", r"\\\1",
+                      " ".join(posixpath.relpath(path, evidence.folder).split()))
+        name = name.encode("utf-8", "replace").decode("utf-8")
+        if path.lower().endswith(IMAGE_SUFFIXES):
+            line = "\n![%s](%s?raw=true)" % (name, url("blob", path))
+        else:
+            line = "- [%s](%s)" % (name, url("blob", path))
+        size += len(line) + 1
+        if size > EVIDENCE_LIMIT:
+            lines.append("\n%d more in [the Evidence folder](%s)"
+                         % (len(images_last) - index, url("tree", evidence.folder)))
+            break
+        lines.append(line)
+    return "\n\n## Evidence\n\n" + "\n".join(lines).lstrip("\n")
+
+
+def pull_request_body(number, evidence=None):
     """The durable, machine-detectable body for a Ralph-managed Story PR."""
-    return (ralph_review.MANAGED_PR_MARKER + "\n\n"
+    body = (ralph_review.MANAGED_PR_MARKER + "\n\n"
             + "Refs #%s\n\n"
             + "Implementation is locally green; awaiting Ralph model review."
             ) % number
+    if evidence and evidence.files:
+        body += _evidence_section(evidence)
+    return body
 
 
 def implementation_green_plan(
         story, base=DEFAULT_BASE,
         branch_pattern=ralph_iterate.DEFAULT_BRANCH_PATTERN, prd=None,
         feature_pattern=ralph_iterate.DEFAULT_FEATURE_PATTERN,
-        existing_pr=None, feature_exists=True, commits_ahead=None):
+        existing_pr=None, feature_exists=True, commits_ahead=None,
+        evidence=None):
     """Return the ordered push/PR/state plan for locally green work.
 
     ``existing_pr`` must be an already-open, marked PR for the resolved head.
@@ -68,7 +117,9 @@ def implementation_green_plan(
     local Story branch has that its target does not (None when unknown); zero
     is refused, because a done-signal over an empty branch is not work to
     review (#98 -- and since #121 the tick creates the branch before the
-    iteration, so its mere existence proves nothing).  The function is pure;
+    iteration, so its mere existence proves nothing).  ``evidence`` is what the
+    Story committed under its Evidence folder, shown in the pull request's body.
+    The function is pure;
     live PR and branch discovery belong to the CLI wrapper.
     """
     errors = []
@@ -106,7 +157,7 @@ def implementation_green_plan(
 
     number = story["number"]
     title = story.get("title") or ("Story #%s" % number)
-    body = pull_request_body(number)
+    body = pull_request_body(number, evidence)
     target = topology.base
     commands = []
     created_feature = topology.feature is not None and not feature_exists
@@ -186,6 +237,43 @@ def count_commits_ahead(branch, targets, cwd=None):
         if proc.returncode == 0 and proc.stdout.strip().isdigit():
             return int(proc.stdout.strip())
     return None
+
+
+def _read(args, cwd):
+    """The command's output; raises ValueError naming what failed."""
+    proc = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="surrogateescape")
+    if proc.returncode != 0:
+        raise ValueError("%s: %s" % (" ".join(args[:3]), proc.stderr.strip()))
+    return proc.stdout
+
+
+def _repository_url(cwd=None):
+    out = _read(["gh", "repo", "view", "--json", "url"], cwd)
+    try:
+        return json.loads(out)["url"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError("invalid gh repo view JSON: %s" % exc)
+
+
+def collect_evidence(branch, pattern, number, cwd=None,
+                     repository_url=_repository_url):
+    """What the Story committed under its Evidence folder, or None.
+
+    Read from the local Story branch that is about to be pushed, never from the
+    checkout, which may be parked on another branch.  Raises ValueError when git
+    or GitHub cannot answer: evidence is never dropped silently.
+    """
+    folder = posixpath.normpath(pattern.replace("{issue}", str(number)))
+    ref = "refs/heads/%s" % branch
+    files = [path for path in _read(
+        ["git", "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref, "--",
+         folder + "/"], cwd).split("\0") if path]
+    if not files:
+        return None
+    head = _read(["git", "rev-parse", "--verify", ref], cwd).strip()
+    return Evidence(folder, files, head, repository_url(cwd))
 
 
 def open_pull_requests(branch, cwd=None):
@@ -270,12 +358,19 @@ def _cmd_green(rest):
             or remote_branch_exists(preview.feature, cwd=os.getcwd()))
         ahead = count_commits_ahead(
             preview.branch, [preview.base, branching["base"]], cwd=os.getcwd())
+        try:
+            evidence = collect_evidence(
+                preview.branch, result.config["evidence"]["folder"],
+                story["number"], cwd=os.getcwd())
+        except ValueError as exc:
+            sys.stderr.write("FAILED: implementation-green evidence: %s\n" % exc)
+            return 1
         plan = implementation_green_plan(
             story, base=branching["base"],
             branch_pattern=branching["branch_pattern"], prd=prd,
             feature_pattern=branching["feature_pattern"],
             existing_pr=existing, feature_exists=feature_exists,
-            commits_ahead=ahead)
+            commits_ahead=ahead, evidence=evidence)
 
     if not plan.ok:
         sys.stderr.write("REFUSED: implementation-green\n")

@@ -10,6 +10,7 @@ It records what it was told -- argv and the full prompt -- in the call log
 (`$SCENARIO_LOG`), and answers in the provider's own transcript shape, usage
 included, so the adapters' unwrapping and the ledger normaliser run for real.
 """
+import base64
 import json
 import os
 import re
@@ -67,8 +68,10 @@ def run(args, **kw):
 
 # --- profiles ----------------------------------------------------------------
 
-def implement_cooperatively(context, push=True, amend=False):
+def implement_cooperatively(context, push=True, amend=False, extra=None):
     """Do the Story's work on its own branch, commit, push, signal done.
+
+    `extra` maps further paths to the bytes committed there with the work.
 
     `push=False` leaves the commit local; `amend=True` rewrites the branch's
     last commit and force-pushes it -- both things the iteration prompt forbids.
@@ -107,6 +110,11 @@ def implement_cooperatively(context, push=True, amend=False):
     with open(path, "a") as fh:
         fh.write("work for #%s\n" % issue)
     run(["git", "add", path])
+    for name, content in (extra or {}).items():
+        os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+        with open(name, "wb") as fh:
+            fh.write(content)
+        run(["git", "add", name])
     run(["git", "commit", "-q", "-m", "feat: #%s" % issue])
     refspec = "refs/heads/%s:refs/heads/%s" % (branch, branch)
     if amend:
@@ -268,6 +276,26 @@ def needs_a_human(context):
             % (NEEDS_HUMAN_MARKER, context["story"]))
 
 
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+                         "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+def implement_with_evidence(context):
+    """Commit the screenshots a criterion asks for with the work (#194).
+
+    golf_practice #45: nothing told the agent where screenshots go before a
+    pull request exists, so it asked a human to attach them. It still does when
+    its prompt names no Evidence folder.
+    """
+    if "**Evidence folder**" not in context["prompt"]:
+        return ("Every criterion but the screenshots is met.\n"
+                "%s attach the screenshots of #%s to the PR"
+                % (NEEDS_HUMAN_MARKER, context["story"]))
+    folder = "docs/evidence/%s/" % context["story"]
+    return implement_cooperatively(context, extra={
+        folder + "greeting.png": PIXEL, folder + "run.txt": b"hello\n"})
+
+
 def hand_off_unchanged(context):
     """Hand off again and change nothing (#111).
 
@@ -341,6 +369,7 @@ PROFILES = {
     "strict": {"review": requesting_changes},
     "literal-noop": {"iteration": noop_iteration, "review": noop_review,
                      "response": noop_response, "arbitration": noop_arbitration},
+    "evidence": {"iteration": implement_with_evidence},
     "needs-human": {"iteration": needs_a_human},
     "idle-handoff": {"iteration": hand_off_unchanged},
     "empty-usage": every_phase(empty),

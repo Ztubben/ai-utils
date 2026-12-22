@@ -97,6 +97,9 @@ finished story can resolve half the dependency findings.
 - Render the proposed issue as `{number,title,labels,body}` JSON and lint it before you
   propose it (`ralph --lint-story -`, or `bin/ralph` inside ai-utils). Only a proposal that
   passes goes in the report.
+- A criterion that depends on the pull request is a dead end for an AFK story: reword it to
+  files committed under the Evidence folder. On a HIL story the linter only warns; move the
+  human's step into the `## Bench Test Procedure`.
 - A heading the linter can't recognize (`## Acceptance criteria`, `### AC`) makes the
   story look like it has no criteria. Fix the heading, and keep the checklist.
 - An issue with no Ralph labels at all may not be meant for the Loop (a question, a note).

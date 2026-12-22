@@ -52,6 +52,15 @@ class BacklogSnapshot(unittest.TestCase):
         snap = self.snap([_issue(1, [], body="no shape at all")])
         self.assertTrue(any("state:*" in e for e in _flags(snap, 1)["lint"]))
 
+    def test_lint_warnings_are_reported_without_failing_the_lint(self):
+        snap = self.snap([_issue(1, ["state:ready", "type:hil"], body=(
+            "## Acceptance Criteria\n\n- [ ] A photo is attached to the PR\n\n"
+            "## Bench Test Procedure\n\n1. Look.\n\n"
+            "Parent: None\nDepends on: None\n"))])
+        self.assertTrue(any("A photo is attached to the PR" in e
+                            for e in _flags(snap, 1)["lint"]))
+        self.assertTrue(snap["open"][0]["lint_ok"])
+
     def test_dependency_on_another_features_story_is_unreachable(self):
         snap = self.snap([
             _issue(10, ["prd"], body="Depends on: None\n"),

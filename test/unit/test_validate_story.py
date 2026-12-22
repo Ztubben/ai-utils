@@ -222,7 +222,91 @@ class PrioIsOptional(unittest.TestCase):
         self.assertTrue(any("prio" in e for e in result.errors))
 
 
+class PullRequestDependentCriteria(unittest.TestCase):
+    """The agent ticks every box before a pull request exists (#194)."""
+
+    def _validate(self, criterion, type_="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n%s\n" % criterion
+        if type_ == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        return ralph_story.validate_story({
+            "number": 45, "title": "t", "body": body,
+            "labels": ["state:ready", "type:" + type_]})
+
+    def test_afk_criteria_that_wait_on_the_pull_request_are_errors(self):
+        for text in ("Screenshots are attached to the PR",
+                     "Screenshots attached",
+                     "Screenshots of both views are attached.",
+                     "The run's log is attached for the reviewer",
+                     "Attach a capture of the run",
+                     "The timings are attached on the PR",
+                     "A green run is linked in the PR",
+                     "Before/after images in the pull request",
+                     "Output is added to the story's PR",
+                     "The PR description shows the run",
+                     "The PR body lists the timings"):
+            with self.subTest(text=text):
+                result = self._validate("- [ ] " + text)
+                self.assertFalse(result.ok)
+                self.assertEqual(len(result.errors), 1, result.errors)
+                self.assertIn(text, result.errors[0])
+
+    def test_a_wrapped_criterion_is_read_whole(self):
+        result = self._validate("- [ ] Screenshots of both views are linked in\n"
+                                "      the PR")
+        self.assertFalse(result.ok)
+        self.assertIn("linked in the PR", result.errors[0])
+
+    def test_branch_checkable_criteria_pass(self):
+        for text in ("Screenshots are committed under the Evidence folder",
+                     "The lint rejects \"attached to the PR\" and `in the PR`",
+                     "A unit test covers the PR body builder",
+                     "The orchestrator opens a PR with an Evidence section",
+                     "The click handler is attached to the canvas",
+                     "The parser returns an error when no debugger is attached",
+                     "The tool logs an error when no debugger is attached",
+                     "The probe reports a fault with the debugger attached",
+                     "The listing reports attached devices",
+                     "The form is refused if no photo is attached",
+                     "A user can attach an image"):
+            with self.subTest(text=text):
+                result = self._validate("- [ ] " + text)
+                self.assertTrue(result.ok, result.errors)
+                self.assertEqual(result.warnings, [])
+
+    def test_hil_criteria_only_warn(self):
+        result = self._validate("- [ ] A photo is attached to the PR", "hil")
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("A photo is attached to the PR", result.warnings[0])
+
+    def test_the_bench_test_procedure_may_name_the_pull_request(self):
+        for bench in ("1. Attach a photo to the PR",
+                      "- [ ] A photo is attached to the PR"):
+            with self.subTest(bench=bench):
+                result = self._validate("- [ ] Logic is tested", "hil", bench)
+                self.assertTrue(result.ok, result.errors)
+                self.assertEqual(result.warnings, [])
+
+    def test_shipped_examples_carry_no_warning(self):
+        for path in glob.glob(os.path.join(EXAMPLES, "*.json")):
+            self.assertEqual(ralph_story.validate_story(load(path)).warnings, [])
+
+
 class CliLintStory(unittest.TestCase):
+    def test_a_warning_is_printed_without_failing(self):
+        story = example("hil-story.json")
+        story["body"] = story["body"].replace(
+            "- [ ] ", "- [ ] A photo is attached to the PR\n- [ ] ", 1)
+        proc = subprocess.run([RALPH, "--lint-story", "-"], cwd=REPO_ROOT,
+                              input=json.dumps(story), text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OK:", proc.stdout)
+        self.assertIn("WARNING", proc.stderr)
+        self.assertIn("A photo is attached to the PR", proc.stderr)
+
     def _run(self, path):
         return subprocess.run(
             [RALPH, "--lint-story", path],

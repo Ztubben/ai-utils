@@ -56,6 +56,21 @@ Ask: *can CI alone prove this Passing, with no hardware in the loop?*
 - Neither yet, because a design decision is missing → **Blocker** (`ready-for-human`, not
   `state:ready`), not a type.
 
+## Write criteria the story branch can prove
+
+The agent ticks every acceptance criterion **before** a pull request exists, and it may not open
+one. So each criterion it must tick has to be **checkable from the story branch alone**: a test,
+a gating step or a committed file.
+
+- **Don't:** `- [ ] Screenshots of both views are attached to the PR`
+- **Do:** `- [ ] Screenshots of both views are committed under the Evidence folder`
+
+The Evidence folder is `evidence.folder` in `.ralph.yml` (default `docs/evidence/{issue}/`). The
+orchestrator shows what is in it on the story's pull request, so nobody has to attach anything.
+
+"In the PR" wording is only for things a **human** does. On a HIL story those belong in the
+`## Bench Test Procedure`, never in the Acceptance Criteria.
+
 ## Advisory sizing checklist (no hard gate)
 
 Each story must fit a single agent context window and be independently verifiable. This is
@@ -95,6 +110,8 @@ Rules the template encodes (verify with `ralph --lint-story`, below):
 
 - Exactly one `state:` and one `type:` label (except Blockers); at most one (optional) `prio:` label.
 - A `## Acceptance Criteria` heading with at least one `- [ ]` checklist item.
+- No criterion depends on the pull request ("screenshots attached", "in the PR", "PR
+  description"): an error on an AFK story, a warning on a HIL story. Quoted or backticked wording is ignored.
 - HIL stories additionally carry a `## Bench Test Procedure` section.
 - A `Parent:` line linking the story to its Feature's PRD issue (`Parent: #N`), or
   `Parent: None` for an Orphan Story (one that belongs to no Feature). The `Parent:` line is

@@ -87,6 +87,26 @@ class HappyPathIsReallyDriven(unittest.TestCase):
                          [("ralph/model-review", "success")])
 
 
+class EvidenceReachesThePullRequest(unittest.TestCase):
+    """#194: golf_practice #45 parked on a human to attach its screenshots."""
+
+    def test_committed_screenshots_are_shown_and_no_human_is_asked(self):
+        result = harness.run_scenario(
+            harness.load("evidence_reaches_the_pull_request"), keep=True)
+        self.addCleanup(result.world.cleanup)
+        (pr,) = result.world.state()["pulls"].values()
+        _, section = pr["body"].split("\n## Evidence\n")
+        blob = r"https://\S+/blob/%s/docs/evidence/1/" % pr["mergedHeadOid"]
+        self.assertRegex(section, r"!\[greeting\.png\]\(%sgreeting\.png\?raw=true\)" % blob)
+        self.assertRegex(section, r"- \[run\.txt\]\(%srun\.txt\)" % blob)
+        calls = result.world.calls()
+        self.assertEqual([c["phase"] for c in calls if c["tool"] not in ("gh", "git")],
+                         ["iteration", "review"])
+        self.assertFalse([c for c in calls if c["tool"] == "gh"
+                          and "--add-label" in c["argv"] and "needs-human" in
+                          c["argv"][c["argv"].index("--add-label") + 1]])
+
+
 class RunnerGoesRed(unittest.TestCase):
     def test_a_story_short_of_its_expected_state_fails_the_scenario(self):
         spec = harness.load("afk_happy_path")

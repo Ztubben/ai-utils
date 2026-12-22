@@ -36,6 +36,13 @@ The integration branch for one Feature, created from the base branch when the Fe
 **Story Pull Request**:
 The one Ralph-managed pull request a story owns, from its story branch into its base — the base branch for an Orphan Story, its Feature Branch for a Feature story. The story is the unit of the pull request, so the reviewed diff is that story's change alone and the Negotiation Round budget is that story's own. A Feature's stories never share one.
 
+**Evidence**:
+Files that show a human what a story did — screenshots, captured output, measurement logs — committed to the story's own branch. An acceptance criterion that asks for evidence is met once the files are committed, before any pull request exists; the orchestrator then shows them on the Story Pull Request, images inline and other files linked, pinned to the head commit.
+_Avoid_: attachments, artifacts (use "Evidence")
+
+**Evidence folder**:
+Where one story's Evidence is committed: the `evidence.folder` pattern in `.ralph.yml`, default `docs/evidence/{issue}/`. One folder per story, inside the superproject. Missing or empty means the Story Pull Request has no Evidence section.
+
 **Reset-on-block**:
 When a Feature's story is demoted to `state:blocked`, its work stays where it already is — on its own story branch, which never reached the feature branch — and that branch is pushed so a human can reach it. The demotion comment on the issue must describe the failure and name the branch. Nothing is rewound and no sibling story is disturbed.
 

@@ -58,6 +58,7 @@ class ValidationResult:
         protected = (c.get("control_plane") or {}).get("protected") or []
         lines.append("protected control plane: %s"
                      % (", ".join(protected) if protected else "(none)"))
+        lines.append("evidence folder: %s" % c.get("evidence", {}).get("folder"))
         lines.append("notify: @%s" % c.get("notify", {}).get("github"))
         steps = ", ".join(s.get("name", "?") for s in c.get("gating", []))
         lines.append("gating steps: %s" % steps)
@@ -209,6 +210,14 @@ def _control_plane_errors(data):
     return errors
 
 
+def _evidence_errors(data):
+    """The Evidence folder is committed, so it must lie inside the repository."""
+    folder = (data.get("evidence") or {}).get("folder", "")
+    if os.path.isabs(folder) or ".." in folder.split("/"):
+        return ["evidence/folder: %r must be a repository-relative path" % folder]
+    return []
+
+
 def load_and_validate(config_path, schema_path=DEFAULT_SCHEMA):
     if not os.path.isfile(config_path):
         return ValidationResult(False, ["config file not found: %s" % config_path])
@@ -243,7 +252,7 @@ def validate_text(text, source, schema_path=DEFAULT_SCHEMA):
         return ValidationResult(False, [format_error(e) for e in errors])
 
     cross_field = (_gating_errors(data) + _model_catalog_errors(data)
-                   + _control_plane_errors(data))
+                   + _control_plane_errors(data) + _evidence_errors(data))
     if cross_field:
         return ValidationResult(False, cross_field)
 

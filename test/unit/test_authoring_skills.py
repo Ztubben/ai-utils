@@ -32,6 +32,12 @@ class RalphStorySkillEncoding(unittest.TestCase):
         self.assertIn("Parent: None", self.text,
                       "must document `Parent: None` for Orphan Stories")
 
+    def test_documents_criteria_checkable_from_the_story_branch(self):
+        text = " ".join(self.text.split())
+        self.assertIn("checkable from the story branch alone", text)
+        self.assertIn("attached to the PR", text)
+        self.assertIn("committed under the Evidence folder", text)
+
     def test_documents_cross_feature_dependency_prohibition(self):
         self.assertIn("cross-Feature", self.text,
                       "must document the cross-Feature dependency prohibition")

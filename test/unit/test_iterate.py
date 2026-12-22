@@ -334,6 +334,12 @@ class AgentPromptV1(unittest.TestCase):
     def test_uses_hil_terminology_not_hitl(self):
         self.assertNotIn("HITL", self.text)
 
+    def test_evidence_is_committed_to_the_evidence_folder(self):
+        text = " ".join(self.text.split())
+        for needle in ("Evidence folder", "`evidence.folder`",
+                       "docs/evidence/{issue}/", "never wait for a pull request"):
+            self.assertIn(needle, text)
+
     def test_gating_uses_targeted_tests_until_the_final_gate(self):
         for directive in (
             "run only targeted tests",

@@ -424,6 +424,7 @@ def cmd_repo(state, args):
     repo = state["repo"]
     view = {"name": repo["name"], "owner": {"login": repo["owner"]},
             "nameWithOwner": "%s/%s" % (repo["owner"], repo["name"]),
+            "url": "https://github.com/%s/%s" % (repo["owner"], repo["name"]),
             "defaultBranchRef": {"name": repo["defaultBranch"]}}
     return emit(select_fields(view, opts["--json"]), opts)
 

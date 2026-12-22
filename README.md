@@ -390,6 +390,11 @@ control_plane:
     - .github/workflows/**
     - .ralph.yml
 
+# Where a Story's Evidence (screenshots, captured output) is committed. The
+# orchestrator shows these files on the Story's pull request when it opens it.
+evidence:
+  folder: docs/evidence/{issue}/   # must contain {issue} (default)
+
 # Who gets tagged when the circuit breaker trips (needs-human), asked to
 # arbitrate a deadlock, or asked to approve a control-plane change.
 notify:
