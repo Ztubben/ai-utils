@@ -688,16 +688,26 @@ def _given(paths, held):
 
 def _scheduled(launches, held):
     """The Slots that units or crontab entries, each a (directory, environment),
-    run their Ticks in: one per repository and Slot."""
-    found = {}
+    run their Ticks in."""
+    found = []
     for cwd, env in launches:
         place = _locate(cwd)
         number = env.get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
         lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or place.get("common")
         running = bool(lock_dir) and _is_held(
             os.path.join(cwd, ralph_slot.lock_file(lock_dir, number)), held)
-        key = place["repository"], number
-        found[key] = found.get(key, False) or running
+        found.append({"repository": place["repository"], "slot": number,
+                      "running": running})
+    return found
+
+
+def _one_each(slots):
+    """One per repository and Slot, running if any source saw its lock held:
+    only the entry that sets RALPH_LOCK_DIR knows where that lock is."""
+    found = {}
+    for slot in slots:
+        key = slot["repository"], slot["slot"]
+        found[key] = found.get(key, False) or slot["running"]
     return [{"repository": repository, "slot": number, "running": running}
             for (repository, number), running in found.items()]
 
@@ -717,13 +727,14 @@ def collect(given=()):
         if repository_of(unit):
             unit["WorkingDirectory"] = _locate(repository_of(unit))["repository"]
     held = _held_locks()
+    lock_slots = _scheduled(_read_crontab() + [
+        (repository_of(unit), environment_of(unit))
+        for unit in ticks if repository_of(unit)], held)
     if given:
-        errors, lock_slots = _given(given, held)
+        errors, found = _given(given, held)
         ticks = [unit for unit in ticks if repository_of(unit) in errors]
-    else:
-        lock_slots = _scheduled(_read_crontab(), held)
-    lock_slots += _scheduled([(repository_of(unit), environment_of(unit))
-                              for unit in ticks if repository_of(unit)], held)
+        lock_slots = found + [slot for slot in lock_slots if slot["repository"] in errors]
+    lock_slots = _one_each(lock_slots)
     failed = [unit for unit in ticks if health_of(unit) == FAILED]
     paths = sorted(({repository_of(unit) for unit in ticks} - {None})
                    | {slot["repository"] for slot in lock_slots} | set(errors))

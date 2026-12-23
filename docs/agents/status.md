@@ -45,8 +45,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `_run` drops the caller's `GIT_DIR` and `GH_REPO`: `gh` prefers `GH_REPO` over its cwd, so every
   Loop would get that one repository's answer.
 - **Outside systemd** (#200). `collect(given)` adds `lock_slots`: Slots and whether their Tick lock
-  is held. For given PATHs these are the `<repo>.ralph-slot-N` worktrees plus any Slot whose lock is held; for
-  the crontab, the Slots its entries name. A Slot that also has a unit is the unit's row only, and
+  is held: the Slots that units and crontab entries name and, for given PATHs, also the
+  `<repo>.ralph-slot-N` worktrees and any Slot whose lock is held. PATHs read the crontab too, because
+  only an entry's `RALPH_LOCK_DIR` says where its lock is; `_one_each` merges the sources. A Slot that also has a unit is the unit's row only, and
   a held lock turns an idle unit `running`: a Tick started by hand uses the same Slot (seen live).
   A row without a unit has `unit: null` and never a `timer` item or a last result, because nothing records
   one: `failed` cannot be seen there.

@@ -707,8 +707,20 @@ class Command(unittest.TestCase):
         self.hold(os.path.join(locks, "ralph-tick-slot-1.lock"))
         self.world["crontab"] = "@daily cd %s && RALPH_LOCK_DIR=%s bin/ralph.sh" % (
             self.app, locks)
-        self.assertEqual(self.rows(self.status("--json")),
-                         {self.app: [("1", None, "running")]})
+        self.slot(self.app)
+        for args in ((), (self.app,)):
+            with self.subTest(args=args):
+                self.assertEqual(self.rows(self.status("--json", *args)),
+                                 {self.app: [("1", None, "running")]})
+        self.assert_no_lock_taken()
+
+    def test_paths_need_a_crontab_that_can_be_read(self):
+        # It may name the lock directory, without which "idle" would be a guess.
+        self.slot(self.app)
+        self.world["crontab_error"] = "crontab: permission denied"
+        done = self.status(self.app)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("cannot read the crontab", done.stderr)
 
     def test_a_crontab_loop_whose_repository_is_gone_is_unreadable(self):
         gone = os.path.join(self.tmp, "gone")
