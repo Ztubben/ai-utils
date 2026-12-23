@@ -1,5 +1,5 @@
 """`ralph --status`: a read-only report of every Loop on this machine (#197, #198, #199,
-PRD #196).
+#201, PRD #196).
 
 The health and attention rules are tested on the pure `build_report`. The rest
 runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`, `ps`, `gh`
@@ -7,6 +7,7 @@ and `git` on `PATH`: what it discovers, what it prints, its exit code, and that
 it changes nothing.
 """
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 import json
 import os
 import socket
@@ -563,6 +564,134 @@ class Text(unittest.TestCase):
                          ralph_status.render_text(found))
 
 
+class Page(HTMLParser):
+    """A rendered page as a browser reads it: its elements, and the text of each."""
+
+    VOID = ("meta",)
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=True)
+        self.elements, self.stack = [], []
+        self.feed(text)
+        self.close()
+        assert not self.stack, "unclosed: %s" % self.stack
+
+    def handle_starttag(self, tag, attrs):
+        element = {"tag": tag, "attrs": dict(attrs), "text": "",
+                   "inside": [parent["tag"] for parent in self.stack]}
+        self.elements.append(element)
+        if tag not in self.VOID:
+            self.stack.append(element)
+
+    def handle_endtag(self, tag):
+        assert self.stack.pop()["tag"] == tag, tag
+
+    def handle_data(self, data):
+        for element in self.stack:
+            element["text"] += data
+
+    def texts(self, tag):
+        return [element["text"] for element in self.elements if element["tag"] == tag]
+
+
+HOSTILE = '<script>alert("x")</script><img src="https://evil.example/x.png">'
+
+
+class Html(unittest.TestCase):
+    def fixture(self, title="A title", line="a log line"):
+        """A report with something in every section."""
+        issues = [dict(item, title=title) for item in BACKLOG + [
+            fallback(20), issue(21, "state:blocked", "needs-human")]]
+        units = [running(), failed("ralph@2.service", Environment="RALPH_SLOT=2"),
+                 service("b.service", "/code/b")]
+        found = ralph_status.build_report({
+            "host": "box", "monotonic": 0.0, "services": units,
+            "timers": [timer(), timer("ralph@2.timer"), timer("b.timer")],
+            "journals": {"ralph@2.service": {"lines": [line], "error": None}},
+            "repositories": {
+                "/code/app": {"name": "o/app", "error": None, "common": "/code/app/.git",
+                              "claims": [claim(4), claim(5, left=-60, holder="far:1")],
+                              "held_issues": {4: dict(issue(4), title=title)},
+                              "issues": issues, "pulls": [pull(40, 4)],
+                              "open_issues": [i for i in issues if i["state"] == "OPEN"]},
+                "/code/b": {"name": None, "error": "no network"}},
+            "slots": {"ralph.service": {"path": "/code/app.ralph-slot-1", "clone": "c1",
+                                        "branch": "ralph/4-x", "branch_issue": 4}},
+            "processes": {"list": TREE, "error": None}}, NOW, 3600)
+        return json.loads(json.dumps(found))  # what --json prints is enough
+
+    def test_the_page_shows_every_section_of_the_report(self):
+        found = self.fixture()
+        page = Page(ralph_status.render_html(found))
+        body = page.texts("body")[0]
+        self.assertEqual({item["kind"] for item in found["attention"]}, {
+            "stalled-agent", "failed-tick", "expired-claim", "breaker-halt",
+            "fallback-issue", "unreadable-repository"})
+        for item in found["attention"]:
+            self.assertIn(item["reason"], body)
+        for text in ("/code/app", "o/app", "ralph@2.service", "exit-code",
+                     "/code/app.ralph-slot-1", "ralph/4-x", "claude, pid 102, running 2h 5m",
+                     "far:1", "expired", "#4 A title: PR #40", "#5 A title: no open pull",
+                     "#21 A title", "#3 A title (in-progress)", "#8 A title", "#20 A title",
+                     "halt (needs-human", "/code/b", "no network"):
+            self.assertIn(text, body)
+        for state, count in found["loops"][0]["backlog"]["counts"].items():
+            self.assertIn("%d %s" % (count, state), body)
+        self.assertEqual(page.texts("h2"), ["Needs attention", "/code/app o/app", "/code/b"])
+
+    def test_a_failed_slots_journal_is_in_a_collapsed_block(self):
+        page = Page(ralph_status.render_html(self.fixture(line="  boom")))
+        block, = [e for e in page.elements if e["tag"] == "details"]
+        self.assertNotIn("open", block["attrs"])
+        self.assertIn("ralph@2.service", page.texts("summary")[0])
+        lines, = [e for e in page.elements if e["tag"] == "pre"]
+        self.assertIn("details", lines["inside"])
+        self.assertEqual(lines["text"], "  boom")
+
+    def test_the_page_references_nothing_outside(self):
+        text = ralph_status.render_html(self.fixture())
+        self.assertNotIn("//", text)
+        self.assertNotRegex(text, r"(?i)url\(|@import")
+        page = Page(text)
+        self.assertFalse({"script", "link", "img", "iframe", "a", "base"}
+                         & {element["tag"] for element in page.elements})
+        for element in page.elements:
+            self.assertFalse({"src", "href", "srcset", "style", "action"}
+                             & set(element["attrs"]), element)
+        self.assertIn("default-src 'none'", text)
+
+    def test_text_from_outside_is_escaped(self):
+        plain = Page(ralph_status.render_html(self.fixture()))
+        text = ralph_status.render_html(self.fixture(title=HOSTILE, line=HOSTILE + "\x1b[2J"))
+        self.assertNotIn("<script", text)
+        self.assertNotIn(HOSTILE, text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", text)
+        page = Page(text)
+        # It adds no element, and reads as what it was.
+        self.assertEqual([e["tag"] for e in page.elements], [e["tag"] for e in plain.elements])
+        self.assertEqual(page.texts("pre"), [HOSTILE])
+        self.assertIn("#8 " + HOSTILE, page.texts("li"))
+
+    def test_every_string_of_the_report_is_escaped(self):
+        def poison(value, key=None):
+            if isinstance(value, dict):
+                return {name: poison(item, name) for name, item in value.items()}
+            if isinstance(value, list):
+                return [poison(item) for item in value]
+            # The Loop's own words: a time is parsed, and a health compared.
+            own = key in ("generated_at", "last_start", "next_fire", "expiry", "health")
+            return value + "<b>" if isinstance(value, str) and not own else value
+        text = ralph_status.render_html(poison(self.fixture()))
+        self.assertIn("&lt;b&gt;", text)
+        self.assertNotIn("<b>", text)
+
+    def test_an_empty_machine_and_a_healthy_one_say_so(self):
+        self.assertIn("No systemd user service", ralph_status.render_html(report([], [])))
+        self.assertIn("Nothing needs attention",
+                      ralph_status.render_html(report([service()], [timer()])))
+
+
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -972,6 +1101,44 @@ class Command(unittest.TestCase):
                 self.assertIn("rate limited", loop["error"])
                 self.assertEqual((loop["name"], loop["backlog"]), ("o/app", None))
 
+    def test_html_writes_the_page_and_exits_like_the_text_view(self):
+        path = os.path.join(self.tmp, "status.html")
+        self.healthy()
+        for issues, code in ([], 0), ([issue(1, "state:blocked", "needs-human")], 3):
+            for args in ("--html", path), ("--html=" + path,):
+                with self.subTest(code=code, args=args):
+                    self.world["issues"] = {self.app: issues}
+                    self.assertEqual(self.status().returncode, code)
+                    done = self.status(*args)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (code, "", ""))
+                    with open(path, encoding="utf-8") as fh:
+                        page = Page(fh.read())
+                    self.assertIn(self.app + " o/app", page.texts("h2"))
+                    os.remove(path)
+
+    def test_a_title_that_is_no_valid_text_still_gives_a_page(self):
+        path = os.path.join(self.tmp, "status.html")
+        self.units(service("ralph.service", self.app), timer())
+        self.world["issues"] = {self.app: [dict(issue(1, "state:ready"), title="å \ud800 x")]}
+        self.assertEqual(self.status("--html", path).returncode, 0)
+        with open(path, encoding="utf-8") as fh:
+            self.assertIn("#1 å ? x", fh.read())
+
+    def test_a_page_that_cannot_be_written_is_an_error(self):
+        self.healthy()
+        done = self.status("--html", os.path.join(self.tmp, "absent", "status.html"))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("cannot write", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_html_needs_a_file_and_is_not_json(self):
+        for args in (["--html"], ["--html="], ["--html", "--json"], ["--json", "--html", "x"]):
+            with self.subTest(args=args):
+                done = self.status(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("usage:", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "x")))
+
     def test_the_command_changes_nothing(self):
         self.world["issues"] = {self.app: BACKLOG + [
             fallback(20), issue(21, "state:blocked", "needs-human")]}
@@ -981,6 +1148,7 @@ class Command(unittest.TestCase):
                    timer("other.timer"))
         before = self.snapshot()
         self.assertEqual(self.status().returncode, 3)
+        self.assertEqual(self.status("--html", os.path.join(self.tmp, "x.html")).returncode, 3)
         # No lock file, ref, FETCH_HEAD, index refresh or clone id anywhere.
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.assert_only_reads(),
@@ -1009,7 +1177,7 @@ class Command(unittest.TestCase):
 
     def test_help_documents_it(self):
         done = subprocess.run([RALPH, "--help"], text=True, stdout=subprocess.PIPE)
-        self.assertIn("ralph --status [--json] [--stall-after DURATION]", done.stdout)
+        self.assertIn("ralph --status [--json | --html FILE] [--stall-after DURATION]", done.stdout)
 
 
 if __name__ == "__main__":

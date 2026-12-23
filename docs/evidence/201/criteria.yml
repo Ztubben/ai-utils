@@ -1,0 +1,12 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_page_shows_every_section -k test_a_failed_slots_journal_is_in -k test_html_writes_the_page
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_page_references_nothing_outside
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_text_from_outside_is_escaped -k test_every_string_of_the_report_is_escaped
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Html
+  5:
+    command: test/run.sh
+    ci: test

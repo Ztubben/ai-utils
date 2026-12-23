@@ -1,18 +1,19 @@
 """`ralph --status`: every Loop on this machine, its health, its running work, the
-Claims on its origin and its backlog (#197, #198, #199, PRD #196).
+Claims on its origin and its backlog (#197, #198, #199, #201, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
 collected (systemd's own unit properties, processes, journal tails, repository
 and Claim reads) into the versioned report document, which is the contract -- `--json` prints it, and
-`render_text` reads nothing else. The collection below it only asks: no Tick
+`render_text` and `render_html` read nothing else. The collection below it only asks: no Tick
 lock, no ref written, no push, no GitHub write.
 
-  ralph_status.py [--json] [--stall-after DURATION]
+  ralph_status.py [--json | --html FILE] [--stall-after DURATION]
       exit 0: nothing needs attention, 3: something does,
-      2: bad usage, or systemd could not be asked
+      2: bad usage, systemd could not be asked, or FILE could not be written
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 import re
@@ -575,7 +576,7 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
             "host": observations["host"], "loops": loops, "attention": attention}
 
 
-# --- the text view: reads the report and nothing else ----------------------
+# --- what both views say, in the same words --------------------------------
 
 def _clean(text):
     """Text from outside (a log, an error) must not drive the terminal."""
@@ -597,30 +598,94 @@ def _result(row):
     return "unknown" if row["last_start"] else "never run"
 
 
-def _backlog_lines(backlog):
-    def name(entry):
-        return "#%d %s" % (entry["number"], entry["title"])
+def _place(item):
+    """Where an attention item is."""
+    where = item["loop"] or "(no repository)"
+    if item["unit"]:
+        where += " slot %s (%s)" % (item["slot"], item["unit"])
+    return where
 
+
+SLOT_COLUMNS = ("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")
+
+
+def _slot_cells(row):
+    return (row["slot"], row["unit"], row["health"], _local(row["last_start"]),
+            _result(row), _local(row["next_fire"]))
+
+
+def _story_name(story):
+    return "#%s %s" % (story["number"], story["title"] or "(title unknown)") \
+        if story else "no known Story"
+
+
+def _work_facts(row):
+    """What a running Slot works with, by name."""
+    agent = row["agent"]
+    if agent:
+        doing = "%s, pid %d, running %s%s" % (
+            agent["provider"], agent["pid"], _span(agent["running_seconds"]),
+            " (stalled)" if agent["stalled"] else "")
+    else:
+        doing = "unknown: %s" % row["agent_error"] if row["agent_error"] else "none running"
+    return [("worktree", row["worktree"] or "unknown"),
+            ("branch", row["branch"] or "none checked out"), ("agent", doing)]
+
+
+CLAIM_COLUMNS = ("ISSUE", "HOLDER", "EXPIRES", "")
+
+
+def _claim_cells(claim):
+    notes = [word for word in ("expired", "orphaned") if claim[word]]
+    if claim["error"]:
+        notes = ["unreadable: %s" % claim["error"]]
+    return ("#%s" % claim["issue"], claim["holder"] or "?",
+            _local(claim["expiry"]), ", ".join(notes))
+
+
+def _decision(backlog):
+    """What the next Tick would do."""
     tick = backlog["next_tick"]
     decision = tick["action"]
     if tick["story"] is not None:
         decision += " #%d %s" % (tick["story"], tick["title"])
     elif tick["reason"]:
         decision += " (%s)" % tick["reason"]
-    out = ["  next tick: " + decision,
-           "  stories: " + ", ".join("%d %s" % (count, state)
-                                     for state, count in backlog["counts"].items())]
-    for title, lines in (
-            ("in review", ["%s: %s" % (name(entry), ", ".join(
-                pr["url"] for pr in entry["pull_requests"]) or "no open pull request")
-                for entry in backlog["in_review"]]),
-            ("halted by", [name(entry) for entry in backlog["halted_by"]]),
-            ("needs-human", ["%s (%s)" % (name(entry), entry["state"] or "no state")
-                             for entry in backlog["needs_human"]]),
-            ("blockers", [name(entry) for entry in backlog["blockers"]])):
-        if lines:
-            out.append("  %s:" % title)
-            out += ["    " + line for line in lines]
+    return decision
+
+
+def _counts(backlog):
+    return ", ".join("%d %s" % (count, state) for state, count in backlog["counts"].items())
+
+
+def _backlog_groups(backlog, pull_request):
+    """The (title, lines) of each kind of issue there is any of. *pull_request*
+    is how the view writes one."""
+    def name(entry):
+        return "#%d %s" % (entry["number"], entry["title"])
+
+    groups = (
+        ("in review", ["%s: %s" % (name(entry), ", ".join(
+            pull_request % pr for pr in entry["pull_requests"]) or "no open pull request")
+            for entry in backlog["in_review"]]),
+        ("halted by", [name(entry) for entry in backlog["halted_by"]]),
+        ("needs-human", ["%s (%s)" % (name(entry), entry["state"] or "no state")
+                         for entry in backlog["needs_human"]]),
+        ("blockers", [name(entry) for entry in backlog["blockers"]]))
+    return [(title, lines) for title, lines in groups if lines]
+
+
+NOTHING = "Nothing needs attention."
+NO_LOOPS = "No systemd user service on this machine runs a Ralph Loop tick."
+
+
+# --- the text view: reads the report and nothing else ----------------------
+
+def _backlog_lines(backlog):
+    out = ["  next tick: " + _decision(backlog), "  stories: " + _counts(backlog)]
+    for title, lines in _backlog_groups(backlog, "%(url)s"):
+        out.append("  %s:" % title)
+        out += ["    " + line for line in lines]
     return out
 
 
@@ -632,47 +697,27 @@ def _table(rows, indent="  "):
 
 def _work_lines(row):
     """What a running Slot is doing."""
-    story, agent = row["story"], row["agent"]
-    out = ["  slot %s (%s) is working on %s" % (row["slot"], row["unit"], "#%s %s" % (
-        story["number"], story["title"] or "(title unknown)") if story else "no known Story")]
-    out.append("    worktree: %s" % (row["worktree"] or "unknown"))
-    out.append("    branch:   %s" % (row["branch"] or "none checked out"))
-    if agent:
-        out.append("    agent:    %s, pid %d, running %s%s" % (
-            agent["provider"], agent["pid"], _span(agent["running_seconds"]),
-            " (stalled)" if agent["stalled"] else ""))
-    else:
-        out.append("    agent:    " + ("unknown: %s" % row["agent_error"]
-                                       if row["agent_error"] else "none running"))
-    return out
+    out = ["  slot %s (%s) is working on %s" % (row["slot"], row["unit"],
+                                                _story_name(row["story"]))]
+    return out + ["    %-9s %s" % (name + ":", value) for name, value in _work_facts(row)]
 
 
 def _claim_lines(claims):
     if not claims:
         return ["  Claims on origin: " + ("unknown" if claims is None else "none")]
-    rows = [("ISSUE", "HOLDER", "EXPIRES", "")]
-    for claim in claims:
-        notes = [word for word in ("expired", "orphaned") if claim[word]]
-        if claim["error"]:
-            notes = ["unreadable: %s" % claim["error"]]
-        rows.append(("#%s" % claim["issue"], claim["holder"] or "?",
-                     _local(claim["expiry"]), ", ".join(notes)))
-    return ["  Claims on origin:"] + _table(rows, "    ")
+    return ["  Claims on origin:"] + _table(
+        [CLAIM_COLUMNS] + [_claim_cells(claim) for claim in claims], "    ")
 
 
 def render_text(report):
     out = ["Ralph Loops on %s, %s" % (report["host"], _local(report["generated_at"])), ""]
     if report["attention"]:
         out.append("Needs attention")
-        for item in report["attention"]:
-            where = item["loop"] or "(no repository)"
-            if item["unit"]:
-                where += " slot %s (%s)" % (item["slot"], item["unit"])
-            out.append("  ! %s: %s" % (where, item["reason"]))
+        out += ["  ! %s: %s" % (_place(item), item["reason"]) for item in report["attention"]]
     else:
-        out.append("Nothing needs attention.")
+        out.append(NOTHING)
     if not report["loops"]:
-        out += ["", "No systemd user service on this machine runs a Ralph Loop tick."]
+        out += ["", NO_LOOPS]
     for loop in report["loops"]:
         title = loop["repository"] or "(no repository)"
         if loop["name"]:
@@ -680,10 +725,7 @@ def render_text(report):
         out += ["", title]
         if loop["error"]:
             out.append("  error: %s" % loop["error"])
-        table = [("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")]
-        table += [(row["slot"], row["unit"], row["health"], _local(row["last_start"]),
-                   _result(row), _local(row["next_fire"])) for row in loop["slots"]]
-        out += _table(table)
+        out += _table([SLOT_COLUMNS] + [_slot_cells(row) for row in loop["slots"]])
         for row in loop["slots"]:
             if row["health"] == RUNNING:
                 out += _work_lines(row)
@@ -697,6 +739,147 @@ def render_text(report):
         if loop["backlog"]:
             out += _backlog_lines(loop["backlog"])
     return "\n".join(_clean(line) for line in out) + "\n"
+
+
+# --- the HTML view: reads the report and nothing else ----------------------
+
+# The page is one file that loads nothing. The policy holds the browser to that,
+# should markup ever get past `_escape`.
+PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%(title)s</title>
+<style>
+:root { color-scheme: light dark; --page: #f6f7f9; --card: #fff; --text: #1c2128;
+  --quiet: #57606a; --line: #d5dae0; --bad: #b42318; --good: #1a7f37; --busy: #0759b5; }
+@media (prefers-color-scheme: dark) { :root { --page: #14171c; --card: #1d2127;
+  --text: #e3e7ec; --quiet: #9ca6b1; --line: #363d47; --bad: #ff8f85; --good: #6fd388;
+  --busy: #82b8ff; } }
+body { margin: 0 auto; max-width: 70rem; padding: 1.5rem 1rem; background: var(--page);
+  color: var(--text); font: 15px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+h3 { font-size: .95rem; margin: 1.25rem 0 .25rem; }
+h4 { font-size: .9rem; font-weight: 600; margin: .75rem 0 0; }
+p { margin: .25rem 0; }
+ul { margin: .25rem 0; padding-left: 1.25rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  margin-top: 1rem; padding: 1rem; }
+section.attention { border-left: 4px solid var(--bad); }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%%; }
+th, td { border-bottom: 1px solid var(--line); padding: .3rem 1rem .3rem 0; text-align: left;
+  vertical-align: top; overflow-wrap: normal; }
+th { color: var(--quiet); font-size: .75rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem 1rem; margin: .25rem 0; }
+dt, .quiet { color: var(--quiet); }
+dd { margin: 0; }
+.failed, .error { color: var(--bad); font-weight: 600; }
+.running { color: var(--busy); font-weight: 600; }
+.idle { color: var(--good); }
+details { margin-top: .75rem; }
+summary { cursor: pointer; }
+pre { background: var(--page); border: 1px solid var(--line); border-radius: 6px;
+  margin: .5rem 0 0; overflow-x: auto; padding: .75rem; font-size: .8rem; }
+</style>
+</head>
+<body>
+%(body)s
+</body>
+</html>
+"""
+
+
+def _escape(text):
+    return html.escape(_clean(text), quote=True)
+
+
+def _element(tag, content, css=None):
+    """One element. *content* is text, which is escaped, or a list of elements
+    already made here: nothing else puts text on the page."""
+    inner = "".join(content) if isinstance(content, list) else _escape(content)
+    return "<%s%s>%s</%s>" % (tag, ' class="%s"' % _escape(css) if css else "", inner, tag)
+
+
+def _html_table(columns, rows):
+    """*rows* holds the cells of each line, and the CSS class of any of them."""
+    lines = [_element("tr", [_element("th", name) for name in columns])]
+    lines += [_element("tr", [_element("td", cell, classes.get(index))
+                              for index, cell in enumerate(cells)]) for cells, classes in rows]
+    return _element("div", [_element("table", lines)], "table")
+
+
+def _html_list(lines):
+    return _element("ul", [_element("li", line) for line in lines])
+
+
+def _html_slot(row):
+    """What a Slot has to show besides its line in the table."""
+    out, name = [], "Slot %s (%s)" % (row["slot"], row["unit"])
+    if row["health"] == RUNNING:
+        out.append(_element("h3", "%s is working on %s" % (name, _story_name(row["story"]))))
+        out.append(_element("dl", [_element("dt", fact) + _element("dd", value)
+                                   for fact, value in _work_facts(row)]))
+    if row["journal"]:
+        out.append(_element("details", [
+            _element("summary", "Journal of %s, last invocation" % row["unit"]),
+            _element("pre", ["\n".join(_escape(line) for line in row["journal"])])]))
+    if row["journal_error"]:
+        out.append(_element("p", "cannot read the journal of %s: %s"
+                            % (row["unit"], row["journal_error"]), "error"))
+    return out
+
+
+def _html_loop(loop):
+    title = [_escape(loop["repository"] or "(no repository)")]
+    if loop["name"]:
+        title += [" ", _element("span", loop["name"], "quiet")]
+    out = [_element("h2", title)]
+    if loop["error"]:
+        out.append(_element("p", "error: %s" % loop["error"], "error"))
+    out.append(_html_table(SLOT_COLUMNS, [(_slot_cells(row), {2: row["health"]})
+                                          for row in loop["slots"]]))
+    for row in loop["slots"]:
+        out += _html_slot(row)
+    out.append(_element("h3", "Claims on origin"))
+    if loop["claims"]:
+        out.append(_html_table(CLAIM_COLUMNS, [(_claim_cells(claim), {3: "error"})
+                                               for claim in loop["claims"]]))
+    else:
+        out.append(_element("p", "unknown" if loop["claims"] is None else "none", "quiet"))
+    out.append(_element("h3", "Backlog"))
+    backlog = loop["backlog"]
+    if backlog is None:
+        return _element("section", out + [_element("p", "unknown", "quiet")])
+    out.append(_element("dl", [
+        _element("dt", "next tick"), _element("dd", _decision(backlog)),
+        _element("dt", "stories"), _element("dd", _counts(backlog))]))
+    # By number: the page names no address outside this machine.
+    for name, lines in _backlog_groups(backlog, "PR #%(number)d"):
+        out += [_element("h4", name), _html_list(lines)]
+    if backlog["fallback_issue"]:
+        out += [_element("h4", "fallback issue"),
+                _html_list(["#%(number)d %(title)s" % backlog["fallback_issue"]])]
+    return _element("section", out)
+
+
+def render_html(report):
+    title = "Ralph Loops on %s" % report["host"]
+    out = [_element("h1", title), _element("p", _local(report["generated_at"]), "quiet")]
+    if report["attention"]:
+        out.append(_element("section", [
+            _element("h2", "Needs attention"),
+            _html_list("%s: %s" % (_place(item), item["reason"])
+                       for item in report["attention"])], "attention"))
+    else:
+        out.append(_element("section", [_element("p", NOTHING)]))
+    if not report["loops"]:
+        out.append(_element("section", [_element("p", NO_LOOPS)]))
+    out += [_html_loop(loop) for loop in report["loops"]]
+    return PAGE % {"title": _escape(title), "body": "\n".join(out)}
 
 
 # --- collection: asks, never changes anything ------------------------------
@@ -983,16 +1166,20 @@ def collect():
         }
 
 
-USAGE = "usage: ralph --status [--json] [--stall-after DURATION]\n"
+USAGE = "usage: ralph --status [--json | --html FILE] [--stall-after DURATION]\n"
 
 
 def _options(argv):
-    """(as JSON, stall threshold in seconds), or None on bad usage."""
-    argv, as_json, stall_after = list(argv), False, DEFAULT_STALL_AFTER
+    """(as JSON, HTML file, stall threshold in seconds), or None on bad usage."""
+    argv, as_json, page, stall_after = list(argv), False, None, DEFAULT_STALL_AFTER
     while argv:
         option, equals, value = argv.pop(0).partition("=")
         if option == "--json" and not equals:
             as_json = True
+        elif option == "--html" and (equals or argv):
+            page = value if equals else argv.pop(0)
+            if not page or page.startswith("-"):  # an option, not its file
+                return None
         elif option == "--stall-after" and (equals or argv):
             stall_after = parse_duration(value if equals else argv.pop(0))
             if stall_after is None:
@@ -1000,7 +1187,7 @@ def _options(argv):
                 return None
         else:
             return None
-    return as_json, stall_after
+    return None if as_json and page else (as_json, page, stall_after)
 
 
 def main(argv):
@@ -1008,7 +1195,7 @@ def main(argv):
     if options is None:
         sys.stderr.write(USAGE)
         return 2
-    as_json, stall_after = options
+    as_json, page, stall_after = options
     try:
         observations = collect()
     except Unavailable as exc:
@@ -1017,6 +1204,15 @@ def main(argv):
     report = build_report(observations, datetime.now(timezone.utc), stall_after)
     if as_json:
         print(json.dumps(report, indent=2))
+    elif page:
+        try:
+            # JSON may hold half a surrogate pair, which no encoding can write.
+            with open(page, "w", encoding="utf-8", errors="replace") as fh:
+                fh.write(render_html(report))
+        except OSError as exc:
+            sys.stderr.write("ralph --status: cannot write %s: %s\n"
+                             % (page, exc.strerror or exc))
+            return 2
     else:
         sys.stdout.write(render_text(report))
     return EXIT_ATTENTION if report["attention"] else 0
