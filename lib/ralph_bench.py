@@ -1,0 +1,439 @@
+"""Agent Bench Verification: a Bench Agent verifies one HIL Story (ADR-0012).
+
+`ralph --bench-story` runs one Bench Agent for a Story at `state:awaiting-bench`,
+detached at the Story's bench anchor, and acts on its `ralph-bench/v1` Bench
+Report. A `pass` closes the Story as Passing. Any other valid verdict parks it
+on `needs-human` with the report posted (#186 gives those their own outcomes).
+A missing or invalid report is an infrastructure failure: nothing is written,
+and a later Tick tries again.
+
+The report is posted before it is acted on, so a run whose outcome could not be
+completed is finished from the recorded report, never by driving the bench again.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ralph_afk  # noqa: E402
+import ralph_agent  # noqa: E402
+import ralph_claim  # noqa: E402
+import ralph_config  # noqa: E402
+import ralph_failure  # noqa: E402
+import ralph_ledger  # noqa: E402
+import ralph_review_complete  # noqa: E402
+import ralph_review_render  # noqa: E402
+import ralph_review_round  # noqa: E402
+import ralph_story  # noqa: E402
+import ralph_usage  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCHEMA = os.path.join(REPO_ROOT, "schema", "bench.schema.json")
+BENCH_PROMPT = os.path.join(REPO_ROOT, "prompts", "bench.v1.md")
+
+PROCEDURE_HEADING = "Bench Test Procedure"
+REPORT_MARKER_TEMPLATE = "<!-- ralph-bench-report:v1 anchor=%s -->"
+_REPORT = re.compile(r"\A<!-- ralph-bench-report:v1 anchor=([0-9a-f]{40}) -->"
+                     r".*?\n```json\n(.*?)\n```", re.S)
+_ANCHOR = re.compile(r"\ABench anchor: ([0-9a-f]{40})\b")
+_PULL_REF = re.compile(r"\brefs/pull/(\d+)/head\b")
+
+# The report is posted as one issue comment, which GitHub caps at 65536
+# characters, and it is shown there twice: readable, and as the record.
+MAX_REPORT_BYTES = 25000
+
+# Who may have written an anchor or a report Ralph acts on. Both decide what
+# runs on real hardware, and anyone may comment on a public issue.
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+class Validation:
+    def __init__(self, ok, errors, report=None):
+        self.ok = ok
+        self.errors = errors
+        self.report = report
+
+
+def _trusted_bodies(comments):
+    for comment in comments or []:
+        association = comment.get("authorAssociation")
+        if (association is None or association in TRUSTED_ASSOCIATIONS
+                or comment.get("viewerDidAuthor")):
+            yield comment.get("body") or ""
+
+
+def bench_anchor(comments):
+    """(sha, pull request number or None) of the latest bench anchor, or None."""
+    found = None
+    for body in _trusted_bodies(comments):
+        match = _ANCHOR.match(body)
+        if match:
+            pull = _PULL_REF.search(body)
+            found = (match.group(1), int(pull.group(1)) if pull else None)
+    return found
+
+
+def latest_report(comments, anchor):
+    """The latest Bench Report recorded for *anchor*, or None."""
+    found = None
+    for body in _trusted_bodies(comments):
+        match = _REPORT.match(body)
+        if match and match.group(1) == anchor:
+            try:
+                found = json.loads(match.group(2))
+            except ValueError:
+                continue
+    return found
+
+
+def _unfenced(lines):
+    """(line, is it outside a code fence) for each line."""
+    fence = None
+    for line in lines:
+        mark = re.match(r"\s*(`{3,}|~{3,})", line)
+        if fence is None and mark:
+            fence = mark.group(1)
+            yield line, False
+        elif fence is not None:
+            if mark and mark.group(1).startswith(fence) and not line.strip(" \t" + fence[0]):
+                fence = None
+            yield line, False
+        else:
+            yield line, True
+
+
+def procedure(body):
+    """The Story's Bench Test Procedure, verbatim; "" when it has none."""
+    kept, level = [], 0
+    for line, plain in _unfenced((body or "").splitlines()):
+        heading = re.match(r"\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$", line) if plain else None
+        if heading and not level:
+            if heading.group(2).lower() == PROCEDURE_HEADING.lower():
+                level = len(heading.group(1))
+            continue
+        if heading and len(heading.group(1)) <= level:
+            break
+        if level:
+            kept.append(line)
+    return "\n".join(kept).strip("\n")
+
+
+def step_count(text):
+    """How many numbered steps a procedure has; nested lists are not steps."""
+    return sum(1 for line, plain in _unfenced(text.splitlines())
+               if plain and re.match(r" {0,2}\d+[.)]\s+\S", line))
+
+
+def validate_report(payload, anchor, steps):
+    """Validate one Bench Report against the run it claims to describe.
+
+    *steps* is the procedure's step count; 0 when it numbers none, and then any
+    steps numbered in order are accepted. Refused whole, never repaired.
+    """
+    if not isinstance(payload, dict):
+        return Validation(False, ["(root): the Bench Agent returned no Bench Report"])
+    if len(json.dumps(payload).encode()) > MAX_REPORT_BYTES:
+        return Validation(False, ["(root): the report is over the %d-byte limit"
+                                  % MAX_REPORT_BYTES])
+    import jsonschema
+    with open(SCHEMA) as fh:
+        validator = jsonschema.Draft7Validator(json.load(fh))
+    errors = sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
+    if errors:
+        return Validation(False, [ralph_config.format_error(e) for e in errors])
+
+    errors = []
+    if payload["anchor"] != anchor:
+        errors.append("anchor: the report is about %s, not the bench anchor %s"
+                      % (payload["anchor"], anchor))
+    numbers = [entry["step"] for entry in payload["steps"]]
+    expected = list(range(1, (steps or len(numbers)) + 1))
+    if numbers != expected:
+        errors.append("steps: expected one entry for each of steps 1-%d, in order; got %s"
+                      % (len(expected), ", ".join(map(str, numbers))))
+    results = {entry["result"] for entry in payload["steps"]}
+    verdict = payload["verdict"]
+    if verdict == "pass" and results != {"passed"}:
+        errors.append("verdict: 'pass' requires every step to be passed; got %s"
+                      % ", ".join(sorted(results - {"passed"})))
+    if verdict == "fail" and "failed" not in results:
+        errors.append("verdict: 'fail' requires at least one failed step")
+    if verdict == "needs-human" and ("needs-human" not in results or "failed" in results):
+        errors.append("verdict: 'needs-human' requires a needs-human step and no failed one")
+    if errors:
+        return Validation(False, errors)
+    return Validation(True, [], payload)
+
+
+def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
+    """What one Bench Agent is told: the shipped prompt and this Story's bench."""
+    with open(prompt_path) as fh:
+        template = fh.read().rstrip()
+    text = procedure(story.get("body"))
+    count = step_count(text)
+    return "\n".join([
+        template, "", "---", "",
+        "Story: #%s %s" % (story["number"], story.get("title") or ""),
+        "Bench anchor: %s" % anchor,
+        "Procedure steps: %s" % (count or "not numbered; number them yourself, in order"),
+        "", "## Bench Instructions", "",
+        (instructions or "").strip("\n") or "The project configured no bench instructions.",
+        "", "## Bench Test Procedure", "", text, ""])
+
+
+def report_comment(report, model):
+    """The issue comment that records a valid Bench Report.
+
+    Evidence is quoted in code fences: it is raw output, and must not render as
+    markdown or notify anyone it happens to mention.
+    """
+    lines = [REPORT_MARKER_TEMPLATE % report["anchor"], "",
+             "## Bench Report: %s" % report["verdict"], "",
+             "Bench Agent model: `%s`. Verified commit: %s." % (model, report["anchor"])]
+    for title, text in [("Summary", report["summary"])] + [
+            ("Step %d: %s" % (e["step"], e["result"]), e["evidence"])
+            for e in report["steps"]]:
+        longest = max(map(len, re.findall(r"`+", text)), default=0)
+        fence = "`" * max(4, longest + 1)
+        lines += ["", "**%s**" % title, "", fence + "text", text, fence]
+    record = json.dumps(dict(report, model=model), indent=2, sort_keys=True)
+    return "\n".join(lines + ["", "<details><summary>Record</summary>", "",
+                              "```json", record, "```", "", "</details>"])
+
+
+def close_command(number, report, note=""):
+    return ["gh", "issue", "close", str(number), "--comment",
+            "Bench-verified by a Bench Agent (model `%s`) at the bench anchor %s; "
+            "marked Passing (HIL).%s See its Bench Report above."
+            % (report["model"], report["anchor"], note)]
+
+
+def _run(args, root):
+    return subprocess.run(args, cwd=root, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True)
+
+
+def checkout_anchor(anchor, pull, root):
+    """Detach *root* at the bench anchor. Returns errors, [] when it is there.
+
+    Refuses over uncommitted changes: they would be verified along with the
+    anchor, and discarding them is not this command's decision.
+    """
+    dirty = _run(["git", "status", "--porcelain", "--untracked-files=no"], root)
+    if dirty.returncode or dirty.stdout.strip():
+        return ["checkout: uncommitted changes in %s" % root]
+
+    def present():
+        return _run(["git", "cat-file", "-e", anchor + "^{commit}"], root).returncode == 0
+
+    # GitHub keeps a pull request's commits on its own ref once the branch is gone.
+    fetches = [["git", "fetch", "-q", "origin"]]
+    if pull is not None:
+        fetches.append(["git", "fetch", "-q", "origin", "refs/pull/%d/head" % pull])
+    for fetch in fetches:
+        if present():
+            break
+        _run(fetch, root)
+    moved = _run(["git", "checkout", "-q", "--detach", anchor], root)
+    if moved.returncode:
+        return ["checkout: cannot check out the bench anchor %s: %s"
+                % (anchor, moved.stdout.strip())]
+    return []
+
+
+def _execute(commands, root, what):
+    run = ralph_review_render.run_plan(commands, cwd=root)
+    if not run.ok:
+        sys.stderr.write("FAILED: bench-story (%s): %s\n"
+                         % (what, run.failed.output.strip()))
+    return run.ok
+
+
+def _park(story, need, config, root):
+    plan = ralph_failure.park_plan(story, need, config["notify"]["github"])
+    if not _execute(plan.commands, root, "could not park the Story"):
+        return 1
+    print("OK: #%s is parked on needs-human" % story["number"])
+    return 0
+
+
+def _orphan_merge(story, comments, report, config, root):
+    """Merge a verified Orphan Story. Returns (pull request, None), or
+    (None, what a person has to do) when it must not or cannot be merged.
+
+    An Orphan is parked for the bench unmerged, and a closed Orphan means "in
+    the base branch" to every Story that depends on it, so it is merged before
+    it is closed -- and only at the commit the bench verified.
+    """
+    pull_request, errors = ralph_review_round.discover_pull_request(story, cwd=root)
+    if pull_request is None:
+        merged = ralph_review_round.discover_merged_pull_request(story, cwd=root)
+        if merged is not None and merged.get("headRefOid") == report["anchor"]:
+            return merged, None         # an earlier run merged it, then stopped
+        return None, "; ".join(errors)
+    if pull_request.get("headRefOid") != report["anchor"]:
+        return None, ("pull request #%s is now at %s, which the bench did not verify"
+                      % (pull_request["number"], pull_request.get("headRefOid")))
+    gate = ralph_review_complete.gate_for(
+        pull_request, comments,
+        protected=ralph_review_complete.protected_for(pull_request, config, root),
+        required=ralph_review_complete.required_checks(config))
+    if not gate.ok:
+        return None, "; ".join(gate.errors)
+    method = ralph_afk.MERGE_FLAG[config["branching"]["afk_merge"]]
+    merge = _run(["gh", "pr", "merge", str(pull_request["number"]), method,
+                  "--match-head-commit", report["anchor"]], root)
+    if merge.returncode:
+        return None, ("pull request #%s could not be merged: %s"
+                      % (pull_request["number"], merge.stdout.strip()))
+    return pull_request, None
+
+
+def finish(story, comments, report, config, root):
+    """Act on a recorded Bench Report; return an exit code."""
+    number = story["number"]
+    if report["verdict"] != "pass":
+        open_steps = [str(e["step"]) for e in report["steps"] if e["result"] != "passed"]
+        return _park(story, "The Bench Agent reported `%s` at %s: see step(s) %s in its "
+                     "Bench Report above." % (report["verdict"], report["anchor"],
+                                              ", ".join(open_steps)), config, root)
+    note, branch = "", None
+    _, parent = ralph_story._parse_parent(story.get("body") or "")
+    if parent is None:
+        pull_request, need = _orphan_merge(story, comments, report, config, root)
+        if need is not None:
+            return _park(story, "The bench passed at %s, but the Story was not merged: "
+                         "%s. Settle that, or merge and close it yourself."
+                         % (report["anchor"], need), config, root)
+        note = " Merged pull request #%s." % pull_request["number"]
+        branch = pull_request.get("headRefName")
+    if not _execute([close_command(number, report, note)], root,
+                    "could not close the Story"):
+        return 1
+    print("OK: #%s is bench-verified at %s and closed as Passing"
+          % (number, report["anchor"]))
+    if branch and _run(["git", "push", "origin", "--delete", branch], root).returncode:
+        sys.stderr.write("note: could not delete the story branch %s\n" % branch)
+    return 0
+
+
+def refusals(story, config):
+    """Why this Story is not a Bench Agent's to verify; [] when it is."""
+    fields = ralph_story.validate_story(story).fields
+    errors = []
+    if (config.get("bench") or {}).get("verifier") != "agent":
+        errors.append("bench/verifier: this project's bench is verified by a human")
+    if (story.get("state") or "OPEN").upper() != "OPEN":
+        errors.append("state: #%s is closed" % story["number"])
+    if fields.get("type") != "hil" or fields.get("state") != "awaiting-bench":
+        errors.append("labels: #%s is not a HIL Story at state:awaiting-bench"
+                      % story["number"])
+    if ralph_failure.NEEDS_HUMAN_LABEL in ralph_story._label_names(story):
+        errors.append("labels: #%s is waiting on a human" % story["number"])
+    if not procedure(story.get("body")):
+        errors.append("body: #%s has no Bench Test Procedure" % story["number"])
+    return errors
+
+
+def _refuse(errors, code=2):
+    sys.stderr.write("REFUSED: bench-story\n")
+    for error in errors:
+        sys.stderr.write("  - %s\n" % error)
+    return code
+
+
+def bench_story(story, config, root):
+    """Verify one Story on the bench; return an exit code (ralph_agent.EXIT_*)."""
+    errors = refusals(story, config)
+    if errors:
+        return _refuse(errors)
+    number = story["number"]
+    comments = ralph_review_round.story_comments(number, root)
+    found = bench_anchor(comments)
+    if found is None:
+        return _refuse(["anchor: #%s has no bench anchor comment" % number])
+    anchor, pull = found
+    recorded = latest_report(comments, anchor)
+    if recorded is not None and recorded.get("verdict") == "pass":
+        return finish(story, comments, recorded, config, root)
+
+    instructions = None
+    path = config["bench"].get("instructions")
+    if path:
+        with open(os.path.expanduser(path)) as fh:
+            instructions = fh.read()
+    prompt = bench_prompt(story, anchor, instructions)
+    errors = checkout_anchor(anchor, pull, root)
+    if errors:
+        return _refuse(errors)
+
+    outcome, errors = ralph_agent.launch_role(config, "bench", prompt, story=story)
+    if outcome is None:
+        return _refuse(errors)
+    event = ralph_usage.invocation_event(
+        outcome.usage, role="bench", phase=ralph_usage.BENCH, model=outcome.model,
+        provider=outcome.provider, story=number, head=anchor)
+    ralph_usage.emit(event)
+    ralph_ledger.record(number, event, cwd=root)
+    if outcome.kind != ralph_agent.NORMAL:
+        sys.stderr.write("FAILED: bench-story\n  - %s\n" % "\n  - ".join(
+            ralph_agent.failure_report("bench agent", outcome)))
+        return outcome.cli_exit
+    validation = validate_report(
+        ralph_review_round.extract_result(outcome.output), anchor,
+        step_count(procedure(story["body"])))
+    if not validation.ok:
+        _refuse(validation.errors + ["no verdict was recorded; a later Tick runs it again"])
+        sys.stderr.write("\n".join(ralph_agent.failure_report("bench agent", outcome)[1:])
+                         + "\n")
+        return ralph_agent.EXIT_INFRASTRUCTURE_FAILURE
+
+    # A bench run can outlast a lease, so the Claim is asked for again before
+    # anything is written (#139).
+    ralph_claim.fence_mutation(number, root)
+    model = outcome.model or "%s default" % outcome.provider
+    if not _execute([["gh", "issue", "comment", str(number), "--body",
+                      report_comment(validation.report, model)]], root,
+                    "could not post the Bench Report"):
+        return 1
+    return finish(story, comments, dict(validation.report, model=model), config, root)
+
+
+def _cmd_story(rest):
+    if not 1 <= len(rest) <= 3 or rest[0].startswith("--"):
+        sys.stderr.write("usage: ralph --bench-story STORY [CONFIG] [ROOT]\n")
+        return 2
+    config_path = rest[1] if len(rest) > 1 and rest[1] else ".ralph.yml"
+    root = os.path.abspath(rest[2] if len(rest) > 2 and rest[2] else os.getcwd())
+    validated = ralph_config.load_and_validate(config_path)
+    if not validated.ok:
+        sys.stderr.write("INVALID CONFIG: %s\n" % config_path)
+        for error in validated.errors:
+            sys.stderr.write("  - %s\n" % error)
+        return 2
+    try:
+        if rest[0] == "-":
+            story = json.load(sys.stdin)
+        else:
+            with open(rest[0]) as fh:
+                story = json.load(fh)
+        return bench_story(story, validated.config, root)
+    except ralph_claim.ClaimLost as exc:
+        sys.stderr.write("REFUSED: bench-story (%s; nothing was published)\n" % exc)
+        return ralph_claim.EXIT_CLAIM_LOST
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.stderr.write("ralph: bench-story could not go on: %s\n" % exc)
+        return 1
+
+
+def main(argv):
+    if argv and argv[0] == "story":
+        return _cmd_story(argv[1:])
+    sys.stderr.write("usage: ralph_bench.py story STORY [CONFIG] [ROOT]\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
