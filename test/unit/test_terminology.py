@@ -119,6 +119,12 @@ class ContextGlossaryDefinesTheVocabulary(unittest.TestCase):
             self.assertIn(term, self.terms, "CONTEXT.md must define %s" % term)
         self.assertIn("Bench Agent", self.terms["Passing"])
 
+    def test_defines_the_bench_claim(self):
+        """#188: one Bench Agent at a time drives a project's bench."""
+        self.assertIn("Bench Claim", self.terms, "CONTEXT.md must define Bench Claim")
+        self.assertIn("Bench Agent", self.terms["Bench Claim"])
+        self.assertIn("Bench Claim", self.terms["Claim"])
+
     def test_defines_the_per_story_pull_request_vocabulary(self):
         for term in ("Story Pull Request", "Feature Branch", "Orphan Story",
                      "Reset-on-block"):

@@ -1,0 +1,22 @@
+criteria:
+  1:
+    evidence: docs/evidence/188/red-scenario.txt
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_two_slots_one_bench
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_two_bench_agents_at_the_same_time
+  2:
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_the_bench_claim_is_released_whatever_the_outcome
+      - python3 -m unittest discover -s test/unit -p test_claim.py -k test_a_bench_unit_takes_the_bench_claim_last_and_releases_it
+  3:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_select_story.py -k test_a_held_bench_claim_leaves_the_rest_of_the_backlog
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_two_slots_one_bench
+  4:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_claim.py -k test_a_held_bench_is_refused_until_its_claim_expires
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_run_whose_bench_claim_was_taken_over_reports_nothing
+      - python3 -m unittest discover -s test/unit -p test_reclaim.py -k test_a_bench_claim_an_aborted_tick_left_is_reclaimed_by_its_slot
+      - python3 -m unittest discover -s test/unit -p test_terminology.py -k test_defines_the_bench_claim
+  5:
+    ci: test

@@ -570,3 +570,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   The Story joins `skipped` first, so it runs at most once per Tick whatever the result; exit 12
   (no valid report) records nothing and the next Tick retries. Selection reads only
   `ralph_config.bench_verifier`, without jsonschema, because it runs before every pass.
+- **The Bench Claim** (#188, ADR-0008, ADR-0012). `ralph_claim.BENCH` (`refs/ralph/claims/bench`)
+  is one project-wide Claim named in place of an issue number, wherever the Claim commands take
+  one. Only the `bench)` branch of `work_backlog` takes it (`take_unit_claims N --bench`,
+  `BENCH_CLAIM_OID`): last, after the Story's and its PRD's Claims, renewed by the unit's one
+  heartbeat and released by `release_story_claim`. `bench -` (exit 3) means it is held elsewhere.
+  Selection gets `bench` in the claimed set and returns no bench action; everything else is
+  selected as usual. A Bench Claim that cannot be released is logged and does not end the Tick.
+  `ralph_bench` asks for it again after the run (`fence_bench`): lost means exit 12 and no
+  verdict, not exit 21, because the Story's own Claim is still held.
+  GOTCHA: Claim names are now `int` or `"bench"`; sort them with `_by_name`.
+  Covered by `test_claim.py`, `test_reclaim.py`, `test_select_story.py`, the world
+  `two_slots_one_bench` and `OneBenchClaim` in `test/scenarios/test_bench.py`.

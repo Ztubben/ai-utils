@@ -354,9 +354,8 @@ def _lease(oid, cwd):
 def claimed_issues(who, cwd, now=None):
     """Issues whose unexpired Claim another holder has, and `BENCH` last if
     another holder has the Bench Claim (#188), read with one `ls-remote` and
-    one batched lease read. An expired Claim holds nothing
-    back: whoever selects the issue next takes it over, so it is not another
-    Slot's."""
+    one batched lease read. An expired Claim holds nothing back: whoever
+    selects the issue next takes it over, so it is not another Slot's."""
     refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
     leases = _leases(refs.values(), cwd)
     now = time.time() if now is None else now
@@ -576,8 +575,8 @@ USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE [CONFIG] 
          "|fence ISSUE [CONFIG]|holder ISSUE"
          "|reclaim [LOCK_FD]}\n")
 # `claim-unit` took the issue's Claim but not every other: its PRD's or the
-# Bench Claim is held elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
-# Claims it has to release.
+# Bench Claim is held elsewhere. Distinct from 2 (nothing was claimed) because
+# the Tick then holds Claims it has to release.
 EXIT_FEATURE_HELD = 3
 
 
@@ -651,9 +650,9 @@ def read_issue(issue, cwd):
 def claim_unit(issue, who, concurrency, cwd, out, bench=False):
     """Every Claim a unit of work on `issue` holds, in one process (#181): the
     issue's own, for a Feature Story its PRD's (#141) and, with `bench`, the
-    Bench Claim (#188). Prints `ISSUE OID` for each Claim taken. The issue is read only once its own Claim is held,
-    as #140's reconciliation expects, so a Slot that loses the race reads
-    nothing. An issue that cannot be read, or a PRD held
+    Bench Claim (#188). Prints `ISSUE OID` for each Claim taken. The issue is
+    read only once its own Claim is held, as #140's reconciliation expects, so
+    a Slot that loses the race reads nothing. An issue that cannot be read, or a PRD held
     elsewhere (`PRD -`), returns `EXIT_FEATURE_HELD` with the issue's Claim
     still held -- the caller releases it on its usual path. So does a held
     bench (`bench -`), which is asked for last."""
