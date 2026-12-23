@@ -94,5 +94,6 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `branch_issue` and `clone` as a unit's `slots` entry (`_read_slot`), so its row shows its Story, and
   a held lock keeps its Claims from being called orphaned. Locks are read again after the Claims
   (`active`), as units are. The clone id lives in the *lock directory*, so read it from the entry's own
-  `RALPH_LOCK_DIR`. The agent is `unknown` when no unit runs the Tick: there is no `MainPID` to search
-  from, so such an agent is never `stalled`.
+  `RALPH_LOCK_DIR`. An idle unit's row that a held lock turns `running` shows the work of the
+  `lock_slots` entry, not the unit's own `slots` entry: that Tick may use other directories.
+  The agent is `unknown` when no unit runs the Tick: there is no `MainPID` to search from, so such an agent is never `stalled`.

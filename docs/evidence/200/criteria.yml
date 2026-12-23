@@ -4,7 +4,7 @@ criteria:
   2:
     command: python3 -m unittest discover -s test/unit -p test_status.py -k Crontab -k test_a_crontab_ -k test_a_repository_found_both_ways
   3:
-    command: python3 -m unittest discover -s test/unit -p test_status.py -k LockSlots -k own_lock_directory -k test_paths_need_a_crontab -k test_a_lock_that_was_let_go -k test_a_running_slot_without -k test_the_command_changes_nothing -k test_the_lock_trap
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k LockSlots -k own_lock_directory -k test_paths_need_a_crontab -k test_a_lock_that_was_let_go -k test_a_running_slot_without -k test_a_crontab_tick_in_an_idle -k test_the_command_changes_nothing -k test_the_lock_trap
   4:
     command: python3 -m unittest discover -s test/unit -p test_status.py -k test_paths_report_exactly -k test_a_crontab_loop_is_found -k test_the_command_changes_nothing
   5:

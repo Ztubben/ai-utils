@@ -665,17 +665,20 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
             attention.append({"kind": kind, "loop": path, "reason": reason,
                               "slot": row and row["slot"], "unit": row and row["unit"]})
 
+        # The Slots whose Tick lock is held, by number.
+        ticking = {slot["slot"]: slot for slot in locks.get(path, []) if slot["running"]}
         rows = [_slot_row(service, timers.get(service["Id"], []),
                           observations["journals"].get(service["Id"]),
-                          now, observations["monotonic"], any(
-                              slot["running"] for slot in locks.get(path, [])
-                              if slot["slot"] == slot_of(service)))
+                          now, observations["monotonic"], slot_of(service) in ticking)
                 for service in grouped[path]]
         claims, held_issues = read.get("claims"), read.get("held_issues") or {}
-        # Each running Slot, and its unit when that is what runs the Tick.
-        working = [(row, items, (observations.get("slots") or {}).get(service["Id"], {}),
-                    service if health_of(service) == RUNNING else None)
-                   for service, (row, items) in zip(grouped[path], rows)]
+        # Each row's Slot, and its unit when that is what runs the Tick. A Tick
+        # the unit did not start may have directories of its own.
+        working = []
+        for service, (row, items) in zip(grouped[path], rows):
+            own = (observations.get("slots") or {}).get(service["Id"], {})
+            working.append((row, items, own, service) if health_of(service) == RUNNING
+                           else (row, items, ticking.get(row["slot"], own), None))
         # A Slot with a unit is that unit's row, never a second one.
         named = {row["slot"] for row, _ in rows}
         for slot in locks.get(path, []):

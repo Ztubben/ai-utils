@@ -251,6 +251,22 @@ class LockSlots(unittest.TestCase):
                           for row in found["loops"][0]["slots"]],
                          [("ralph.service", "running", None, None)])
 
+    def test_a_units_row_shows_the_work_of_the_tick_that_runs(self):
+        for unit, expected in ((service(), ("/cron", "ralph/7-x", 7)),
+                               (running(), ("/unit", "ralph/8-y", 8))):
+            with self.subTest(state=unit["ActiveState"]):
+                slot = only_slot(self.report(
+                    services=[unit], timers=[timer()],
+                    repositories={"/code/app": {"claims": [
+                        claim(7, clone="c1"), claim(8, clone="c2")]}},
+                    slots={"ralph.service": {"path": "/unit", "branch": "ralph/8-y",
+                                             "branch_issue": 8, "clone": "c2"}},
+                    lock_slots=[{"repository": "/code/app", "slot": "1", "running": True,
+                                 "path": "/cron", "branch": "ralph/7-x",
+                                 "branch_issue": 7, "clone": "c1"}]))
+                self.assertEqual((slot["worktree"], slot["branch"], slot["story"]["number"]),
+                                 expected)
+
     def test_a_failed_unit_stays_failed_while_its_slot_runs(self):
         found = self.report(("/code/app", "1", True), services=[failed()], timers=[timer()])
         self.assertEqual(only_slot(found)["health"], "failed")
@@ -1025,19 +1041,24 @@ class Command(unittest.TestCase):
             + "a" * 40]]
         self.assertEqual(orphaned(), [self.other])
 
-    def test_a_loop_outside_systemd_shows_its_running_work_and_claims(self):
+    def crontab_tick(self, assignments=""):
+        """After `working`: a crontab Tick runs in Slot 2 of `app` with a lock
+        directory of its own and the only Claim, on #7. Its held lock."""
         locks = os.path.join(self.tmp, "locks")
         os.mkdir(locks)
-        self.working()
-        self.units()
-        self.world["crontab"] = "@daily cd %s && RALPH_SLOT=2 RALPH_LOCK_DIR=%s bin/ralph.sh" % (
-            self.app, locks)
+        self.world["crontab"] = "@daily cd %s && RALPH_SLOT=2 RALPH_LOCK_DIR=%s %s bin/ralph.sh" % (
+            self.app, locks, assignments)
         # The lock directory is what identifies the clone in a lease.
         clone = ralph_slot.clone_id(self.app, {"RALPH_LOCK_DIR": locks})
         self.git(self.app + ".git", "update-ref", "-d", "refs/ralph/claims/5")
         self.git(self.app + ".git", "update-ref", "-d", "refs/ralph/claims/7")
         self.claim(self.app, 7, socket.gethostname() + ":2", clone=clone)
-        held = self.hold(os.path.join(locks, "ralph-tick-slot-2.lock"))
+        return self.hold(os.path.join(locks, "ralph-tick-slot-2.lock"))
+
+    def test_a_loop_outside_systemd_shows_its_running_work_and_claims(self):
+        self.working()
+        self.units()
+        held = self.crontab_tick()
         for args in ((), (self.app,), ("--stall-after", "2h", self.app)):
             with self.subTest(args=args):
                 done = self.status("--json", *args)
@@ -1054,6 +1075,25 @@ class Command(unittest.TestCase):
             done = self.status("--json", *args)
             self.assertEqual([item["kind"] for item in json.loads(done.stdout)["attention"]],
                              ["orphaned-claim"])
+        self.assert_no_lock_taken()
+
+    def test_a_crontab_tick_in_an_idle_units_slot_shows_its_own_work(self):
+        self.working()
+        self.units(service("ralph@2.service", self.app, Environment="RALPH_SLOT=2"),
+                   timer("ralph@2.timer"))
+        custom = os.path.join(self.tmp, "custom-slot")
+        self.git(self.worktree, "checkout", "-q", "--detach")
+        self.git(self.app, "worktree", "add", "-q", custom, "ralph/7-seven")
+        self.crontab_tick("RALPH_SLOT_DIR=" + custom)
+        for args in ((), (self.app,)):
+            with self.subTest(args=args):
+                done = self.status("--json", *args)
+                self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+                self.assertEqual(self.rows(done),
+                                 {self.app: [("2", "ralph@2.service", "running")]})
+                slot = json.loads(done.stdout)["loops"][0]["slots"][0]
+                self.assertEqual((slot["story"], slot["worktree"], slot["branch"]),
+                                 ({"number": 7, "title": "Seven"}, custom, "ralph/7-seven"))
         self.assert_no_lock_taken()
 
     def test_stall_after_sets_the_threshold(self):
