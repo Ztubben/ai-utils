@@ -259,6 +259,34 @@ echo "the agent's last words"
         self.assertIn("the agent's last words", text)
         self.assertEqual(os.listdir(temp), [])
 
+    def test_a_second_signal_cannot_cut_the_wait_for_the_agent_short(self):
+        self.feature()
+        gate = self.gate()
+        self.agents("""echo "started=$RALPH_ITERATION_ISSUE" >> "$RALPH_LOG"
+while [[ ! -e "$AGENT_GATE" ]]; do sleep 0.05; done
+""")
+        # What bash 5.2 does when a second TERM lands before the handler ignores
+        # it: the handler's `wait` returns 143 at once, its child still running.
+        hook = os.path.join(self.tmp.name, "hook.bash")
+        with open(hook, "w") as fh:
+            fh.write("""wait() {
+  if [[ " ${FUNCNAME[*]} " == *" unit_interrupted "* && ! -e "$HOOKED" ]]; then
+    : >"$HOOKED"; return 143
+  fi
+  builtin wait "$@"
+}
+""")
+        hooked = os.path.join(self.tmp.name, "hooked")
+        proc, out = self.start_tick(AGENT_GATE=gate, BASH_ENV=hook, HOOKED=hooked)
+        self.until(self.started, "the agent started")
+        os.kill(proc.pid, signal.SIGTERM)
+        self.until(lambda: os.path.exists(hooked), "the wait was cut short")
+        time.sleep(2)
+        self.assertEqual(sorted(self.claims()), ["10", "11"], self.output(out))
+        self.open_gate(gate)
+        self.assertEqual(proc.wait(timeout=60), 143)
+        self.assertEqual(self.claims(), {}, self.output(out))
+
     def test_ctrl_backslash_stops_the_agent_and_releases(self):
         self.feature()
         # Bash itself ignores SIGQUIT, and can only trap it when it was not

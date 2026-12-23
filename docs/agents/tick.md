@@ -110,7 +110,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   a trap only after its *foreground* child exits, so the implementation agent is
   started with `run_long` -- a background job with stdin/output in temp files,
   then `wait`, which returns as soon as a trapped signal arrives; the handler waits
-  for `LONG_CHILD` itself. A background job of a non-interactive shell ignores
+  for `LONG_CHILD` itself, through `wait_out`: on bash 5.2 a second signal (a group
+  TERM is also relayed to the unit) can end a single `wait` with the agent still
+  running, which released its Claims. Never `wait` bare in a signal handler. A background job of a non-interactive shell ignores
   SIGINT, so the launcher outlives the first Ctrl-C and keeps waiting for its
   agent, and `ralph_agent._run_process` restores SIGINT to the default in the
   provider's child (`preexec_fn`), so the agent sees Ctrl-C as it did in the

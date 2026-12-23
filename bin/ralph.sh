@@ -950,6 +950,26 @@ tick() {
   return "$rc"
 }
 
+# Wait until child $1 has really exited. Bash 5.2 ends a `wait` at once, its
+# child still running, when a second signal arrived just before the handler
+# ignored it: a group TERM is also relayed to the unit, so that is an ordinary
+# interrupt. A single `wait` there released the Claims under a working agent.
+# A zombie has exited: bash can leave one unreaped inside a trap, where SIGCHLD
+# is blocked, so `kill -0` would call it alive for ever.
+wait_out() {
+  local rc
+  while :; do
+    rc=0
+    wait "$1" 2>/dev/null || rc=$?
+    # Not a child of this shell (any more): there is nothing to wait for.
+    (( rc != 127 )) || return 0
+    case "$(ps -o stat= -p "$1" 2>/dev/null || true)" in
+      ''|Z*) return 0 ;;
+    esac
+    sleep 0.1
+  done
+}
+
 TICK_SIGNAL=0
 UNIT_PID=""
 interrupt_tick() {
@@ -988,7 +1008,7 @@ run_unit() {
     # A trapped signal can have interrupted the first wait. Keep waiting
     # through repeated signals until the unit's EXIT trap has finished.
     trap '' INT QUIT TERM
-    wait "$UNIT_PID" 2>/dev/null || true
+    wait_out "$UNIT_PID"
     rc="$TICK_SIGNAL"
   fi
   UNIT_PID=""
@@ -1050,7 +1070,7 @@ stop_claim_heartbeat() {
   # ref until it expired. A renewal wedged on the network blocks here exactly
   # as any other git push of this tick would.
   kill -TERM "$CLAIM_HEARTBEAT" 2>/dev/null || true
-  wait "$CLAIM_HEARTBEAT" 2>/dev/null || true
+  wait_out "$CLAIM_HEARTBEAT"
   # Whatever the heartbeat last swapped to *is* the Claim now: releasing it
   # against the value it was taken with would be refused as stale.
   adopt_claim_oids <"$CLAIM_OID_FILE" 2>/dev/null || true
@@ -1212,7 +1232,7 @@ unit_interrupted() {
     if [[ -n "$LONG_STOPPABLE" ]]; then
       kill -TERM "$LONG_CHILD" 2>/dev/null || true
     fi
-    wait "$LONG_CHILD" 2>/dev/null || true
+    wait_out "$LONG_CHILD"
     LONG_CHILD=""
     # What the agent said still belongs in the Tick's log.
     if [[ -n "$LONG_OUTPUT" ]]; then cat "$LONG_OUTPUT" || true; fi
