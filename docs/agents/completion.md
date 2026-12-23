@@ -174,3 +174,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `bench_story` asks again, since another Slot may have recorded the report after selection.
   A record also holds the `procedure_digest` it was run from, so an edited procedure, or a record
   without one, starts a fresh run.
+- **Bench outcomes other than `pass`** (#186). `fail` runs `bench_fail_plan` (the
+  `ralph-bench-fail:v1` comment, then `state:ready`); `needs-human` parks through
+  `ralph_failure.park_plan`. Both quote steps with `steps_with`, inside a fence the evidence
+  cannot close, so raw bench output mentions nobody. `recorded_reports` returns the trusted
+  comments after the last report too: `acted_on` looks there for the outcome's own comment to
+  decide between finishing from the record and a new bench run, and `bench_prompt` shows what
+  people wrote.
+  A `continuing` report has no outcome comment: only its next check decides.
+  GOTCHA: the Implementation Agent sees `state:in-progress`, never `state:ready`, so
+  `iterate.v1.md` 2a recognises rework by the comment's marker.

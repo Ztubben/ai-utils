@@ -1,0 +1,29 @@
+F.
+======================================================================
+FAIL: test_hil_bench_agent_fails (test_scenarios.Scenarios)
+A Bench Agent reports fail on a HIL Orphan Story: the Story goes back to state:ready with the failed steps, is reworked and reviewed again, and passes at its new bench anchor (#186).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<checkout>/test/scenarios/test_scenarios.py", line 26, in test
+    result = harness.run_scenario(json.loads(json.dumps(spec)))
+  File "<checkout>/test/scenarios/harness.py", line 617, in run_scenario
+    raise ScenarioFailure(
+harness.ScenarioFailure: hil_bench_agent_fails: not every Story reached its expected state within 8 ticks:
+  #1 expected passing, is OPEN ['type:hil', 'prio:1', 'model:impl:claude-scenario', 'model:review:codex-scenario', 'state:awaiting-bench', 'needs-human']
+last calls:
+  gh[Slot 1] issue view 1 --json number,title,labels,body,state,comments -> 0
+  gh[Slot 1] issue view 1 --json number,title,labels,body,state,comments -> 0
+  gh[Slot 1] issue view 1 --json number,title,labels,body,state,comments -> 0
+  gh[Slot 1] issue view 1 --json number,title,labels,body,state,comments -> 0
+  gh[Slot 1] issue view 1 --json number,title,labels,body,state,comments -> 0
+last tick output:
+ralph: slot 1: reused /tmp/ralph-scenario-_t8i8jr2/checkout.ralph-slot-1
+ralph: ai-utils at <checkout> is not part of this checkout; running it as installed
+OK: ai-utils is not a submodule of this checkout; there is no committed pointer to compare
+ralph: no eligible work; tick complete
+
+
+----------------------------------------------------------------------
+Ran 2 tests in 17.801s
+
+FAILED (failures=1)
