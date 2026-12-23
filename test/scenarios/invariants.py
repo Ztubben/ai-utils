@@ -10,7 +10,14 @@ the bare remote, so every new scenario gets every invariant for free.
   invocation-limit          model invocations per Story stay within
                             limits.max_attempts + 2 * review.max_rounds
                             (one implementation run per Attempt, one review
-                            and one response per Negotiation Round)
+                            and one response per Negotiation Round), plus
+                            2 * review.max_rounds per human arbitration (the
+                            last review of a budget is not answered, which
+                            pays for the arbitration's own run), plus 3 per
+                            distinct pair of conflicting commits: the attempt,
+                            and the review and response its resolution may need
+  one-attempt-per-conflict  the Implementation Agent is launched at most once
+                            per Story on the same (head, base) conflict (#219)
   branch-only-grows         every branch head descends from the head it had
                             after the previous Tick
   empty-runs-never-count    a run with no output or zero usage never backs a
@@ -157,17 +164,42 @@ def one_response_per_round(obs):
     return found
 
 
+def _conflict_pairs(calls):
+    return Counter((c.get("head"), c.get("base")) for c in calls
+                   if c.get("phase") == "conflict")
+
+
+def one_attempt_per_conflict(obs):
+    return [Violation("one-attempt-per-conflict",
+                      "#%s conflict of head %s with base %s was attempted %d "
+                      "times; limit 1" % (story["number"], str(head)[:7],
+                                          str(base)[:7], n))
+            for story in obs.stories()
+            for (head, base), n in _conflict_pairs(
+                obs.agent_calls(story=story["number"])).items() if n > 1]
+
+
 def invocation_limit(obs):
-    limit = obs.max_attempts + 2 * obs.max_rounds
     found = []
     for story in obs.stories():
+        # Distinct decisions: a Loop that acted on one twice is a runaway, and
+        # must not raise its own limit by recording it again.
+        decisions = len({record.get("review") for record
+                         in ralph_review.arbitrations(story["comments"])
+                         if record.get("decision")})
         calls = obs.agent_calls(story=story["number"])
+        # Distinct pairs, so a repeated attempt never raises its own limit.
+        pairs = len(_conflict_pairs(calls))
+        limit = (obs.max_attempts + 2 * obs.max_rounds * (1 + decisions)
+                 + 3 * pairs)
         if len(calls) > limit:
             found.append(Violation(
                 "invocation-limit",
                 "#%s launched %d model invocations; limit %d "
-                "(max_attempts %d + 2 x max_rounds %d)"
-                % (story["number"], len(calls), limit, obs.max_attempts, obs.max_rounds),
+                "(max_attempts %d + 2 x max_rounds %d x (1 + %d arbitrations) "
+                "+ 3 x conflicts %d)"
+                % (story["number"], len(calls), limit, obs.max_attempts,
+                   obs.max_rounds, decisions, pairs),
                 [{k: c.get(k) for k in ("tool", "phase", "profile", "head", "round")}
                  for c in calls]))
     return found
@@ -301,6 +333,7 @@ INVARIANTS = [
     ("one-result-per-round", one_result_per_round),
     ("one-response-per-round", one_response_per_round),
     ("invocation-limit", invocation_limit),
+    ("one-attempt-per-conflict", one_attempt_per_conflict),
     ("branch-only-grows", branch_only_grows),
     ("empty-runs-never-count", empty_runs_never_count),
     ("prompt-contract", prompt_contract),

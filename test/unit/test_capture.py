@@ -96,6 +96,17 @@ class Redaction(unittest.TestCase):
         review = self.state["pulls"]["94"]["reviews"][0]["body"]
         self.assertIn(ralph_review.review_marker(HEAD), review)
 
+    def test_what_an_agent_said_about_a_conflict_is_prose(self):
+        body = ralph_review.base_update_record({
+            "head": HEAD, "from": "a" * 40, "base": "b" * 40, "conflict": {
+                "merge": "c" * 40, "summary": SECRET, "resolutions": [
+                    {"path": "src/x.rs", "story_intent": SECRET,
+                     "base_intent": SECRET, "result": SECRET}]}})
+        out = ralph_capture.redact_text(body, {})
+        self.assertNotIn("Autopilot", out)
+        record = ralph_review.base_update([out], HEAD)
+        self.assertEqual(record["conflict"]["merge"], "c" * 40)
+
     def test_story_shape_and_generated_lines_survive(self):
         body = self.state["issues"]["64"]["body"]
         for line in ("## What to build", "## Acceptance Criteria", "- [ ] [redacted]",

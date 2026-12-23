@@ -68,9 +68,10 @@ EXIT_BLOCKED = 19
 # other work (#195). (17, 18, 20 and 21 are other modules' codes.)
 EXIT_HELD = 22
 
-# Only a person can go on: the base conflicts with the Story (#168), or a red
-# check's repair published no fix (#228). The Story is parked on needs-human;
-# parking spends no Attempt and the breaker is not asked.
+# Only a person can go on: the base conflicts with the Story (#168) and the
+# Implementation Agent's one try at it is spent (#219), or a red check's repair
+# published no fix (#228). The Story is parked on needs-human; parking spends no
+# Attempt and the breaker is not asked.
 EXIT_PARKED = 23
 
 
@@ -199,9 +200,17 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # both spend an invocation on the same disagreement.  Counted on the Story
     # rather than on the pull request, so a Story's budget is its own however
     # many Stories preceded it in the same Feature -- and only since the last
-    # approval, which settled whatever the rounds before it were about.
+    # approving review or human decision, which ended the disagreement the
+    # rounds before it were about.
     spent = ralph_review.rounds_disputed(comments)
     if max_rounds is not None and spent >= max_rounds:
+        # A resolved conflict is code nobody reviewed, not one more turn of the
+        # old disagreement (#219): it gets its round even when the budget is
+        # spent. It gets it before a repair too, because the repaired head would
+        # no longer be the resolution and would escalate unreviewed.
+        if owed == REVIEW and ralph_review.owed_resolution_review(pull_request,
+                                                                  comments):
+            return REVIEW
         return ESCALATE
     return REPAIR if red and owed == REVIEW else owed
 
@@ -425,7 +434,8 @@ def _cmd_await(rest):
                                             validated.config, root, protected)
             return outcome(rc, "control-plane hold")
         if step == UPDATE:
-            # No model ran, so a failure here is never charged as an Attempt.
+            # Never charged as an Attempt, not even when a conflict launched the
+            # Implementation Agent (#219): its failure parks the Story.
             try:
                 ralph_review_update.ensure_branch(pull_request, root)
             except (OSError, RuntimeError) as exc:

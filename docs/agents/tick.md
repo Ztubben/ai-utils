@@ -433,7 +433,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `RALPH_MAX_ITERATIONS`: Stories held for days would otherwise starve ready work. Nothing
   wakes the Loop on the Approve; the next scheduled tick finds it.
   `test/scenarios/test_human_hold.py` covers all three ticks.
-- **A Story parked because its base conflicts** (#168). `--await-review` exits 23
+- **A Story parked because its base conflicts** (#168). The Implementation Agent's one attempt
+  (#219, `review.md`) runs first, inside `--await-review`, on a detached `HEAD` in the Slot, which
+  is put back afterwards. Only when that resolves nothing does `--await-review` exit 23
   (`EXIT_PARKED`, mirrored as `RC_REVIEW_PARKED`). The tick logs it, counts the pass and
   continues, with no Handoff, no Attempt and no `check_breaker`. It needs no entry in
   `skipped`: the `needs-human` label already keeps selection off it. A red check whose

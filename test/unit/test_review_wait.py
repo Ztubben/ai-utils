@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -116,6 +117,22 @@ class NextStep(unittest.TestCase):
                           self.changes_requested(round_no=2)],
                 max_rounds=2),
             ralph_review_wait.ESCALATE)
+
+    def test_a_resolved_conflict_gets_its_round_though_the_rounds_are_spent(self):
+        # Code nobody reviewed (#219), not one more turn of the old dispute.
+        earlier = [{"body": ralph_review.result_record(
+            {"head": "0" * 40, "round": n, "verdict": "request_changes",
+             "findings": []})} for n in (1, 2)]
+        for conflict, step in (({"merge": "d" * 40}, ralph_review_wait.REVIEW),
+                               (None, ralph_review_wait.ESCALATE)):
+            with self.subTest(conflict):
+                record = {"head": HEAD, "from": "0" * 40, "review": None}
+                if conflict:
+                    record["conflict"] = conflict
+                comments = earlier + [
+                    {"body": ralph_review.base_update_record(record)}]
+                self.assertEqual(ralph_review_wait.next_step(
+                    pull_request(), comments=comments, max_rounds=2), step)
 
     def test_a_dispute_in_the_last_round_goes_to_a_human_not_a_third_review(self):
         self.assertEqual(
@@ -315,6 +332,41 @@ class NextStep(unittest.TestCase):
                         max_rounds=2),
                     ralph_review_wait.REVIEW)
 
+    def arbitration(self, decision="CHANGES_REQUESTED", ident="r-1"):
+        return {"body": ralph_review.arbitration_record(
+            {"review": ident, "decision": decision, "head": HEAD})}
+
+    def test_a_human_decision_starts_a_fresh_budget(self):
+        # #227: the fix a human asked for is judged by the Review Agent.
+        deadlock = [self.changes_requested(), self.answer(),
+                    self.changes_requested(round_no=2)]
+        for decision in ("CHANGES_REQUESTED", "APPROVED"):
+            with self.subTest(decision):
+                self.assertEqual(
+                    ralph_review_wait.next_step(
+                        pull_request(head="c" * 40),
+                        comments=deadlock + [self.arbitration(decision)],
+                        max_rounds=2),
+                    ralph_review_wait.REVIEW)
+
+    def test_only_reviews_after_the_latest_decision_are_counted(self):
+        comments = []
+        for ident in ("r-1", "r-2"):
+            comments += [self.changes_requested(), self.changes_requested()]
+            self.assertEqual(ralph_review.rounds_disputed(comments), 2)
+            comments.append(self.arbitration(ident=ident))
+            self.assertEqual(ralph_review.rounds_disputed(comments), 0)
+        # Only the count restarts: the record is what the next round reads.
+        self.assertEqual(ralph_review.rounds_spent(comments), 4)
+        self.assertEqual([f["id"] for f in ralph_review.previous_findings(comments)],
+                         ["F-1"])
+
+    def test_a_record_without_a_decision_restarts_nothing(self):
+        broken = {"body": "<!-- ralph-human-arbitration:v1 review=r-1 -->\n\n"
+                          "```json\n{not json\n```"}
+        self.assertEqual(ralph_review.rounds_disputed(
+            [self.changes_requested(), broken]), 1)
+
     def test_a_carried_review_is_not_repeated(self):
         for review, step in ((HEAD, ralph_review_wait.WAIT),
                              (None, ralph_review_wait.REVIEW)):
@@ -381,6 +433,19 @@ class RedCheck(unittest.TestCase):
         self.assertEqual(
             self.step(self.red(), self.verdict("request_changes"), max_rounds=1),
             ralph_review_wait.ESCALATE)
+
+    def test_a_red_resolution_is_reviewed_first_only_when_the_rounds_are_spent(self):
+        # #219 owes the resolution a review whatever the budget. A repair moves
+        # the head off it, and a spent budget would then escalate it unreviewed.
+        comments = [self.verdict("request_changes")]
+        with mock.patch.object(ralph_review, "owed_resolution_review",
+                               return_value=True):
+            self.assertEqual(
+                self.step(self.red(reviewed=False), *comments, max_rounds=1),
+                ralph_review_wait.REVIEW)
+            self.assertEqual(
+                self.step(self.red(reviewed=False), *comments, max_rounds=2),
+                ralph_review_wait.REPAIR)
 
     def test_a_repair_is_acted_on_and_counted_as_an_invocation(self):
         clock, steps = Clock(), []

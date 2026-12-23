@@ -91,6 +91,25 @@ class ReviewContextBundle(unittest.TestCase):
                          "Please verify the caller.", "Finding F-1"):
             self.assertIn(expected, result.text)
 
+    def test_a_resolved_conflict_is_shown_and_the_reviewer_judges_it_in_full(self):
+        record = {"base": BASE, "from": "c" * 40, "conflict": {
+            "merge": "d" * 40, "summary": "kept both",
+            "resolutions": [{"path": "a", "result": "why ``` it holds"}]}}
+        build = lambda role, found: ralph_review_context.build_context(
+            story(), pull_request(), "diff", [], [], [], 2,
+            history=[], for_role=role, resolutions=found).text
+        found = [(record, "remerge CONFLICT\n```\n+both")]
+
+        review = build("review", found)
+        for expected in ("## Resolved Conflicts with the Base", "d" * 40,
+                         "why ``` it holds", "\n````diff\nremerge CONFLICT",
+                         ralph_review_context.RESOLUTION_SCOPE):
+            self.assertIn(expected, review)
+        answer = build("implementation", found)
+        self.assertIn("remerge CONFLICT", answer)
+        self.assertNotIn(ralph_review_context.RESOLUTION_SCOPE, answer)
+        self.assertNotIn("Resolved Conflicts", build("review", []))
+
     def test_a_human_reply_in_a_review_thread_reaches_the_next_round(self):
         # A human who steps into the threads before escalation is arbitrating
         # early. That is evidence the next fresh reviewer must see -- it lives

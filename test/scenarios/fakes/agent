@@ -32,6 +32,7 @@ PHASES = {"# Ralph Iteration Prompt": "iteration",
           "# Ralph Review Prompt": "review",
           "# Ralph Response Prompt": "response",
           "# Ralph Repair Prompt": "repair",
+          "# Ralph Conflict Prompt": "conflict",
           "# Ralph Human Arbitration Prompt": "arbitration"}
 
 
@@ -48,8 +49,10 @@ def told(prompt):
              or re.search(r"^Next action: \w+ #(\d+)", prompt, re.M))
     head = re.search(r"^Exact head commit: ([0-9a-f]{40})", prompt, re.M)
     round_no = re.search(r"^Review round: (\d+)", prompt, re.M)
+    base = re.search(r"^Base commit: ([0-9a-f]{40})", prompt, re.M)
     return {"story": int(story.group(1)) if story else None,
             "head": head.group(1) if head else None,
+            "base": base.group(1) if base else None,
             "round": int(round_no.group(1)) if round_no else None}
 
 
@@ -267,6 +270,67 @@ def respond_by_disputing(context):
         "evidence": "The Story's Acceptance Criteria list only 'the greeting exists'."})
 
 
+def resolve_conflict(context, unrelated=False, follow_up=False):
+    """Keep both sides of every conflicted path, in the merge commit (#219).
+
+    `unrelated=True` edits README.md in that same commit, which Ralph must
+    refuse; `follow_up=True` makes such an edit where it belongs, in a separate
+    commit after it.
+    """
+    paths = run(["git", "diff", "--name-only", "--diff-filter=U"]).split()
+    for path in paths:
+        sides = [subprocess.run(["git", "show", ":%d:%s" % (stage, path)],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True).stdout for stage in (3, 2)]
+        with open(path, "w") as fh:
+            fh.write("".join(sides))
+        run(["git", "add", path])
+
+    def edit_readme():
+        with open("README.md", "a") as fh:
+            fh.write("adapted to the combination\n")
+        run(["git", "add", "README.md"])
+
+    if unrelated:
+        edit_readme()
+    run(["git", "commit", "-q", "--no-edit"])
+    if follow_up:
+        edit_readme()
+        run(["git", "commit", "-q", "-m", "fix: adapt to the base"])
+    return conflict_result(
+        outcome="resolved", summary="Kept the lines of both sides.",
+        resolutions=[{"path": path, "story_intent": "The Story adds its line.",
+                      "base_intent": "The base adds its line.",
+                      "result": "Both lines are kept in %s." % path}
+                     for path in paths])
+
+
+def conflict_result(**answer):
+    return "```json\n%s\n```" % json.dumps(
+        dict(answer, contract="ralph-conflict/v1"), indent=1)
+
+
+def stop_at_conflict(context):
+    """Unsure: stop half way, leaving the merge and a stray file behind."""
+    with open("scratch.txt", "w") as fh:
+        fh.write("notes\n")
+    return conflict_result(outcome="stopped", summary="Read both sides.",
+                           reason="Both sides define the greeting differently.")
+
+
+def push_at_conflict(context):
+    """Resolve it, publish that against the prompt, and then stop."""
+    resolve_conflict(context)
+    branch = "refs/heads/ralph/%s-" % context["story"]
+    ref, = [line.split()[1] for line in run(["git", "ls-remote", "origin"]).splitlines()
+            if line.split()[1].startswith(branch)]
+    refused = subprocess.run(["git", "push", "-q", "origin", "HEAD:" + ref],
+                             stderr=subprocess.DEVNULL).returncode
+    return conflict_result(
+        outcome="stopped", reason="Unsure after all.",
+        summary="My push was %s." % ("refused" if refused else "accepted"))
+
+
 class Raw:
     """Output that is not the provider's normal transcript at all."""
 
@@ -413,13 +477,19 @@ PROFILES = {
     "cooperative": {"iteration": implement_cooperatively,
                     "review": review_approving,
                     "response": respond_by_fixing,
-                    "repair": repair_by_fixing},
+                    "repair": repair_by_fixing,
+                    "conflict": resolve_conflict},
+    "conflict-follow-up": {"conflict": lambda c: resolve_conflict(c, follow_up=True)},
+    "conflict-unrelated": {"conflict": lambda c: resolve_conflict(c, unrelated=True)},
+    "conflict-stop": {"conflict": stop_at_conflict},
+    "conflict-push": {"conflict": push_at_conflict},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},
     "strict": {"review": requesting_changes},
     "literal-noop": {"iteration": noop_iteration, "review": noop_review,
                      "response": noop_response, "arbitration": noop_arbitration,
+                     "conflict": noop_iteration,
                      "repair": noop_repair},
     "edit-shared": {"iteration": edit_shared},
     "evidence": {"iteration": implement_with_evidence},
@@ -479,7 +549,7 @@ def main(argv):
     entry = {"tool": provider, "role": role, "phase": phase, "profile": profile,
              "argv": argv, "model": context["model"], "prompt": prompt,
              "story": context["story"], "head": context["head"],
-             "round": context["round"]}
+             "base": context["base"], "round": context["round"]}
     entry['slot'] = os.environ.get('RALPH_SLOT')
     gate = os.environ.get('SCENARIO_PAUSE')
     if gate and phase == 'iteration' and not os.path.exists(gate + '.paused'):

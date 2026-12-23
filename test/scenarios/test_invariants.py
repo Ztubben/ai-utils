@@ -114,6 +114,40 @@ class HandBuiltWorld(unittest.TestCase):
         violation, = self.watch.check()
         self.assertIn("limit 7", violation.detail)
 
+    def test_the_same_conflict_attempted_twice(self):
+        attempt = dict(phase="conflict", role="implementation", round=None)
+        self.log(base="b" * 40, **attempt)
+        self.log(base="c" * 40, **attempt)
+        self.assertEqual(self.red(), [])
+        self.log(base="b" * 40, **attempt)
+        violation, = self.watch.check()
+        self.assertEqual(violation.invariant, "one-attempt-per-conflict")
+        self.assertIn("attempted 2 times", violation.detail)
+
+    def test_a_conflict_allows_only_the_invocations_it_can_need(self):
+        self.log(phase="conflict", role="implementation", base="b" * 40, round=None)
+        seen = invariants.Observation(self.world, {}, False)
+        for _ in range(seen.max_attempts + 2 * seen.max_rounds + 2):
+            self.log(phase="iteration", role="implementation", head=None, round=None)
+        self.assertEqual(self.red(), [])
+        self.log(phase="iteration", role="implementation", head=None, round=None)
+        self.assertEqual(self.red(), ["invocation-limit"])
+
+    def test_each_human_decision_allows_one_more_budget_and_no_more(self):
+        def decided(ident):
+            self.comment(lambda s: s["issues"]["1"], ralph_review.arbitration_record(
+                {"review": ident, "decision": "CHANGES_REQUESTED"}))
+        for _ in range(3 + 2 * 3 * 2):
+            self.log(phase="iteration", role="implementation", head=None, round=None)
+        self.assertEqual(self.red(), ["invocation-limit"])
+        decided("r-1")
+        self.assertEqual(self.red(), [])
+        self.log(phase="iteration", role="implementation", head=None, round=None)
+        # The same decision recorded again is not another decision.
+        decided("r-1")
+        violation, = self.watch.check()
+        self.assertIn("limit 15", violation.detail)
+
     def test_a_rewritten_branch(self):
         self.git("checkout", "-qb", "ralph/1-x")
         self.git("commit", "-q", "--allow-empty", "-m", "one")

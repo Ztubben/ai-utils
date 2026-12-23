@@ -49,6 +49,14 @@ CONTRACTS = {
                      "Exact head commit:"],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
+    "conflict": {
+        "required": ["# Ralph Conflict Prompt", "**one\nattempt**", "**Never push**",
+                     "**only in the conflicted paths**", "**separate commit**",
+                     "ralph-conflict/v1", "Exact head commit:", "Base commit:",
+                     "## Conflicted paths", "## Base commits behind the conflict",
+                     "## The Story"],
+        "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE, "RALPH-STORY-COMPLETE"],
+    },
     "arbitration": {
         "required": ["# Ralph Human Arbitration Prompt", "## Append-only, always",
                      "**new commits**"],

@@ -183,7 +183,7 @@
           "default": 30
         },
         "max_rounds": {
-          "description": "Negotiation Rounds one Story gets before the disagreement goes to a human. Exhausting them moves that Story alone to state:blocked and requests a native review from notify.github; unrelated Stories keep running. Counted in reviews published, so a disputed round — judged at the same commit — still spends one. The last review escalates instead of being answered, so N rounds buy N - 1 Implementation Agent responses: the default of 3 buys two.",
+          "description": "Negotiation Rounds one Story gets before the disagreement goes to a human. Exhausting them moves that Story alone to state:blocked and requests a native review from notify.github; unrelated Stories keep running. Counted in reviews published, so a disputed round — judged at the same commit — still spends one. The last review escalates instead of being answered, so N rounds buy N - 1 Implementation Agent responses: the default of 3 buys two. Only reviews since the latest human Approve or Request changes (or approving review) count, so each human decision starts a fresh budget and the fix it asked for is reviewed; models that keep disagreeing never restart it.",
           "type": "integer",
           "minimum": 1,
           "default": 3
