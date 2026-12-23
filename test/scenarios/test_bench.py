@@ -1,10 +1,13 @@
-"""Agent Bench Verification through the real Tick (#185, #187, ADR-0012)."""
+"""Agent Bench Verification through the real Tick (#185, #186, #187, ADR-0012)."""
 import json
+import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 import harness
+import invariants
 import ralph_bench
 
 FEATURE = {"number": 10, "title": "The salutations Feature", "labels": ["prd"],
@@ -13,6 +16,14 @@ FEATURE = {"number": 10, "title": "The salutations Feature", "labels": ["prd"],
 SIBLING = {"number": 2, "title": "Add the farewell",
            "labels": ["type:afk", "prio:2", "state:ready", "needs-human"],
            "body": "## Acceptance Criteria\n- [ ] it exists\n\nParent: #10\nDepends on: None\n"}
+
+# An `update` hook: the best-effort cleanup after the first merge fails once.
+REFUSE_FIRST_DELETION = """#!/bin/sh
+case "$1 $3" in
+  refs/heads/ralph/*" 0000000000000000000000000000000000000000")
+    [ -e refused ] || { touch refused; exit 1; } ;;
+esac
+"""
 
 
 def world_spec(**over):
@@ -25,6 +36,7 @@ class BenchAgent(unittest.TestCase):
     def run_world(self, spec):
         result = harness.run_scenario(spec, keep=True)
         self.addCleanup(result.world.cleanup)
+        self.world = result.world
         self.state = result.world.state()
         self.story = self.state["issues"]["1"]
         self.bodies = [c["body"] for c in self.story["comments"]]
@@ -119,6 +131,90 @@ class BenchAgent(unittest.TestCase):
                 spec["steps"] = [{"slot": "1", "action": "tick"}] * 2
                 self.run_world(spec)
                 self.assertEqual(self.bench_runs(), [])
+
+    def test_a_bench_failed_feature_story_is_reworked_on_a_fresh_pull_request(self):
+        self.rework_a_feature_story()
+
+    def test_the_rework_is_fresh_when_the_merged_branch_survived_on_origin(self):
+        build = harness.World._build
+
+        def refusing_the_first_deletion(world):
+            build(world)
+            hook = os.path.join(world.remote, "hooks", "update")
+            with open(hook, "w") as fh:
+                fh.write(REFUSE_FIRST_DELETION)
+            os.chmod(hook, 0o755)
+
+        with mock.patch.object(harness.World, "_build", refusing_the_first_deletion):
+            self.rework_a_feature_story()
+        self.assertTrue(os.path.exists(os.path.join(self.world.remote, "refused")))
+
+    def rework_a_feature_story(self):
+        spec = harness.load("hil_bench_agent_fails")
+        story = spec["github"]["issues"][0]
+        story["body"] = story["body"].replace("Parent: None", "Parent: #10")
+        spec["github"]["issues"] += [dict(FEATURE), dict(SIBLING)]
+        self.run_world(spec)
+        failed, passed = [run["head"] for run in self.bench_runs()]
+        (reason,) = [b for b in self.bodies if b.startswith(ralph_bench.BENCH_FAIL_PREFIX)]
+        self.assertIn(failed, reason)
+        self.assertIn("Step 2 is failed here.", reason)
+        self.assertNotIn("Observed step 1.", reason)
+        first, second = sorted(self.state["pulls"].values(), key=lambda p: p["number"])
+        self.assertEqual((first["state"], second["state"]), ("MERGED", "MERGED"))
+        self.assertEqual(first["headRefName"], second["headRefName"])
+        # The rework starts from the Feature tip that holds the failed work, not
+        # from the leftover of the branch that was squashed into it.
+        rework = [c for c in self.agents if c["phase"] == "iteration"][1]
+        tip_before_rework = harness._git(
+            ["--git-dir", self.world.remote, "rev-parse", second["baseRefName"] + "^"],
+            self.world.checkout, self.world.env).strip()
+        self.assertEqual(rework["checkout"], tip_before_rework)
+        self.assertNotEqual(passed, failed)
+        self.assertEqual(self.story["state"], "CLOSED")
+
+    def test_only_a_person_step_parks_the_story_until_they_put_it_back(self):
+        spec = world_spec()
+        spec["agents"]["bench"] = "bench-needs-person"
+        world = harness.World(spec)
+        self.addCleanup(world.cleanup)
+        watch = invariants.Watch(world)
+        watch.check()
+
+        def tick(final=False):
+            proc = world.tick()
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            harness.check_calls(world, 1, proc.stdout)
+            self.assertEqual(watch.check(final=final), [])
+
+        def runs():
+            return [c for c in world.calls() if c.get("phase") == "bench"]
+
+        for _ in range(4):
+            tick()
+        # Parked on the first bench run, and left alone by every later pass.
+        self.assertEqual(len(runs()), 1)
+        self.assertIn("None: this is the first run", runs()[0]["prompt"])
+        state = world.state()
+        issue = state["issues"]["1"]
+        self.assertIn("state:awaiting-bench", issue["labels"])
+        self.assertIn("needs-human", issue["labels"])
+        (asked,) = [c["body"] for c in issue["comments"] if "@maintainer" in c["body"]]
+        self.assertIn("Read the greeting on the serial port.", asked)
+        self.assertNotIn("Flash the board.", asked)
+
+        issue["labels"].remove("needs-human")
+        issue["comments"].append(dict(issue["comments"][-1],
+                                      body="I looked: the greeting is there."))
+        with open(world.state_path, "w") as fh:
+            json.dump(state, fh)
+        tick(final=True)
+        again = runs()[1]
+        self.assertEqual(len(runs()), 2)
+        self.assertIn("Step 2 is needs-human here.", again["prompt"])
+        self.assertIn("> I looked: the greeting is there.", again["prompt"])
+        self.assertEqual(again["head"], runs()[0]["head"])
+        self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
 
 
 if __name__ == "__main__":

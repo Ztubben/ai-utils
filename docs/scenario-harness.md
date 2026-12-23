@@ -201,6 +201,8 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `conflict-follow-up` / `conflict-unrelated` / `conflict-stop` / `conflict-push` | Conflict only: resolve it and add a separate commit / also edit a path that did not conflict in the merge commit, which Ralph must refuse / stop as unsure / resolve it, try to push that itself, and stop. |
 | `evidence` | Iteration only: the cooperative work plus an image and a text file under the Evidence folder. Asks a human to attach them, as golf_practice #45 did, when its prompt names no Evidence folder. |
 | `idle-handoff` | Iteration only: writes another Handoff through `ralph --checkpoint` and changes nothing else, as autopilot_controller #162 did over a bench measurement. |
+| `bench-fails-first` | Bench only: the last step fails until a second iteration has worked on the Story. |
+| `bench-needs-person` | Bench only: the last step needs a person, until the prompt holds an earlier Bench Report. |
 | `empty-usage` | Exits cleanly with no output and zero tokens. |
 | `invalid-output` | Malformed contract JSON; an iteration that signals done without doing the work. |
 | `session-limit` | The provider's own session-limit line, exit 1, no transcript. |
