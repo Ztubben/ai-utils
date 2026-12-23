@@ -519,9 +519,7 @@ def main(argv):
     entry = {"tool": provider, "role": role, "phase": phase, "profile": profile,
              "argv": argv, "model": context["model"], "prompt": prompt,
              "story": context["story"], "head": context["head"],
-             "round": context["round"],
-             # What the Tick had checked out, before the behaviour moves it.
-             "checkout": run(["git", "rev-parse", "HEAD"]).strip()}
+             "round": context["round"]}
     entry['slot'] = os.environ.get('RALPH_SLOT')
     entry['started'] = time.time()
     gate = os.environ.get('SCENARIO_PAUSE')
@@ -536,6 +534,8 @@ def main(argv):
     # this agent would commit to them and push (#188).
     if not os.environ.get("SCENARIO_LOG"):
         sys.exit("scripted agent: no SCENARIO_LOG, so this is not a scenario world")
+    # What the Tick had checked out, before the behaviour moves it.
+    entry["checkout"] = run(["git", "rev-parse", "HEAD"]).strip()
     rc = 0
     try:
         behaviour = PROFILES[profile][phase]
