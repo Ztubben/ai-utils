@@ -1,0 +1,12 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_serve_gives_the_page_and_the_document_on_localhost_only
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_served_page_refreshes_itself -k test_requests_inside_the_cache_window_collect_once -k test_after_the_window_the_report_is_collected_again
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_a_collection_error_is_shown_in_the_page -k test_a_crash_while_collecting
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_serving_changes_nothing
+  5:
+    command: test/run.sh
+    ci: test
