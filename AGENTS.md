@@ -63,6 +63,6 @@ Before changing a module, read its notes file; put a new learning in the file th
   Last-Known-Good and its fallback issue, PRD #145), the Superproject pointer check, `ralph --init`,
   schedulers, `ai-utils`' own deployment.
 - `docs/agents/status.md` — `ralph --status` (`ralph_status`): the read-only report of every
-  Loop on this machine, its health and attention rules (PRD #196).
+  Loop on this machine, its health, running work, Claims and attention rules (PRD #196).
 - `docs/agents/testing.md` — tick harnesses, the scenario harness and its invariants,
   profiles and replays, incident capture, the terminology guard.

@@ -11,8 +11,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   is the contract: times are ISO 8601 in UTC, and only the text view converts to local time.
 - **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd could not
   be asked (never a clean report), 1 is left to a crash.
-- **Strictly read-only.** No Tick lock, fetch, push or GitHub write, so it is safe while Ticks run
-  and is not in `RALPH_FENCED`. Do not call `ralph_slot.clone_id` here: it creates a file.
+- **Strictly read-only.** No Tick lock, ref write, push or GitHub write, so it is safe while Ticks run
+  and is not in `RALPH_FENCED`. Do not call `ralph_slot.clone_id` here: it creates a file; `read_clone_id` does not.
   `test_the_command_changes_nothing` compares both repositories and their origins before and
   after, and allows only listed read commands; extend that list on purpose, not to pass.
 - **Discovery** is by `ExecStart` (`TICK_RE`: `bin/ralph.sh`, or `ralph --run`), over loaded units,
@@ -52,3 +52,21 @@ for the code it touches. Add a new learning here, in the file that owns it.
   listing failing (no origin, network or login). It is an error in that Loop's section; its Slots still show.
   `_run` drops the caller's `GIT_DIR` and `GH_REPO`: `gh` prefers `GH_REPO` over its cwd, so every
   Loop would get that one repository's answer.
+- **Claims** (#198) come from `ralph_claim.py leases` (`all_claims`), the Claim module's own lease
+  reading, run as a command so `_run`'s clean environment and time limit cover its git calls. A lease
+  this clone has not seen is fetched by object id: that adds objects to the clone and nothing else.
+  `_quiet_fetch` turns off what git config could add (maintenance, commit graph, submodules, prune).
+  Claims that cannot be listed make the repository unreadable; one malformed lease is only a row.
+- **Orphaned** means: this host, no running unit for that Slot, and the lease's `clone` is one a Loop
+  here runs in (or is not recorded). `<host>:<slot>` names no clone, and a container may share the host
+  name, so a Claim from an unknown clone is left to expire. Two GOTCHAs: a Tick can start while the
+  report is collected, so units are asked again after the Claims (`active`); and a Tick started by
+  hand has no unit, so a Claim that a heartbeat process on this machine renews is not orphaned.
+  A heartbeat's command line has only issue numbers, which every repository reuses, so `renews`
+  also matches its Slot and clone, read from `/proc/<pid>/cwd` and `environ` (`_read_heartbeats`).
+  An expired Claim is one attention item, even when it is orphaned too.
+- **Running work.** The Slot's worktree and branch come from `git worktree list`, never the
+  checkout's `HEAD`. A Feature Story's Slot holds two Claims, its own and its PRD's: the branch
+  picks the Story, and before a branch is checked out the one that is not the other's parent.
+  The agent is the process *nearest* the unit's `MainPID` that runs a provider's CLI, since an agent's
+  own children may run one too. A provider binary set in the unit's `Environment=` is honoured.
