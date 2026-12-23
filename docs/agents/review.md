@@ -397,11 +397,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   next tick resume it (and rediscover its pull request) ahead of any `state:ready` work.
   (6) A gating step with `runs: github` (#216) holds a round back: where `next_step` would
   return `REVIEW` it returns `WAIT` while `ralph_review_complete.deferred_errors` reports
-  anything on the current head (missing, pending, failing or skipped). `RESPOND`,
+  anything on the current head (missing or pending). `RESPOND`,
   `ARBITRATE`, `UPDATE` and `ESCALATE` do not wait. `run_round` refuses the same head, so
   `--review-round` by hand cannot skip the wait. CI time now counts against
   `review.wait_minutes`, and an expired window prints which deferred check is not green. A
-  red one just waits: Ralph has no red-CI path yet.
+  check that finished red is repaired instead of waited for (#228).
   The tick-level lock guarantee is tested with a `RALPH_LOCK_PROBE` `flock -n` probe fired
   from inside the mock `gh` — it reports "free" when nothing holds the lock, so the
   assertion is not vacuous.
@@ -517,3 +517,34 @@ for the code it touches. Add a new learning here, in the file that owns it.
   does, or failing that the first later review of another head. The same second counts as before. `hold_notice` shows only those paths. Known and accepted: if the push fails after the
   record, that unpublished resolution still counts, so a human may be asked for one superfluous
   approval. It fails safe.
+
+- **A red check is repaired, not waited out** (#228, `lib/ralph_review_repair.py`). PR #224
+  was approved while CI ran, CI then failed, and every Tick polled out its hour.
+  `ralph_review_complete.failing_checks` names what waiting cannot turn green: any check
+  that finished red, and a *required* one that finished skipped or neutral. Pending and
+  missing checks are not failing, and `ralph/model-review` is never CI. One failed check is
+  enough, even while others run.
+- **Order in `next_step`**: escalate a spent negotiation, answer a requested change, then
+  `REPAIR`, then review. A review before the repair would judge a head about to be replaced.
+  The new head has no records of its own, so no approval carries over to it.
+  With the budget spent, a red *resolved conflict* gets its owed review (#219) before the repair:
+  the repaired head would not be the resolution any more, and would escalate unreviewed.
+  A red *deferred* check (#216) is the exception, because it keeps that review from starting.
+- **One repair per head, across Ticks and Slots**: `ralph-ci-repair:v1 head=SHA`
+  (`ralph_review.ci_repaired`) is written *inside* the Attempt comment, so a head never has
+  one without the other. It is written after a run that finished normally and **before** the
+  push. A provider that stopped (exit 10 or 12) records nothing, so the head is still owed
+  its repair. A marked head never launches again: an unpublished local fix that descends
+  from it is pushed (the earlier push failed), and otherwise the Story is parked again.
+  GOTCHA: the Attempt's comment lands before its label edit, so a marked head may owe the
+  Story its block. `ralph_failure.block_if_spent` settles that *before* any retried push.
+- **How a repair ends**: a descendant commit is pushed by explicit refs. No new commit, or
+  rewritten history (never published), parks the Story with the check, its link and the
+  agent's explanation (exit 23). The last allowed Attempt blocks (exit 19); its fix is still
+  pushed for the human to see, and the Story is not parked too, because `needs-human` on a
+  blocked Story halts the loop. The Claim is fenced again after the agent returns.
+- **The log** comes from `gh run view --job ID --log-failed`, then from the job-log API,
+  with the job id read off the check's link; otherwise the prompt has name and link only. It is
+  untrusted text: bounded, stripped of control characters and fenced longer than any fence
+  in it. GOTCHA: what the agent said is quoted on the Story, so `<!--` is broken up there,
+  or it could forge a record. Scenarios: `test/scenarios/test_red_ci.py`.

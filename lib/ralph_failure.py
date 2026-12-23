@@ -86,6 +86,16 @@ def count_attempts(comments):
     return sum(1 for c in considered if is_attempt_comment(c))
 
 
+def _block_command(story):
+    """The label edit that moves *story* to state:blocked."""
+    current = ralph_story.validate_story(story).fields.get("state")
+    edit = ["gh", "issue", "edit", str(story["number"]),
+            "--add-label", "state:" + BLOCKED_STATE]
+    if current and current != BLOCKED_STATE:
+        edit += ["--remove-label", "state:" + current]
+    return edit
+
+
 def attempt_plan(story, reason, max_attempts=DEFAULT_MAX_ATTEMPTS):
     """Build the plan to record a failed Attempt, blocking the story at the limit.
 
@@ -110,15 +120,28 @@ def attempt_plan(story, reason, max_attempts=DEFAULT_MAX_ATTEMPTS):
     commands = [["gh", "issue", "comment", str(number), "--body", body]]
 
     if will_block:
-        current = ralph_story.validate_story(story).fields.get("state")
-        edit = ["gh", "issue", "edit", str(number),
-                "--add-label", "state:" + BLOCKED_STATE]
-        if current and current != BLOCKED_STATE:
-            edit += ["--remove-label", "state:" + current]
-        commands.append(edit)
+        commands.append(_block_command(story))
 
     return Plan(True, [], commands, blocked=will_block, attempt_no=attempt_no,
                 max_attempts=max_attempts)
+
+
+def _live_story(number, cwd):
+    """Story *number* as GitHub has it now, or None when it cannot be read."""
+    proc = subprocess.run(["gh", "issue", "view", str(number), "--json",
+                           "number,title,labels,body,state,comments"],
+                          cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True)
+    if proc.returncode:
+        return None
+    try:
+        story = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(story, dict):
+        return None
+    story.setdefault("number", number)
+    return story
 
 
 def record_attempt(number, reason, max_attempts, cwd=None):
@@ -128,21 +151,26 @@ def record_attempt(number, reason, max_attempts, cwd=None):
     `attempt_plan`. Used from inside a review window, where a model that keeps
     producing nothing usable must spend Attempts, not polls (#95).
     """
-    proc = subprocess.run(["gh", "issue", "view", str(number), "--json",
-                           "number,title,labels,body,state,comments"],
-                          cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True)
-    if proc.returncode:
+    story = _live_story(number, cwd)
+    if story is None:
         return False, False
-    try:
-        story = json.loads(proc.stdout)
-    except ValueError:
-        return False, False
-    if not isinstance(story, dict):
-        return False, False
-    story.setdefault("number", number)
     plan = attempt_plan(story, reason, max_attempts=max_attempts)
     return run_plan(plan.commands, cwd=cwd).ok, plan.blocked
+
+
+def block_if_spent(number, max_attempts, cwd=None):
+    """Block story *number* if its recorded Attempts are used up; ``(ok, blocked)``.
+
+    `attempt_plan` comments first and edits the label second, so the last
+    Attempt can be on the Story without the block it announced (#228). This
+    finishes that edit. It records nothing, because the Attempt already is.
+    """
+    story = _live_story(number, cwd)
+    if story is None:
+        return False, False
+    if count_attempts(story.get("comments")) < max_attempts:
+        return True, False
+    return run_plan([_block_command(story)], cwd=cwd).ok, True
 
 
 def reset_on_block_plan(story, reason, prd=None,
@@ -177,18 +205,12 @@ def reset_on_block_plan(story, reason, prd=None,
             "untouched."
             % (ATTEMPT_MARKER, number, reason_txt, branch))
 
-    current = ralph_story.validate_story(story).fields.get("state")
-    edit = ["gh", "issue", "edit", str(number),
-            "--add-label", "state:" + BLOCKED_STATE]
-    if current and current != BLOCKED_STATE:
-        edit += ["--remove-label", "state:" + current]
-
     commands = [
         # Never --force: the story branch is append-only like every other
         # branch Ralph pushes, and a human may be looking at it already.
         ["git", "push", "origin", "refs/heads/%s:refs/heads/%s" % (branch, branch)],
         ["gh", "issue", "comment", str(number), "--body", body],
-        edit,
+        _block_command(story),
     ]
     return Plan(True, [], commands)
 

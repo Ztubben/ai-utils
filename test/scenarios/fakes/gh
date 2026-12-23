@@ -183,6 +183,11 @@ def ci_pending(state, sha):
     return state.get("ci_reads", {}).get(sha, 0) < state.get("ci_pending_reads", 0)
 
 
+def ci_red(state, sha):
+    """`ci_red_heads` heads finish red, in the order their CI started."""
+    return sha in state.get("ci_heads", [])[:state.get("ci_red_heads", 0)]
+
+
 def observe_ci(state, pr):
     """Time passes once per `gh pr view` of an open head.
 
@@ -221,6 +226,9 @@ def rollup(state, sha, started=True):
     if ci_pending(state, sha):
         for entry in entries:
             entry.update(status="IN_PROGRESS", conclusion=None)
+    elif ci_red(state, sha):
+        for entry in entries:
+            entry.update(status="COMPLETED", conclusion="FAILURE")
     latest = {}
     for status in state["statuses"].get(sha or "", []):
         latest[status["context"]] = status
@@ -458,7 +466,8 @@ def merge(state, pr, opts):
     rc, _ = _git_remote("merge-base", "--is-ancestor", base, head)
     if rc != 0:
         raise Unemulated("pr merge of a head that does not contain its base")
-    if state["ci"] and (head not in ci_started(state, pr) or ci_pending(state, head)):
+    if state["ci"] and (head not in ci_started(state, pr) or ci_pending(state, head)
+                        or ci_red(state, head)):
         raise Refused("the required checks have not passed on %s" % head)
     message = "%s (#%s)" % (pr["title"], pr["number"])
     if methods[0] == "--rebase":
@@ -508,7 +517,23 @@ def cmd_repo(state, args):
 ROUTE_PREFIX = "repos/{owner}/{repo}/"
 
 
+def cmd_run(state, args):
+    """`gh run view --job ID --log-failed`: the world's `ci_log`, if any."""
+    if (args[:2] != ["view", "--job"] or args[3:] != ["--log-failed"]
+            or not args[2].isdigit()):
+        raise Unemulated("run %s" % " ".join(args))
+    job_log(state)
+
+
+def job_log(state):
+    if not state.get("ci_log"):
+        raise Refused("log not found")
+    sys.stdout.write(state["ci_log"])
+
+
 def cmd_api(state, args):
+    if re.fullmatch(r"repos/\{owner\}/\{repo\}/actions/jobs/\d+/logs", " ".join(args)):
+        return job_log(state)
     positional, opts = parse(args, ("--method", "--input", "--jq"), multi=("-f", "-F"),
                              bools=("--paginate",))
     if len(positional) != 1:
@@ -609,7 +634,7 @@ def post_review(state, pr, fields):
 
 
 COMMANDS = {"issue": cmd_issue, "pr": cmd_pr, "label": cmd_label,
-            "repo": cmd_repo, "api": cmd_api}
+            "repo": cmd_repo, "api": cmd_api, "run": cmd_run}
 
 
 def main(argv):

@@ -70,13 +70,16 @@ adds a test; no harness code is needed.
   A head that conflicts with its base reports none, as on GitHub, and a merge is
   refused until the checks have run.
 - `github.ci_pending_reads: N` keeps CI running for the first N reads of each new
-  head. `github.base_moves` is a list of `{path: text}`: at the first read of each
-  new head, the next one lands on the pull request's base, so a base can move
-  *because* the Loop waited for CI. `conflict_on_create` is set in the state
+  head. `github.ci_red_heads: N` makes every check of the first N heads finish
+  failing; later heads report `github.ci`. `github.ci_log` is the log every failed
+  job has; without it the log cannot be fetched. `github.base_moves` is a list of
+  `{path: text}`: at the first read of each new head, the next one lands on the
+  pull request's base, so a base can move *because* the Loop waited for CI. `conflict_on_create` is set in the state
   file, not in the world: one `{path: text}` that lands on the base as the pull
   request is created, before CI can start (`test_base_update.py`).
 - `agents` names a behaviour profile per **role** (`implementation`, `review`)
-  or per **phase** (`iteration`, `review`, `response`, `arbitration`, `conflict`); a phase
+  or per **phase** (`iteration`, `review`, `response`, `repair`, `arbitration`,
+  `conflict`); a phase
   entry wins, so a Story can iterate cooperatively and then answer a review
   badly. `agents.stories` gives one Story its own profiles the same way
   (`{"stories": {"1": {"iteration": "needs-human"}}}`), so a world can mix a
@@ -187,10 +190,10 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 
 | Profile | Behaviour |
 |---|---|
-| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides. |
+| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides; repairs a red check with a commit. |
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
-| `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings. |
+| `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings, a repair that blames the runner. |
 | `criteria-mapping` | Iteration and response only: the cooperative work plus a Criteria Mapping, which the fix changes. |
 | `needs-human` | Iteration only: says what a human must do and ends with the `RALPH-NEEDS-HUMAN:` signal, changing nothing. |
 | `edit-shared` | Iteration only: the cooperative work plus a change to line 6 of the world's `shared.txt`, so a base that changes a nearby line merges cleanly and still changes the Story's patch. |

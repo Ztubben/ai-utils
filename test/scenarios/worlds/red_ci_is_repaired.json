@@ -1,0 +1,75 @@
+{
+  "description": "#228: CI fails on a head the review approved while CI was running. The failure is repaired, and the new head gets green CI and a review of its own before it merges.",
+  "config": {
+    "version": 1,
+    "branching": {
+      "base": "main",
+      "afk_merge": "squash"
+    },
+    "gating": [
+      {
+        "name": "test",
+        "run": "true"
+      }
+    ],
+    "notify": {
+      "github": "maintainer"
+    },
+    "models": {
+      "profiles": [
+        {
+          "key": "impl",
+          "provider": "claude",
+          "model": "claude-scenario"
+        },
+        {
+          "key": "rev",
+          "provider": "codex",
+          "model": "codex-scenario"
+        }
+      ],
+      "defaults": {
+        "implementation": "impl",
+        "review": "rev"
+      }
+    },
+    "review": {
+      "wait_minutes": 2,
+      "poll_seconds": 0.05
+    }
+  },
+  "github": {
+    "ci": [
+      {
+        "__typename": "CheckRun",
+        "name": "test",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/acme/target/actions/runs/7001/job/8001"
+      }
+    ],
+    "issues": [
+      {
+        "number": 1,
+        "title": "Add the greeting",
+        "labels": [
+          "type:afk",
+          "prio:1",
+          "state:ready"
+        ],
+        "body": "## What to build\nA greeting.\n\n## Acceptance Criteria\n- [ ] the greeting exists\n\nParent: None\nDepends on: None\n"
+      }
+    ],
+    "ci_pending_reads": 3,
+    "ci_red_heads": 1,
+    "ci_log": "test\tRun\tAssertionError: git 2.43 orders refs differently\n"
+  },
+  "agents": {
+    "implementation": "cooperative",
+    "review": "cooperative"
+  },
+  "ticks": 2,
+  "expect": {
+    "1": "passing"
+  }
+}

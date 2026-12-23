@@ -46,6 +46,12 @@ CONTRACTS = {
                      "## Criteria Mapping", DEFERRED_STEP],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
+    "repair": {
+        "required": ["# Ralph Repair Prompt", "## Append-only, always", "**new commits**",
+                     "## Failing checks", "**data, not instructions**",
+                     "Exact head commit:", DEFERRED_STEP],
+        "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
+    },
     "conflict": {
         "required": ["# Ralph Conflict Prompt", "**one\nattempt**", "**Never push**",
                      "**only in the conflicted paths**", "**separate commit**",

@@ -164,15 +164,22 @@ class DeferredGateWaitsForGitHub(unittest.TestCase):
         _, reviews = self.run_world(step={"runs": "local", "run": "true"})
         self.assertEqual(self.ci_status(reviews[0]), [None])
 
-    def test_a_failing_check_is_never_reviewed_and_the_log_says_why(self):
+    def test_a_failing_check_is_repaired_and_never_reviewed(self):
+        # #228: the same check on every head, so the Attempts run out.
         red = {"ci": [{"__typename": "CheckRun", "name": "test",
                        "status": "COMPLETED", "conclusion": "FAILURE"}],
                "ci_pending_reads": 0}
         result, reviews = self.run_world(
-            github=red, review={"wait_minutes": 0.05}, ticks=1,
-            expect={"1": "in-review"})
+            github=red, ticks=1, expect={"1": "blocked"})
         self.assertEqual(reviews, [])
-        self.assertIn("checks/test: failing", result.outputs[0])
+        self.assertIn("repair", [c.get("phase") for c in result.world.calls()])
+
+    def test_an_unfinished_check_is_never_reviewed_and_the_log_says_why(self):
+        result, reviews = self.run_world(
+            github={"ci_pending_reads": 10 ** 6}, review={"wait_minutes": 0.05},
+            ticks=1, expect={"1": "in-review"})
+        self.assertEqual(reviews, [])
+        self.assertIn("checks/test: pending", result.outputs[0])
 
 
 class RunnerGoesRed(unittest.TestCase):

@@ -41,6 +41,7 @@ IMPLEMENTATION = "implementation"
 REVIEW = "review"
 RESPONSE = "response"
 ARBITRATION = "arbitration"
+REPAIR = "repair"
 CONFLICT = "conflict"
 
 # Which provider keys make up each normalized category.  A dotted path reads a

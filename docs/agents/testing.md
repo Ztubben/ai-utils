@@ -47,6 +47,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`docs/scenario-harness.md`). `test_base_update.py` runs every case for an Orphan and a
   Feature Story. `test_review_update.py` uses real git repositories, because whether a merge
   conflicts and which patches are equal are git's answers.
+- Red CI (#228): the world options `ci_red_heads` and `ci_log`, the `repair` phase and its
+  prompt contract, and `test_red_ci.py`. `test_review_repair.py` reuses the git repository of
+  `test_review_update.py`, with a `gh` that keeps the Story's comments and labels.
 - A conflict launches an agent (#219). Any unit harness that drives `update` over a conflict must
   patch `ralph_agent.launch_role`, as `Updates` in `test_review_update.py` does, or the test
   launches the **real** provider in its temporary repository. In a scenario the phase is

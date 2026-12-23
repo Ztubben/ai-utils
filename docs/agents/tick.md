@@ -438,7 +438,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   is put back afterwards. Only when that resolves nothing does `--await-review` exit 23
   (`EXIT_PARKED`, mirrored as `RC_REVIEW_PARKED`). The tick logs it, counts the pass and
   continues, with no Handoff, no Attempt and no `check_breaker`. It needs no entry in
-  `skipped`: the `needs-human` label already keeps selection off it.
+  `skipped`: the `needs-human` label already keeps selection off it. A red check whose
+  repair published no fix ends the same way (#228, `docs/agents/review.md`), except that
+  its head has spent its one Attempt. CI that stays red until `limits.max_attempts` exits
+  19, and there the breaker *is* asked.
 - **Reconciliation runs however the story loop ends** (#120). `tick()` validates, then calls
   `work_backlog` (the story loop; every early end of the tick -- a Story left in review, a
   session limit, a failed promotion, a halt, a launcher refusal -- is a `return` from it), and

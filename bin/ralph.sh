@@ -503,9 +503,9 @@ assign_story_models() {
 # to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
 # only a human Approve is missing: the Story stays In Review and the tick moves
 # on. RC_REVIEW_PARKED (23) when its base conflicts with it and the
-# Implementation Agent's one attempt (#219) did not resolve that: the Story is
-# on needs-human and the tick moves on. Any other non-zero leaves the Story In
-# Review for the next tick.
+# Implementation Agent's one attempt (#219) did not resolve that, or a red
+# check's repair published no fix (#228): the Story is on needs-human and the
+# tick moves on. Any other non-zero leaves the Story In Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
 RC_REVIEW_COMPLETED=16
@@ -1415,10 +1415,11 @@ work_backlog() {
               continue
               ;;
             "$RC_REVIEW_BLOCKED")
-              # A model that kept answering with nothing usable spent the
-              # Story's Attempts (#95): it is state:blocked, like a deadlock,
-              # and the tick moves on -- the breaker decides for the loop.
-              log "#$issue is blocked: its model produced nothing usable until its Attempts ran out"
+              # A model that kept answering with nothing usable (#95), or CI that
+              # stayed red (#228), spent the Story's Attempts: it is
+              # state:blocked, like a deadlock, and the tick moves on -- the
+              # breaker decides for the loop.
+              log "#$issue is blocked: its Attempts ran out on unusable model output or red CI"
               check_breaker
               n=$(( n + 1 ))
               continue
@@ -1434,11 +1435,11 @@ work_backlog() {
               continue
               ;;
             "$RC_REVIEW_PARKED")
-              # The base conflicts with the Story (#168), and the one attempt
-              # at resolving it (#219) is spent or refused. needs-human keeps it
-              # from being selected again; nothing failed and nothing is
-              # blocked, so there is no Attempt and the breaker is not asked.
-              log "#$issue conflicts with its base; it is parked on needs-human and the tick works on"
+              # The base conflicts with the Story (#168) and the one attempt at
+              # resolving it (#219) is spent or refused, or a red check's repair
+              # published no fix (#228). needs-human keeps it from being selected
+              # again; nothing is blocked, so the breaker is not asked.
+              log "#$issue needs a human (a base conflict or a red check); it is parked on needs-human and the tick works on"
               n=$(( n + 1 ))
               continue
               ;;
