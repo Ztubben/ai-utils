@@ -18,6 +18,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
 
 import ralph_agent  # noqa: E402
+import ralph_fallback  # noqa: E402
+import ralph_implementation  # noqa: E402
 import ralph_status  # noqa: E402
 
 RALPH = os.path.join(REPO_ROOT, "bin", "ralph")
@@ -58,6 +60,35 @@ def timer(name="ralph.timer", unit=None, **props):
     }
     found.update(props)
     return found
+
+
+def issue(number, *labels, **fields):
+    return {"number": number, "title": "Story %d" % number,
+            "labels": [{"name": name} for name in ("type:afk",) + labels],
+            "state": fields.get("state", "OPEN"),
+            "body": fields.get("body") or "Parent: None\nDepends on: %s\n"
+                    % fields.get("depends", "None")}
+
+
+def fallback(number, **fields):
+    return dict(issue(number, body=ralph_fallback.body(
+        "abc123", "test step", "boom", "def456", "carl"), **fields), labels=[])
+
+
+def pull(number, story, **fields):
+    return dict({"number": number, "url": "https://github.com/o/app/pull/%d" % number,
+                 "body": ralph_implementation.pull_request_body(story)}, **fields)
+
+
+# One issue of every kind the backlog tells apart, and closed ones it leaves out.
+BACKLOG = [
+    issue(1, "state:ready"), issue(2, "state:blocked"),
+    issue(3, "state:in-progress", "needs-human"), issue(4, "state:in-review"),
+    issue(5, "state:in-review"), issue(6, "state:awaiting-bench"),
+    dict(issue(7), labels=[{"name": "prd"}, {"name": "state:ready"}]),
+    dict(issue(8), labels=[{"name": "ready-for-human"}]),
+    issue(9, "state:in-review", "needs-human", state="CLOSED"),
+    dict(issue(10, state="CLOSED"), labels=[{"name": "ready-for-human"}])]
 
 
 def report(services, timers, repositories=None, journals=None, monotonic=0.0):
@@ -237,6 +268,72 @@ class Repositories(unittest.TestCase):
         self.assertEqual(found["loops"][1]["name"], "o/b")
 
 
+class Backlog(unittest.TestCase):
+    def report(self, issues, pulls=()):
+        return report([service()], [timer()], repositories={"/code/app": {
+            "name": "o/app", "error": None, "issues": issues, "pulls": list(pulls)}})
+
+    def backlog(self, issues, pulls=()):
+        return self.report(issues, pulls)["loops"][0]["backlog"]
+
+    def numbers(self, rows):
+        return [row["number"] for row in rows]
+
+    def test_open_stories_are_counted_by_state(self):
+        # Every state is there, so a zero is a fact; a PRD is not a Story.
+        self.assertEqual(self.backlog(BACKLOG)["counts"], {
+            "ready": 1, "in-progress": 1, "in-review": 2, "awaiting-bench": 1, "blocked": 1})
+        self.assertEqual(set(self.backlog([])["counts"].values()), {0})
+
+    def test_needs_human_stories_and_blockers_are_listed(self):
+        found = self.backlog(BACKLOG)
+        self.assertEqual(found["needs_human"],
+                         [{"number": 3, "title": "Story 3", "state": "in-progress"}])
+        self.assertEqual(found["blockers"], [{"number": 8, "title": "Story 8"}])
+
+    def test_a_story_in_review_names_its_managed_pull_request(self):
+        # As the Loop finds it: by the marker and the Story reference.
+        human = pull(41, 5, body="Refs #5")
+        rows = self.backlog(BACKLOG, [human, pull(40, 4), pull(42, 55)])["in_review"]
+        self.assertEqual(rows, [
+            {"number": 4, "title": "Story 4", "pull_requests": [
+                {"number": 40, "url": "https://github.com/o/app/pull/40"}]},
+            {"number": 5, "title": "Story 5", "pull_requests": []}])
+
+    def test_a_circuit_breaker_halt_needs_attention(self):
+        found = self.report([issue(1, "state:ready"),
+                             issue(2, "state:blocked", "needs-human")])
+        self.assertEqual(kinds(found), ["breaker-halt"])
+        self.assertIn("#2", found["attention"][0]["reason"])
+        self.assertNotIn("\n", found["attention"][0]["reason"])
+        backlog = found["loops"][0]["backlog"]
+        self.assertEqual(self.numbers(backlog["halted_by"]), [2])
+        self.assertEqual(backlog["next_tick"]["action"], "halt")
+        self.assertIn("needs-human", backlog["next_tick"]["reason"])
+        self.assertIn("halt (needs-human", ralph_status.render_text(found))
+
+    def test_a_blocked_or_a_parked_story_alone_is_no_halt(self):
+        self.assertEqual(self.report(BACKLOG)["attention"], [])
+        self.assertEqual(self.report([issue(1, "state:blocked", "needs-human",
+                                            state="CLOSED")])["attention"], [])
+
+    def test_an_open_fallback_issue_needs_attention(self):
+        found = self.report([fallback(3), issue(4, "state:ready")])
+        self.assertEqual(kinds(found), ["fallback-issue"])
+        reason = found["attention"][0]["reason"]
+        self.assertIn("#3", reason)
+        self.assertIn("abc123", reason)
+        self.assertNotIn("\n", reason)
+        self.assertEqual(found["loops"][0]["backlog"]["fallback_issue"]["number"], 3)
+        self.assertEqual(self.report([fallback(3, state="CLOSED")])["attention"], [])
+
+    def test_an_unread_backlog_is_absent_not_empty(self):
+        found = report([service()], [timer()], repositories={
+            "/code/app": {"name": None, "error": "no network"}})
+        self.assertIsNone(found["loops"][0]["backlog"])
+        self.assertNotIn("next tick", ralph_status.render_text(found))
+
+
 class Text(unittest.TestCase):
     def test_attention_comes_before_the_loops(self):
         text = ralph_status.render_text(report([failed()], [timer()]))
@@ -293,6 +390,18 @@ elif tool == "gh":
         sys.exit()
     if os.getcwd() in world["gh_errors"]:
         sys.exit(world["gh_errors"][os.getcwd()])
+    if " ".join(args[:2]) in world["gh_errors"]:
+        sys.exit(world["gh_errors"][" ".join(args[:2])])
+    if args[:2] in (["issue", "list"], ["pr", "list"]):
+        found = world["issues" if args[0] == "issue" else "pulls"].get(os.getcwd(), [])
+        if args[args.index("--state") + 1] == "open":
+            found = [item for item in found if item.get("state", "OPEN") == "OPEN"]
+        fields = args[args.index("--json") + 1].split(",")
+        limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
+        print(json.dumps([{key: item[key] for key in fields} for item in found[:limit]]))
+        sys.exit()
+    if args[:2] != ["repo", "view"]:
+        sys.exit("unexpected gh %s" % args)
     print(json.dumps({"nameWithOwner": "o/" + os.path.basename(os.getcwd())}))
 '''
 
@@ -313,7 +422,8 @@ class Command(unittest.TestCase):
                 fh.write(FAKE)
             os.chmod(path, 0o755)
         self.app, self.other = self.repo("app"), self.repo("other")
-        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {}}
+        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {},
+                      "issues": {}, "pulls": {}}
 
     def repo(self, name):
         path = os.path.join(self.tmp, name)
@@ -331,6 +441,9 @@ class Command(unittest.TestCase):
             if unit["Id"].endswith(".timer") else unit for unit in units}
 
     def status(self, *args):
+        return self.ralph("--status", *args)
+
+    def ralph(self, *args, cwd=None):
         with open(os.path.join(self.tmp, "world.json"), "w") as fh:
             json.dump(self.world, fh)
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], TZ="UTC",
@@ -340,7 +453,7 @@ class Command(unittest.TestCase):
             env.pop(adapter.binary_env, None)
         # As inside a Tick: a read-only subcommand is never fenced.
         env["RALPH_SLOT"] = "3"
-        return subprocess.run([RALPH, "--status"] + list(args), cwd=self.tmp, env=env,
+        return subprocess.run([RALPH] + list(args), cwd=cwd or self.tmp, env=env,
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def calls(self):
@@ -447,7 +560,62 @@ class Command(unittest.TestCase):
     def test_an_unknown_argument_is_refused(self):
         self.assertEqual(self.status("--nope").returncode, 2)
 
+    def test_the_next_tick_is_what_a_dry_run_prints(self):
+        self.units(service("ralph.service", self.app), timer())
+        for issues, expected in (
+                ([issue(1, "state:ready", "prio:5"), issue(2, "state:ready", "prio:1")],
+                 "start #2"),
+                ([issue(1, "state:ready"), issue(2, "state:in-review")], "resume #2"),
+                ([issue(1, "state:blocked"), issue(2, "state:ready", depends="#1")], "no-work"),
+                ([issue(1, "state:ready"), issue(2, "state:blocked", "needs-human")], "halt")):
+            with self.subTest(expected=expected):
+                self.world["issues"] = {self.app: issues}
+                loop = json.loads(self.status("--json").stdout)["loops"][0]
+                tick = loop["backlog"]["next_tick"]
+                shown = tick["action"] + (" #%d" % tick["story"] if tick["story"] else "")
+                self.assertEqual(shown, expected)
+                self.assertEqual(self.ralph("--dry-run", cwd=self.app).stdout.strip(), expected)
+                self.assertIn("next tick: " + expected, self.status().stdout)
+
+    def test_each_repository_shows_its_own_backlog(self):
+        self.healthy()
+        self.world["issues"] = {self.app: BACKLOG, self.other: [issue(1, "state:ready")]}
+        self.world["pulls"] = {self.app: [pull(40, 4)]}
+        done = self.status()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        app, other = done.stdout.split(self.other + "  (")
+        for text in ("1 ready, 1 in-progress, 2 in-review, 1 awaiting-bench, 1 blocked",
+                     "#4 Story 4: https://github.com/o/app/pull/40",
+                     "#5 Story 5: no open pull request", "#3 Story 3", "#8 Story 8",
+                     "next tick: resume #4 Story 4"):
+            self.assertIn(text, app)
+        self.assertIn("next tick: start #1", other)
+
+    def test_a_halt_and_an_open_fallback_issue_exit_three(self):
+        self.healthy()
+        self.world["issues"] = {self.app: [issue(1, "state:blocked", "needs-human")],
+                                self.other: [fallback(2)]}
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertEqual([(item["kind"], item["loop"])
+                          for item in json.loads(done.stdout)["attention"]],
+                         [("breaker-halt", self.app), ("fallback-issue", self.other)])
+
+    def test_a_backlog_that_cannot_be_listed_is_an_error_not_an_empty_one(self):
+        self.units(service("ralph.service", self.app), timer())
+        for command in ("issue list", "pr list"):
+            with self.subTest(command=command):
+                self.world["gh_errors"] = {command: "gh: rate limited"}
+                done = self.status("--json")
+                self.assertEqual(done.returncode, 3, done.stderr)
+                loop = json.loads(done.stdout)["loops"][0]
+                self.assertIn("rate limited", loop["error"])
+                self.assertEqual((loop["name"], loop["backlog"]), ("o/app", None))
+
     def test_the_command_changes_nothing(self):
+        self.world["issues"] = {self.app: BACKLOG + [
+            fallback(20), issue(21, "state:blocked", "needs-human")]}
+        self.world["pulls"] = {self.app: [pull(40, 4)]}
         self.units(failed("ralph.service", self.app), timer(),
                    service("other.service", self.other, ActiveState="activating"),
                    timer("other.timer"))
@@ -456,7 +624,7 @@ class Command(unittest.TestCase):
         # No lock file, ref, FETCH_HEAD, index refresh or clone id anywhere.
         self.assertEqual(self.snapshot(), before)
         reads = {"systemctl": ("list-units", "list-unit-files", "show"),
-                 "gh": ("repo view",), "git": ("rev-parse",)}
+                 "gh": ("repo view", "issue list", "pr list"), "git": ("rev-parse",)}
         tools = set()
         for call in self.calls():
             tools.add(call[0])

@@ -211,7 +211,11 @@ usage: ralph --init [CONFIG]
                           per Slot: unit, running/idle/failed, last start and
                           result, next fire, and a failed Slot's journal tail.
                           What needs attention comes first: a failed tick, a
-                          missing or disabled timer, an unreadable repository.
+                          missing or disabled timer, an unreadable repository,
+                          a circuit breaker halt, an open fallback issue.
+                          Each repository also shows its backlog: Stories by
+                          state, In Review with their pull request, needs-human,
+                          Blockers, and the next tick's --dry-run decision.
                           --json prints the report document (ralph-status/v1).
                           Exits 0 when nothing needs attention, 3 when
                           something does, 2 when systemd cannot be asked.

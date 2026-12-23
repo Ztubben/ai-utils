@@ -54,6 +54,10 @@ START = "start"
 NO_WORK = "no-work"
 HALT = "halt"
 
+# The backlog read behind a decision; anything that predicts one reads the same.
+SCAN = ["gh", "issue", "list", "--state", "all", "--limit", "1000",
+        "--json", "number,title,labels,body,state"]
+
 
 class Action:
     def __init__(self, kind, story=None, reason=""):
@@ -244,10 +248,7 @@ def ready_features(raw_issues):
 
 
 def _scan_gh():
-    out = subprocess.run(
-        ["gh", "issue", "list", "--state", "all", "--limit", "1000",
-         "--json", "number,title,labels,body,state"],
-        stdout=subprocess.PIPE, check=True, text=True).stdout
+    out = subprocess.run(SCAN, stdout=subprocess.PIPE, check=True, text=True).stdout
     return json.loads(out or "[]")
 
 

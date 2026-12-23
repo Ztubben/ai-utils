@@ -1,4 +1,5 @@
-"""`ralph --status`: every Loop on this machine and its health (#197, PRD #196).
+"""`ralph --status`: every Loop on this machine, its health (#197) and its
+backlog (#199, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
 collected (systemd's own unit properties, journal tails, repository reads) into
@@ -21,7 +22,12 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ralph_fallback  # noqa: E402
+import ralph_review  # noqa: E402
+import ralph_review_round  # noqa: E402
+import ralph_select  # noqa: E402
 import ralph_slot  # noqa: E402
+import ralph_story  # noqa: E402
 
 VERSION = "ralph-status/v1"
 EXIT_ATTENTION = 3
@@ -30,6 +36,11 @@ RUNNING, IDLE, FAILED = "running", "idle", "failed"
 FAILED_TICK = "failed-tick"
 TIMER = "timer"
 UNREADABLE = "unreadable-repository"
+BREAKER_HALT = "breaker-halt"
+FALLBACK_ISSUE = "fallback-issue"
+
+PULL_REQUESTS = ["gh", "pr", "list", "--state", "open", "--limit", "1000",
+                 "--json", "number,url,body"]
 
 JOURNAL_LINES = 20
 JOURNAL_WIDTH = 500
@@ -254,12 +265,55 @@ def _slot_order(row):
         else (1, 0, number, row["unit"])
 
 
+def _entry(issue, **more):
+    return dict({"number": issue["number"], "title": issue["title"]}, **more)
+
+
+def _backlog(issues, pulls):
+    """One repository's backlog and its next Tick's decision, and its
+    (kind, reason) attention items. *issues* is the read selection makes."""
+    stories = ralph_select.normalize(issues)
+    opened = sorted((s for s in stories if not s["closed"]), key=lambda s: s["number"])
+    work = [s for s in opened if not s["is_prd"] and not s["is_blocker"]]
+    managed = ralph_review.review_candidates(pulls)
+    halted_by = [s for s in opened if ralph_select.breaker_tripped(s)]
+    fallback = ralph_fallback.find([i for i in issues if i["state"] == "OPEN"])
+    action = ralph_select.select_next(stories)
+
+    attention = []
+    if halted_by:
+        attention.append((BREAKER_HALT, "the circuit breaker halted the Loop: %s blocked "
+                          "and needs-human" % ", ".join("#%d" % s["number"] for s in halted_by)))
+    if fallback:
+        attention.append((FALLBACK_ISSUE, "ticks run Last-Known-Good tooling: origin/main %s "
+                          "fails preflight (issue #%d)"
+                          % (ralph_fallback.failed_commit(fallback["body"])[:12],
+                             fallback["number"])))
+    return {
+        "counts": {state: sum(s["state"] == state for s in work)
+                   for state in ralph_story.STATES},
+        "in_review": [_entry(s, pull_requests=[
+            {"number": pr["number"], "url": pr["url"]} for pr in managed
+            if ralph_review_round.references_story(pr, s["number"])])
+            for s in work if s["state"] == "in-review"],
+        "needs_human": [_entry(s, state=s["state"]) for s in opened
+                        if s["needs_human"] and s not in halted_by],
+        "blockers": [_entry(s) for s in opened if s["is_blocker"]],
+        "halted_by": [_entry(s) for s in halted_by],
+        "fallback_issue": _entry(fallback) if fallback else None,
+        "next_tick": {"action": action.kind, "story": action.number,
+                      "title": action.story["title"] if action.story else None,
+                      "reason": action.reason or None},
+    }, attention
+
+
 def build_report(observations, now):
     """The `ralph-status/v1` report for what was observed. Pure.
 
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
-    UTC; `journals`, by unit; `repositories`, by path.
+    UTC; `journals`, by unit; `repositories`, by path,
+    each its `name`, `error`, and once read its `issues` and open `pulls` (gh JSON).
     """
     timers = {}
     for timer in observations["timers"]:
@@ -291,8 +345,13 @@ def build_report(observations, now):
                 flag(kind, reason, row)
         if error:
             flag(UNREADABLE, "cannot read the repository: %s" % error)
+        backlog = None
+        if read.get("issues") is not None:
+            backlog, items = _backlog(read["issues"], read["pulls"])
+            for kind, reason in items:
+                flag(kind, reason)
         loops.append({"repository": path, "name": read.get("name"), "error": error,
-                      "slots": [row for row, _ in rows]})
+                      "slots": [row for row, _ in rows], "backlog": backlog})
     return {"version": VERSION, "generated_at": _iso(now),
             "host": observations["host"], "loops": loops, "attention": attention}
 
@@ -317,6 +376,33 @@ def _result(row):
     if row["health"] == RUNNING:
         return "-"
     return "unknown" if row["last_start"] else "never run"
+
+
+def _backlog_lines(backlog):
+    def name(entry):
+        return "#%d %s" % (entry["number"], entry["title"])
+
+    tick = backlog["next_tick"]
+    decision = tick["action"]
+    if tick["story"] is not None:
+        decision += " #%d %s" % (tick["story"], tick["title"])
+    elif tick["reason"]:
+        decision += " (%s)" % tick["reason"]
+    out = ["  next tick: " + decision,
+           "  stories: " + ", ".join("%d %s" % (count, state)
+                                     for state, count in backlog["counts"].items())]
+    for title, lines in (
+            ("in review", ["%s: %s" % (name(entry), ", ".join(
+                pr["url"] for pr in entry["pull_requests"]) or "no open pull request")
+                for entry in backlog["in_review"]]),
+            ("halted by", [name(entry) for entry in backlog["halted_by"]]),
+            ("needs-human", ["%s (%s)" % (name(entry), entry["state"] or "no state")
+                             for entry in backlog["needs_human"]]),
+            ("blockers", [name(entry) for entry in backlog["blockers"]])):
+        if lines:
+            out.append("  %s:" % title)
+            out += ["    " + line for line in lines]
+    return out
 
 
 def render_text(report):
@@ -352,6 +438,8 @@ def render_text(report):
             if row["journal_error"]:
                 out.append("  cannot read the journal of %s: %s"
                            % (row["unit"], row["journal_error"]))
+        if loop["backlog"]:
+            out += _backlog_lines(loop["backlog"])
     return "\n".join(_clean(line) for line in out) + "\n"
 
 
@@ -438,7 +526,7 @@ def _read_journal(service):
 
 
 def _read_repository(path):
-    """The repository's GitHub name, or why the Loop's backlog is out of reach."""
+    """The repository's GitHub name and backlog, or why they are out of reach."""
     if not os.path.isdir(path):
         return {"name": None, "error": "%s does not exist" % path}
     _, error = _run(["git", "rev-parse", "--git-dir"], cwd=path)
@@ -448,9 +536,19 @@ def _read_repository(path):
     if error:
         return {"name": None, "error": error}
     try:
-        return {"name": json.loads(out)["nameWithOwner"], "error": None}
+        found = {"name": json.loads(out)["nameWithOwner"], "error": None}
     except (ValueError, KeyError, TypeError):
         return {"name": None, "error": "gh gave no repository name"}
+    listings = {}
+    for key, command in (("issues", ralph_select.SCAN), ("pulls", PULL_REQUESTS)):
+        out, error = _run(command, cwd=path)
+        if error:
+            return dict(found, error=error)
+        try:
+            listings[key] = json.loads(out or "[]")
+        except ValueError:
+            return dict(found, error="%s gave no JSON" % " ".join(command[:3]))
+    return dict(found, **listings)
 
 
 def collect():

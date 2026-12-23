@@ -39,7 +39,14 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **Journal tail**: matched by `InvocationID` in two fields, `_SYSTEMD_INVOCATION_ID` (the Tick's
   output) and `USER_INVOCATION_ID` (the manager's own lines, which name the failure). Text from
   outside is stripped of control sequences in `render_text`; the document keeps it as read.
-- **Unreadable repository**: missing directory, not a git repository, or `gh repo view` failing
-  (no origin, network or login). It is an error in that Loop's section; its Slots still show.
+- **Backlog** (#199). `ralph_select.SCAN` is the one backlog read, shared with `--dry-run`, and
+  `next_tick` is `select_next` over it: never add a selection or halt rule here. Like a plain
+  `--dry-run`, it leaves out Claims other Slots hold, so a real Tick may pass over that Story.
+  A halt (`halted_by`) is every open issue `breaker_tripped` names; `needs_human` is the rest,
+  which are only parked. `counts` leaves out PRDs and Blockers. A pull request belongs to a Story
+  as in the review round: the managed marker plus `Refs #N`, never its branch. The fallback issue
+  is found by `ralph_fallback.find`. `backlog` is null when it could not be read, never empty.
+- **Unreadable repository**: missing directory, not a git repository, or `gh repo view` or a
+  listing failing (no origin, network or login). It is an error in that Loop's section; its Slots still show.
   `_run` drops the caller's `GIT_DIR` and `GH_REPO`: `gh` prefers `GH_REPO` over its cwd, so every
   Loop would get that one repository's answer.
