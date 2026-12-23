@@ -45,7 +45,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   existing callers are untouched, and reports the base under `--base`) and
   `run_gating` (shells the configured steps in order, fail-fast, captures stdout+stderr,
   returns a `GatingResult`). `--run-gating` is low-verbosity: passing steps print only a
-  check line, a failing step's output goes to stderr. The judgment-heavy TDD itself lives
+  check line, a failing step's output goes to stderr. A step with `runs: github` (#216,
+  `ralph_config.deferred_steps`) is never run: `GatingResult.deferred` lists its name and
+  the CLI prints it as deferred, never as passed. The prompts that change code (iterate,
+  respond, arbitration, conflict) forbid running its command; `DEFERRED_STEP` in
+  `test/scenarios/contracts.py` guards that sentence and needs it on one line. The judgment-heavy TDD itself lives
   in the checked-in **agent prompt** `prompts/iterate.v1.md`; a unit test drift-guards its
   required directives (red/green, off-target HAL, gating, `{issue}`/`{slug}`, never touch
   base/main, HIL not HITL). Gating-config fixtures live under `test/fixtures/gating/`.

@@ -199,6 +199,13 @@ class RunGating(unittest.TestCase):
         self.assertEqual([s.name for s in res.steps], ["lint", "boom"])
         self.assertEqual(res.failed.name, "boom")
 
+    def test_a_local_step_sharing_a_deferred_steps_name_still_runs(self):
+        res = ralph_iterate.run_gating([
+            {"name": "test", "run": "exit 9", "runs": "github"},
+            {"name": "test", "run": "true", "runs": "local"},
+        ])
+        self.assertEqual([s.name for s in res.steps], ["test"])
+
 
 class CliBranchName(unittest.TestCase):
     def _run(self, story, *extra):

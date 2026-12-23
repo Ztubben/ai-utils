@@ -117,7 +117,8 @@ class WaitResult:
 
 
 def next_step(pull_request, comments=None, max_rounds=None, protected=(),
-              approvers=(), required=None, behind=lambda: False):
+              approvers=(), required=None, behind=lambda: False,
+              deferred=()):
     """The one decision a poll makes, from durable state only.
 
     `comments` are the Story's, where Ralph records each round's review result
@@ -130,7 +131,10 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     the head lacks its base's current tip; it asks origin, so it is a callable
     and only a Story about to complete, or one that conflicts, pays for it.  A
     pull request that conflicts goes straight to `UPDATE`: GitHub runs no CI on
-    it, so it would never become ready by waiting.  Anything Ralph
+    it, so it would never become ready by waiting.  `deferred` names the gating
+    steps that run on GitHub (#216): a round owed to a head is held back until
+    each one's check has succeeded there, while an answer, an escalation or a
+    human's decision waits for nothing.  Anything Ralph
     cannot act on is ``WAIT``, which costs nothing at all -- no context, no
     invocation.
     """
@@ -188,14 +192,16 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # approving review or human decision, which ended the disagreement the
     # rounds before it were about.
     spent = ralph_review.rounds_disputed(comments)
+    review = WAIT if ralph_review_complete.deferred_errors(
+        pull_request, deferred) else REVIEW
     if owed == REVIEW and ralph_review.owed_resolution_review(pull_request,
                                                               comments):
         # Code nobody reviewed, not one more turn of the old disagreement
         # (#219): it gets its round even when the budget is spent.
-        return REVIEW
+        return review
     if max_rounds is not None and spent >= max_rounds:
         return ESCALATE
-    return owed
+    return review if owed == REVIEW else owed
 
 
 class WaitPolicy:
@@ -235,7 +241,8 @@ class WaitPolicy:
 def await_review(policy, fetch, act, sleep, now, read_comments=None,
                  read_protected=None, approvers=(), required=None,
                  record_attempt=None,
-                 stopping=lambda: False, behind=lambda pull_request: False):
+                 stopping=lambda: False, behind=lambda pull_request: False,
+                 deferred=()):
     """Poll durable state until the negotiation moves on or the window closes.
 
     ``fetch`` reads the pull request and ``read_comments`` the Story's recorded
@@ -265,7 +272,8 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
                          max_rounds=policy.max_rounds,
                          protected=read_protected(pull_request),
                          approvers=approvers, required=required,
-                         behind=lambda: behind(pull_request))
+                         behind=lambda: behind(pull_request),
+                         deferred=deferred)
         elapsed = now() - started
         if step in (GONE, HELD):
             return WaitResult(step, polls=polls, invocations=invocations,
@@ -513,6 +521,7 @@ def _cmd_await(rest):
 
     policy = WaitPolicy.from_config(validated.config)
     required = ralph_review_complete.required_checks(validated.config)
+    deferred = ralph_config.deferred_steps(validated.config)
     try:
         result = await_review(policy, fetch=fetch, act=act, sleep=sleep,
                               stopping=lambda: bool(stop),
@@ -521,7 +530,8 @@ def _cmd_await(rest):
                               approvers=ralph_review_human.approvers_from(
                                   validated.config),
                               required=required,
-                              record_attempt=record_attempt, behind=behind)
+                              record_attempt=record_attempt, behind=behind,
+                              deferred=deferred)
     except ralph_claim.ClaimLost as exc:
         # Another Slot holds the Story and its negotiation with it. The unit of
         # work is over; the Tick reads this code as "Claim lost" and records no
@@ -551,6 +561,13 @@ def _cmd_await(rest):
             print("note: no check named %s reported on the pull request's "
                   "head; CI must publish one per gating step, on pull requests "
                   "into this base" % ", ".join(missing))
+        unmet = ralph_review_complete.deferred_errors(
+            seen["pull_request"], deferred)
+        if unmet:
+            print("note: no review round starts on this head until every "
+                  "gating step deferred to GitHub has passed on it")
+            for error in unmet:
+                print("  - %s" % error)
         if result.retries:
             # Named, because a window spent entirely on outages looks exactly
             # like a quiet one in the log otherwise -- and the two call for

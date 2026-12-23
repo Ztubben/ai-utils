@@ -264,8 +264,10 @@ usage: ralph --init [CONFIG]
                           skip). Exits 2 when a Feature story is given without
                           its PRD context.
   --run-gating [CONFIG]   Run the configured gating steps (default .ralph.yml)
-                          locally in order, fail-fast, low-verbosity. Exits 0
-                          when all pass, 1 on a gating failure, 2 on bad config.
+                          locally in order, fail-fast, low-verbosity. A step
+                          with `runs: github` is named as deferred, not run.
+                          Exits 0 when all local steps pass (or there are none),
+                          1 on a gating failure, 2 on bad config.
   --resolve-models        Resolve the two model roles from the target
        [CONFIG]           repository's committed model-profile catalog
        [--implementation  (default .ralph.yml). Prints the exact model identity
@@ -394,8 +396,9 @@ usage: ralph --init [CONFIG]
                           bundle for the exact head. The result is validated
                           against the shipped contract before anything is
                           posted, so invalid reviewer output never reaches the
-                          pull request. Runs concurrently with CI and never
-                          waits for a check. ROOT defaults to the checkout.
+                          pull request. Runs concurrently with CI, but refuses
+                          a head on which the check of a `runs: github` gating
+                          step has not succeeded. ROOT defaults to the checkout.
                           Exits 0 when a review was published or the head was
                           already reviewed, 1 when gh refused the review, 2 on
                           a refusal or invalid output, 10 when the reviewing
@@ -405,7 +408,9 @@ usage: ralph --init [CONFIG]
                           durable GitHub state with backing-off intervals
                           (review.wait_minutes, default 60; review.poll_seconds,
                           default 30), runs a Negotiation Round whenever the
-                          pull-request head has none, and otherwise just waits —
+                          pull-request head has none (and the check of every
+                          `runs: github` gating step has succeeded on it), and
+                          otherwise just waits —
                           spending no model context and making no invocation.
                           Ends early when there is nothing to negotiate (no open
                           Ralph-managed pull request), and when the round budget

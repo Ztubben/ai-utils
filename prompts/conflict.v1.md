@@ -32,8 +32,11 @@ are needed.
    anything else.
 5. If the combination needs more, such as a caller of a function the base renamed, make
    that change in a **separate commit** after the merge commit.
-6. Run the tests that exercise the affected code, and then `ralph --run-gating`. Leave
-   nothing running and nothing uncommitted.
+6. Run the tests that exercise the affected code, and then `ralph --run-gating`. A
+   step with `runs: github` in `.ralph.yml` is deferred to GitHub, and that command only
+   names it.
+   **Never run a deferred step's full command yourself.**
+   Leave nothing running and nothing uncommitted.
 
 ## When to stop
 

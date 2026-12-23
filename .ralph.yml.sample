@@ -12,6 +12,8 @@ version: 1
 
 # Ordered, named quality checks Ralph runs locally before a story counts as green.
 # Kept low-verbosity to save cost and context. Runs in the order listed.
+# A step with `runs: github` is left to CI instead: Ralph never runs it locally,
+# and starts no review of a pull-request head until its check passed there.
 # Your CI must publish a check named after each step on every Story pull request
 # (into `base` and into Feature branches): a missing check is not green.
 gating:
@@ -19,6 +21,7 @@ gating:
     run: make build
   - name: test
     run: make test
+    runs: local        # where it runs: local (default) | github
 
 # Branching strategy. Ralph integrates into `base`; it never commits on `main` itself.
 branching:

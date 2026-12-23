@@ -34,8 +34,11 @@ Work the findings in order. For each one:
    behavior gets a failing test before the fix that turns it green.
 4. If a fix changes which check exercises an acceptance criterion, update `criteria.yml` in
    the Story's Evidence folder in the same commit. The bundle's Criteria Mapping shows it.
-5. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
-   the branch red — a red gate makes the next review round judge broken code.
+5. Run targeted tests that exercise your change, then the Story's gating steps
+   (`ralph --run-gating`) before you finish. A step with `runs: github` in `.ralph.yml` is
+   deferred to GitHub, and that command only names it.
+   **Never run a deferred step's full command yourself.**
+   Do not leave the branch red — a red gate makes the next review round judge broken code.
 
 If a finding is one you cannot fix in this round, record it as **unresolved** and say
 plainly why in its note. Do not pretend to fix something you did not; an honest

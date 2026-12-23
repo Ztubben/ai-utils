@@ -114,7 +114,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`git show refs/heads/<feature>:.ralph.yml`, not the worktree's). `.ralph.yml` is a
   protected path, so the Feature's changes to it were human-approved on Story PRs. Missing or
   invalid blocks the Feature at `config`, with every field path on the PRD; there is no
-  fallback. Only `branching` comes from the Tick's config. GOTCHA: a mock `git` that drives
+  fallback. Only `branching` comes from the Tick's config. A `runs: github` step of that
+  config (#216) is not run by the pass, but its check is required like every other. GOTCHA: a mock `git` that drives
   a completion pass must answer that `git show`.
 
 - **A stopped Feature completion says why** (#191): `run_feature_plan` returns a `Failure`
