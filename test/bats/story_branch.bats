@@ -47,6 +47,8 @@ if [[ "$1 $2" == "issue list" ]]; then
   if [[ -f "$f" ]]; then cat "$f"; else echo "[]"; fi
 elif [[ "$1 $2" == "issue view" ]]; then
   cat "$RALPH_GH_QUEUE_DIR/view-$3.json"
+elif [[ "$1 $2" == "pr list" && " $* " == *" --state merged "* ]]; then
+  cat "$RALPH_GH_QUEUE_DIR/merged.json" 2>/dev/null || echo "[]"
 fi
 EOF
   # The agent records the branch it was launched on, and does nothing else.
@@ -201,4 +203,51 @@ cross_feature_world() {
   run bash -c "cd '$SP' && '$RALPH_SH'"
   grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
   [ "$(git -C "$SP" rev-parse "$STORY_BRANCH")" = "$ahead" ]
+}
+
+# Story 7's branch was pushed, squash-merged and deleted on origin; the local
+# branch and its tracking ref are left over, as after a bench failure (#186).
+merged_leftover_world() {
+  issue 7 "Story 7" "type:hil prio:1 state:in-progress" None None >"$GHQ/view-7.json"
+  STORY_BRANCH="$("$RALPH" --branch-name "$GHQ/view-7.json" "$SP/.ralph.yml")"
+  git -C "$SP" switch -q -c "$STORY_BRANCH"
+  echo work >"$SP/s7.txt"; commit "$SP" work
+  MERGED_HEAD="$(git -C "$SP" rev-parse HEAD)"
+  git -C "$SP" push -q origin "$STORY_BRANCH"
+  git -C "$SP" fetch -q origin
+  git -C "$SP" switch -q main
+  git -C "$SP" merge -q --squash "$STORY_BRANCH"; commit "$SP" squashed
+  git -C "$SP" push -q origin main
+  git -C "$ORIGIN" branch -q -D "$STORY_BRANCH"
+  echo "[{\"number\":3,\"headRefOid\":\"$MERGED_HEAD\"}]" >"$GHQ/merged.json"
+  echo "[$(cat "$GHQ/view-7.json")]" >"$GHQ/0.json"
+  echo "[$(cat "$GHQ/view-7.json")]" >"$GHQ/1.json"
+}
+
+@test "a leftover branch that was already merged is cut again from its base (#186)" {
+  merged_leftover_world
+  [ -n "$(git -C "$SP" rev-parse -q --verify "refs/remotes/origin/$STORY_BRANCH")" ]
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  [ "$(git -C "$SP" rev-parse "$STORY_BRANCH")" = "$(git -C "$SP" rev-parse origin/main)" ]
+  [[ "$output" == *"creating $STORY_BRANCH from origin/main"* ]]
+}
+
+@test "a leftover branch with a commit no pull request merged is kept (#186)" {
+  merged_leftover_world
+  git -C "$SP" switch -q "$STORY_BRANCH"
+  echo more >>"$SP/s7.txt"; commit "$SP" unpushed
+  local kept; kept="$(git -C "$SP" rev-parse HEAD)"
+  git -C "$SP" switch -q main
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  git -C "$SP" merge-base --is-ancestor "$kept" "$STORY_BRANCH"
+}
+
+@test "a leftover branch is kept when its pull requests cannot be read (#186)" {
+  merged_leftover_world
+  echo "gh: not reachable" >"$GHQ/merged.json"
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  git -C "$SP" merge-base --is-ancestor "$MERGED_HEAD" "$STORY_BRANCH"
 }
