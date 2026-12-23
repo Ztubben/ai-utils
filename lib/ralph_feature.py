@@ -410,7 +410,7 @@ def feature_complete_plan(prd, base=DEFAULT_BASE,
             ],
         },
         # Step 3: read the config the rebased head defines (#190), then run
-        # its full gating. Neither is known until the head is, so the runner
+        # its local gating steps. Neither is known until the head is, so the runner
         # supplies the steps and fills `{errors}`.
         {
             "name": "config",
@@ -625,7 +625,8 @@ def run_feature_plan(plan, cwd=None, dry_run=False, inject_failures=None):
                 gating = config.config.get("gating", [])
                 if failed:
                     failure = Failure("config", CONFIG_FILE, "\n".join(errors))
-            # Local gating and GitHub checks are independent requirements.
+            # Local gating and GitHub checks are independent requirements. A
+            # `runs: github` step has only the second one (#216).
             elif name == "gating":
                 red = ralph_iterate.run_gating(gating, cwd=cwd).failed
                 if red:

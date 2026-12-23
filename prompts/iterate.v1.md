@@ -134,7 +134,12 @@ commit at Feature completion time. Never rewrite history yourself — only add f
   with low-verbosity output. If the gate fails, fix the problem and re-run the
   failing tests first. When they pass, run the full gate once more. If it then
   fails on something else, repeat that cycle until the gate is green. Every gating
-  step must pass for the story to count. Do not commit red.
+  step that runs locally must pass for the story to count. Do not commit red.
+- A gating step with `runs: github` in `.ralph.yml` is **deferred**: it runs on GitHub
+  once the pull request is open. `ralph --run-gating` names it and does not run it.
+  **Never run a deferred step's full command yourself.**
+  You still run the targeted tests for your change, and any local steps. Do not wait for
+  its check: the orchestrator does that before review.
 - If the full gate could exceed a single command's time limit, run it in the
   background and redirect its output to a file: a temporary file outside the
   checkout (`mktemp`), so it is never committed. Poll for its completion status or
@@ -178,7 +183,8 @@ The orchestrator (`bin/ralph.sh`) cannot see inside your session, so it needs an
 explicit machine-readable signal to know implementation is locally green and may
 enter review. When — and **only** when — **both** hold:
 
-- `ralph --run-gating` passed (every gating step green, changes committed), and
+- your targeted tests pass and `ralph --run-gating` exited 0 (every local gating step
+  green, changes committed; a deferred step does not block it), and
 - **every** box in the story's `## Acceptance Criteria` is checked — except, for a
   **HIL story**, a criterion only the physical bench can verify (a measurement, an
   observed hardware behavior),

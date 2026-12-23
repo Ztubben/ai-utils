@@ -1,0 +1,7 @@
+version: 1
+gating:
+  - name: test
+    run: make test
+    runs: cloud
+notify:
+  github: octocat

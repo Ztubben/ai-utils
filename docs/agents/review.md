@@ -395,6 +395,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   failed step, so waiting never competes with new work (a completed, blocked, escalated or
   held Story has nothing left to wait for, and the tick goes on); the Story keeps `state:in-review`, which is what makes the
   next tick resume it (and rediscover its pull request) ahead of any `state:ready` work.
+  (6) A gating step with `runs: github` (#216) holds a round back: where `next_step` would
+  return `REVIEW` it returns `WAIT` while `ralph_review_complete.deferred_errors` reports
+  anything on the current head (missing, pending, failing or skipped). `RESPOND`,
+  `ARBITRATE`, `UPDATE` and `ESCALATE` do not wait. `run_round` refuses the same head, so
+  `--review-round` by hand cannot skip the wait. CI time now counts against
+  `review.wait_minutes`, and an expired window prints which deferred check is not green. A
+  red one just waits: Ralph has no red-CI path yet.
   The tick-level lock guarantee is tested with a `RALPH_LOCK_PROBE` `flock -n` probe fired
   from inside the mock `gh` — it reports "free" when nothing holds the lock, so the
   assertion is not vacuous.

@@ -1,0 +1,32 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_validate_config.py -k gating_step_run -k sample_config
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_iterate.py -k deferred
+  3:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_iterate.py -k test_a_deferred_step_is_left_to_github
+      - python3 -m unittest discover -s test/unit -p 'test_review_*.py' -k test_it_leaves_a_deferred_step_to_github -k ThePrompt
+  4:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_wait.py -k deferred
+      - python3 -m unittest discover -s test/unit -p test_review_round.py -k waits_for_a_deferred_check
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_every_reviewed_head_had_already_passed -k test_a_failing_check_is_never_reviewed
+  5:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_wait.py -k test_local_steps_alone
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_local_step_is_reviewed_while_ci_still_runs
+  6:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_feature_complete.py -k deferred
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_deferred_step_is_left_to_the_check_on_the_feature_head
+  7:
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -k deferred_gate_waits_for_github
+    evidence:
+      - README.md
+      - docs/agents/review.md
+      - docs/agents/stories.md
+      - docs/agents/completion.md
+  8:
+    command: test/run.sh
+    ci: test

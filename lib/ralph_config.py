@@ -54,7 +54,9 @@ class ValidationResult:
                      % (", ".join(protected) if protected else "(none)"))
         lines.append("evidence folder: %s" % c.get("evidence", {}).get("folder"))
         lines.append("notify: @%s" % c.get("notify", {}).get("github"))
-        steps = ", ".join(s.get("name", "?") for s in c.get("gating", []))
+        steps = ", ".join(
+            s.get("name", "?") + (" (github)" if s.get("runs") == "github" else "")
+            for s in c.get("gating", []))
         lines.append("gating steps: %s" % steps)
         models = c.get("models") or {}
         entries = models.get("profiles") or []
@@ -85,6 +87,9 @@ def _apply_defaults(schema, instance):
             instance[key] = copy.deepcopy(subschema["default"])
         if key in instance and subschema.get("type") == "object":
             instance[key] = _apply_defaults(subschema, instance[key])
+        if key in instance and subschema.get("type") == "array":
+            for item in instance[key]:
+                _apply_defaults(subschema.get("items", {}), item)
     # Ensure optional object sections exist so defaults within them resolve.
     for key, subschema in props.items():
         if subschema.get("type") == "object" and key not in instance:
@@ -102,6 +107,12 @@ def defaults(schema_path=DEFAULT_SCHEMA):
     next caller's default.
     """
     return _apply_defaults(_load_schema(schema_path), {})
+
+
+def deferred_steps(config):
+    """The names of the gating steps that run on GitHub, never here (#216)."""
+    return tuple(step["name"] for step in (config or {}).get("gating") or []
+                 if step.get("runs") == "github")
 
 
 def _key_text(key):

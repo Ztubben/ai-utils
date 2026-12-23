@@ -105,6 +105,21 @@ class FeatureChecks(unittest.TestCase):
         pr, = self.feature_prs(world.state())
         self.assertEqual(pr['state'], 'MERGED')
 
+    def test_a_deferred_step_is_left_to_the_check_on_the_feature_head(self):
+        """#216: its command is red, so running it locally would block."""
+        world = self.world(feature=True, blocker=True, head_gating=[
+            dict(name='test', run='false', runs='github')])
+        self.set_ci(world, 'PENDING')
+        self.tick(world)
+        state = world.state()
+        self.assertNotIn('ready-for-human', state['issues']['10']['labels'])
+        pr, = self.feature_prs(state)
+        self.assertEqual(pr['state'], 'OPEN')
+        self.set_ci(world, 'SUCCESS')
+        self.tick(world)
+        pr, = self.feature_prs(world.state())
+        self.assertEqual(pr['state'], 'MERGED')
+
     @staticmethod
     def feature_prs(state):
         return [p for p in state['pulls'].values() if p['headRefName'].startswith('feature/')]

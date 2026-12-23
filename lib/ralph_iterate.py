@@ -15,8 +15,9 @@ orchestrator reuses:
     only the base differs, an Orphan Story's being the configured base branch
     and a Feature story's its Feature integration branch via `feature_pattern`,
     named from the PRD issue. `resolve_branch` is the working-branch half.
-  - `run_gating` -- run the configured gating steps locally, fail-fast, and keep
-    output low-verbosity (only a failed step's output is surfaced).
+  - `run_gating` -- run the local gating steps, fail-fast, and keep output
+    low-verbosity (only a failed step's output is surfaced). A step with
+    `runs: github` is only named as deferred (#216).
 
 Pure/side-effect-light: `branch_name`/`slugify` are pure; `run_gating` shells out
 to the configured commands but returns a result object rather than exiting. The
@@ -133,20 +134,27 @@ class StepResult:
 
 
 class GatingResult:
-    def __init__(self, steps):
+    def __init__(self, steps, deferred=()):
         self.steps = steps
+        self.deferred = list(deferred)  # names only: they ran nowhere here
         self.failed = next((s for s in steps if not s.ok), None)
         self.ok = self.failed is None
 
 
 def run_gating(steps, cwd=None):
-    """Run the configured gating steps in order, stopping at the first failure.
+    """Run the local gating steps in order, stopping at the first failure.
+
+    A step with `runs: github` is not run; its name is listed in `deferred`,
+    whether or not a local step failed.
 
     Each step's combined stdout+stderr is captured (kept low-verbosity: the CLI
     surfaces output only for a failing step). Returns a GatingResult.
     """
     results = []
+    deferred = ralph_config.deferred_steps({"gating": steps})
     for step in steps:
+        if step.get("runs") == "github":
+            continue
         proc = subprocess.run(
             step["run"], shell=True, cwd=cwd,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -155,7 +163,7 @@ def run_gating(steps, cwd=None):
         results.append(StepResult(step["name"], step["run"], proc.returncode, proc.stdout))
         if proc.returncode != 0:
             break
-    return GatingResult(results)
+    return GatingResult(results, deferred)
 
 
 def _load_story(path):
@@ -227,8 +235,16 @@ def _cmd_run_gating(rest):
             sys.stderr.write("✗ %s (exit %d)\n" % (step.name, step.returncode))
             if step.output.strip():
                 sys.stderr.write(step.output.rstrip() + "\n")
+    for name in gres.deferred:
+        print("%s: deferred to GitHub; not run here" % name)
     if gres.ok:
-        print("OK: gating passed (%d steps)" % len(gres.steps))
+        if gres.steps or not gres.deferred:
+            print("OK: gating passed (%d steps%s)" % (
+                len(gres.steps),
+                ", %d deferred" % len(gres.deferred) if gres.deferred else ""))
+        else:
+            print("OK: no local gating steps to run (%d deferred)"
+                  % len(gres.deferred))
         return 0
     sys.stderr.write("FAILED: gating\n")
     return 1

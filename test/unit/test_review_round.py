@@ -15,6 +15,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
 
@@ -545,6 +547,22 @@ notify:
         self.assertEqual(proc.returncode, ralph_review_round.EXIT_INVALID_OUTPUT)
         self.assertNotIn("--method POST", calls)
         self.assertIn("lib/never.py", proc.stderr)
+
+    def test_a_round_started_by_hand_waits_for_a_deferred_check_too(self):
+        path = os.path.join(self.root, ".ralph.yml")
+        with open(path) as fh:
+            config = yaml.safe_load(fh)
+        config["gating"] = [{"name": "sim", "run": "true", "runs": "github"}]
+        with open(path, "w") as fh:
+            yaml.safe_dump(config, fh)
+        self._provider("claude", self.review(model="claude-opus-5"))
+        self._gh()
+
+        proc, calls = self.run_round()
+
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertNotIn("claude --print", calls)
+        self.assertIn("checks/sim: missing", proc.stderr)
 
     def test_an_unmarked_pull_request_spends_no_invocation_at_all(self):
         self._provider("claude", self.review(model="claude-opus-5"))
