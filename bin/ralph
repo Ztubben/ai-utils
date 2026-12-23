@@ -564,8 +564,10 @@ usage: ralph --init [CONFIG]
                           anchor and launches the story's review model on its
                           Bench Test Procedure. A passing Bench Report is posted
                           and closes the story as Passing (an Orphan Story's pull
-                          request is merged first); any other verdict is posted
-                          and parks it on needs-human. Exits 0 once acted on, 1
+                          request is merged first). A fail sends it back to
+                          state:ready with a comment naming the failed steps; a
+                          needs-human parks it on needs-human with only the steps
+                          that need a person. Exits 0 once acted on, 1
                           on a git/gh failure, 2 on refusal, 10 on a session
                           limit, 12 on a failed launch or an invalid report
                           (nothing recorded; run again), 21 on a lost Claim.

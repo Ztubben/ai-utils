@@ -101,7 +101,8 @@ scheduler (every ~5h)
         │
         ├── bench #N ─► ralph --bench-story  (only with bench.verifier: agent; a
         │               fresh Bench Agent at the bench anchor, prompts/bench.v1.md;
-        │               `pass` closes the Story as Passing), then select again
+        │               `pass` closes the Story as Passing, `fail` sends it back to
+        │               state:ready, `needs-human` parks it), then select again
         ▼
    fresh-context Implementation Agent  (ralph --launch-agent, prompts/iterate.v1.md)
         │   implements the story test-first, runs gating
@@ -435,7 +436,13 @@ posts on the Story:
 
 - `pass` (every step passed): the Story is closed as Passing, with a comment naming the
   model and the anchor. An Orphan Story's pull request is merged first.
-- `fail` or `needs-human`: the Story is parked on `needs-human`.
+- `fail`: the Story goes back to `state:ready` with a bench-fail comment that names each
+  failed step and its evidence, and is reworked. A Feature Story gets a fresh pull request;
+  an Orphan Story continues on its open one.
+- `needs-human`: the Story is parked on `needs-human` and keeps `state:awaiting-bench`. One
+  comment tags you and lists only the steps that need a person at the hardware. Do them,
+  comment what you observed, and remove the label: the next bench run gets the earlier
+  report and your comment.
 - No valid report: nothing is recorded, and the next Tick tries again.
 
 Write each step of the procedure as a top-level list item, numbered or bulleted: the
@@ -672,7 +679,7 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --respond-review STORY [CONFIG] [ROOT] [--pr PATH]` | Answer a round that requested changes: launch the assigned implementation model with the open findings, verify the answer covers every one of them and that the new head is a *descendant* of the reviewed commit (an amend or force-push is refused, nothing posted), then push the appended fixes, reply in each finding's thread, and record one consolidated machine-readable response. A finding may be **disputed** with evidence instead of obeyed; a dispute changes no code, and the same commit goes back to a fresh reviewer to withdraw or uphold the finding. |
 | `ralph --complete-afk STORY [CONFIG]` | Auto-merge a green AFK story into base (per `afk_merge`) and close its issue. |
 | `ralph --complete-hil STORY [CONFIG]` | Open a PR to base for a green HIL story and move it to `state:awaiting-bench`. Never merges or closes. |
-| `ralph --bench-story STORY [CONFIG] [ROOT]` | Verify a HIL story at `state:awaiting-bench` with a Bench Agent, where `bench.verifier` is `agent`: detach at the bench anchor, launch the story's review model on its Bench Test Procedure, validate and post the Bench Report. `pass` closes the story as Passing (an Orphan Story's pull request is merged first); any other verdict parks it on `needs-human`. Exits 12, with nothing recorded, when no valid report came back. |
+| `ralph --bench-story STORY [CONFIG] [ROOT]` | Verify a HIL story at `state:awaiting-bench` with a Bench Agent, where `bench.verifier` is `agent`: detach at the bench anchor, launch the story's review model on its Bench Test Procedure, validate and post the Bench Report. `pass` closes the story as Passing (an Orphan Story's pull request is merged first); `fail` sends it back to `state:ready` with the failed steps; `needs-human` parks it on `needs-human` with only the steps that need a person. Exits 12, with nothing recorded, when no valid report came back. |
 | `ralph --checkpoint STORY SUMMARY [CONFIG]` | Write a Handoff: commit + push WIP to the story branch, post a summary comment, stop. |
 | `ralph --resume STORY [CONFIG]` | Resume a checkpointed in-progress story (check out its branch, surface the latest Handoff). |
 | `ralph --record-attempt STORY REASON [CONFIG]` | Record a failed Attempt; block the story at `max_attempts`. |

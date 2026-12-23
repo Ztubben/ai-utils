@@ -168,3 +168,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   the record is the *last* fence of the comment, never the first.
   GOTCHA: `step_count` is the only source of the expected steps, never the report itself; 0
   parks the Story. `latest_report` holds a record to `validate_report` again before it counts.
+- **Bench outcomes other than `pass`** (#186). `fail` runs `bench_fail_plan` (the
+  `ralph-bench-fail:v1` comment, then `state:ready`); `needs-human` parks through
+  `ralph_failure.park_plan`. Both quote steps with `steps_with`, inside a fence the evidence
+  cannot close, so raw bench output mentions nobody. `latest_report` returns the trusted comments
+  after the report too: `acted_on` looks there for the outcome's own comment to decide between
+  finishing from the record and a new bench run, and `bench_prompt` shows what people wrote.
+  GOTCHA: the Implementation Agent sees `state:in-progress`, never `state:ready`, so
+  `iterate.v1.md` 2a recognises rework by the comment's marker.

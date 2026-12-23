@@ -1,0 +1,22 @@
+criteria:
+  1:
+    evidence: docs/evidence/186/red-scenario.txt
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_hil_bench_agent_fails
+  2:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_a_failure_goes_back_for_rework_naming_only_the_failed_steps
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_bench_failed_feature_story_is_reworked_on_a_fresh_pull_request
+      - bats test/bats/story_branch.bats
+  3:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_only_the_steps_that_need_a_person_reach_the_operator
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_only_a_person_step_parks_the_story_until_they_put_it_back
+  4:
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_only_a_person_step_parks_the_story_until_they_put_it_back
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_a_repeated_run_gets_the_earlier_report_and_what_people_said_since
+  5:
+    evidence: prompts/bench.v1.md
+    command: python3 -m unittest discover -s test/unit -p test_bench.py -k test_the_shipped_prompt_keeps_needs_human_for_a_person_at_the_hardware
+  6:
+    ci: test

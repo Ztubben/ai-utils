@@ -400,7 +400,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   and what it is cut from with `ralph --branch-name` (the iterate prompt's own CLI; a Feature
   Story's PRD is fetched for it), then the shared `lib/ralph_checkout.sh` function `checkout_story_branch` puts the checkout there: hard-
   synced to `origin/<branch>` unless the local branch is origin plus unpushed commits (kept),
-  else the local branch, else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
+  else the local branch unless a merged pull request holds all of it (`story_branch_merged`, #186:
+  a bench-failed Feature Story is reworked from the Feature tip), else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
   branch does not exist). Only then does `freshness_merge` run, merging **`origin/<base>`**
   into the Story branch, and only when that branch does not already contain it. GOTCHAS:
   (1) the old `sync_branch`/`freshness_merge` acted on whatever `HEAD` the previous iteration

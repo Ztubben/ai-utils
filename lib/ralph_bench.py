@@ -4,8 +4,9 @@
 detached at the Story's bench anchor, and acts on its `ralph-bench/v1` Bench
 Report. A `pass` closes the Story as Passing. A `fail` sends it back to
 `state:ready` with a bench-fail comment, for rework. A `needs-human` parks it on
-`needs-human`, naming only the steps that need a person. A missing or invalid report is an infrastructure failure: nothing is written,
-and a later Tick tries again.
+`needs-human`, naming only the steps that need a person. A missing or invalid
+report is an infrastructure failure: nothing is written, and a later Tick tries
+again.
 
 The report is posted before it is acted on, so a run whose outcome could not be
 completed is finished from the recorded report, never by driving the bench again.
