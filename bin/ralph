@@ -6,7 +6,9 @@
 #   ralph --check-config [PATH]   Validate .ralph.yml (default ./.ralph.yml) and exit.
 #   ralph --lint-story PATH       Validate a canonical Ralph story issue (JSON, or - for stdin).
 #   ralph --dry-run [PATH]        Scan the backlog and print the next action, changing nothing.
-#   ralph --status [--json]       Report every Ralph Loop on this machine and what needs attention, read-only.
+#   ralph --status [--json] [--stall-after DURATION]
+#                                 Report every Ralph Loop on this machine, its running work and Claims, and
+#                                 what needs attention, read-only.
 #   ralph --run                   Run one unattended tick (bin/ralph.sh): select, work, promote.
 #   ralph --slot                  Print "NUMBER LOCK SLOT_PATH" for the Slot this Tick runs in (ADR-0008).
 #   ralph --slot-ensure PATH [COMMITISH]  Provision or repair the Slot worktree at PATH.
@@ -64,7 +66,7 @@ usage: ralph --init [CONFIG]
        ralph --check-pointer [CONFIG]
        ralph --lint-story PATH
        ralph --dry-run [PATH]
-       ralph --status [--json]
+       ralph --status [--json] [--stall-after DURATION]
        ralph --run
        ralph --slot
        ralph --slot-ensure PATH [COMMITISH]
