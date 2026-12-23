@@ -157,4 +157,5 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `--complete-story` by hand. The gap between check and merge is left to branch protection's
   "Require branches to be up to date before merging". A Feature's inheritance needs nothing
   extra: the updated head carries `ralph/model-review`, or an approval that `approval_for`
-  resolves through the base-update record.
+  resolves through the base-update record. A head that resolved a conflict (#219) inherits
+  neither: it needs its own review, and its own human approval if a protected path conflicted.

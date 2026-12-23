@@ -17,6 +17,7 @@ from unittest import mock
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
 
+import ralph_agent  # noqa: E402
 import ralph_claim  # noqa: E402
 import ralph_failure  # noqa: E402
 import ralph_review  # noqa: E402
@@ -67,6 +68,12 @@ class Repository(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("RALPH_SLOT", None)
+        # Never a real agent: `claude` may well be on this machine's PATH. A
+        # test that wants an attempt patches in its own.
+        launch = mock.patch.object(ralph_agent, "launch_role",
+                                   return_value=(None, ["no agent here"]))
+        self.launch = launch.start()
+        self.addCleanup(launch.stop)
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin],
                        check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", self.root], check=True)
@@ -115,7 +122,7 @@ class Merging(Repository):
         head = self.commit(BRANCH, {"story.txt": "hi\n"}, start=self.start)
         base = self.commit("main", {"other.txt": "o\n"})
 
-        new, conflicts = ralph_review_update.merge(self.root, head, base, "m")
+        new, _tree, conflicts = ralph_review_update.merge(self.root, head, base, "m")
 
         self.assertEqual(conflicts, [])
         self.assertEqual(self.git("rev-parse", new + "^1", new + "^2").split(),
@@ -126,7 +133,7 @@ class Merging(Repository):
         head = self.commit(BRANCH, paths, start=self.start)
         base = self.commit("main", dict.fromkeys(paths, "main\n"))
 
-        new, conflicts = ralph_review_update.merge(self.root, head, base, "m")
+        new, _tree, conflicts = ralph_review_update.merge(self.root, head, base, "m")
 
         self.assertIsNone(new)
         self.assertEqual(sorted(conflicts), sorted(paths))
@@ -160,7 +167,7 @@ class OwnPatch(Repository):
         """The Story's patch id before and after *base* is merged in."""
         head = self.commit(BRANCH, story, start=self.start)
         tip = self.commit("main", base)
-        new, _ = ralph_review_update.merge(self.root, head, tip, "m")
+        new, _tree, _paths = ralph_review_update.merge(self.root, head, tip, "m")
         return (ralph_review_update.own_patch(self.root, tip, head),
                 ralph_review_update.own_patch(self.root, tip, new))
 
@@ -197,8 +204,8 @@ class OwnPatch(Repository):
             self.root, self.start, head, paths=[]))
 
 
-class Updating(Repository):
-    """`update` as a poll calls it: what is pushed, said and recorded."""
+class Updates(Repository):
+    """`update` as a poll calls it, and what it left behind."""
 
     CONFIG = {"concurrency": {"claim_ttl": 60}, "gating": [{"name": "test"}],
               "notify": {"github": "carl"}}
@@ -230,6 +237,13 @@ class Updating(Repository):
                            start=self.start)
         return head, self.commit("main", base or {"other.txt": "o\n"})
 
+    def local(self):
+        return self.git("rev-parse", "refs/heads/" + BRANCH)
+
+
+class Updating(Updates):
+    """What a base that merges cleanly gets pushed, said and recorded."""
+
     def test_an_identical_change_carries_review_and_approval(self):
         head, base = self.behind()
 
@@ -244,9 +258,6 @@ class Updating(Repository):
         calls = self.gh_calls()
         self.assertLess(calls.index("statuses/" + new),
                         calls.index("ralph-base-update:v1"))
-
-    def local(self):
-        return self.git("rev-parse", "refs/heads/" + BRANCH)
 
     def test_the_local_story_ref_is_what_is_published(self):
         # Checked out here or not, and even when another machine pushed last.

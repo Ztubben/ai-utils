@@ -275,26 +275,141 @@ _BASE_UPDATE_PATTERN = re.compile(
     re.DOTALL)
 
 
+def record_json(payload):
+    """*payload* as the JSON of a record that holds free text.
+
+    A record ends at the first code fence, so no text may contain one.
+    """
+    return json.dumps(payload, indent=2, sort_keys=True).replace("`", "\\u0060")
+
+
 def base_update_record(payload):
     """The Story comment recording one base update, keyed by the new head."""
     return "%s\n\n```json\n%s\n```" % (
-        BASE_UPDATE_TEMPLATE % payload["head"],
-        json.dumps(payload, indent=2, sort_keys=True))
+        BASE_UPDATE_TEMPLATE % payload["head"], record_json(payload))
+
+
+def _base_updates(comment):
+    """Every base update recorded in one comment."""
+    body = comment if isinstance(comment, str) else (comment or {}).get("body")
+    found = []
+    for _head, payload in _BASE_UPDATE_PATTERN.findall(body or ""):
+        try:
+            found.append(json.loads(payload))
+        except ValueError:
+            continue
+    return found
 
 
 def base_update(comments, head):
     """The base update that produced *head*, or None."""
     found = None
     for comment in comments or []:
-        body = comment if isinstance(comment, str) else (comment or {}).get("body")
-        for recorded_head, payload in _BASE_UPDATE_PATTERN.findall(body or ""):
-            if recorded_head != head:
-                continue
-            try:
-                found = json.loads(payload)
-            except ValueError:
-                continue
+        for record in _base_updates(comment):
+            if record.get("head") == head:
+                found = record
     return found
+
+
+# The Implementation Agent was given its one attempt at the conflict between
+# exactly these two commits (#219).  Recorded before the launch, so neither
+# another Slot nor a crash can lead to a second one.
+CONFLICT_ATTEMPT_TEMPLATE = "<!-- ralph-conflict-attempt:v1 head=%s base=%s -->"
+
+
+def conflict_attempt_record(head, base, paths):
+    """The Story comment recording that this pair of commits is being tried."""
+    return "%s\n\n```json\n%s\n```" % (
+        CONFLICT_ATTEMPT_TEMPLATE % (head, base),
+        record_json({"head": head, "base": base, "paths": list(paths)}))
+
+
+def conflict_attempted(comments, head, base):
+    """Was this exact pair of commits already tried?"""
+    marker = CONFLICT_ATTEMPT_TEMPLATE % (head, base)
+    return any(marker in ((comment if isinstance(comment, str)
+                           else (comment or {}).get("body")) or "")
+               for comment in comments or [])
+
+
+def resolutions(comments):
+    """The base updates that resolved a conflict, oldest first."""
+    return [record for comment in comments or []
+            for record in _base_updates(comment) if record.get("conflict")]
+
+
+def unapproved_resolutions(comments):
+    """The resolutions of protected paths no human has approved yet (#219).
+
+    An approval settles every resolution recorded before it, except those it was
+    given too early to cover: one given on the head a resolution started from
+    settles neither that one nor any after it.
+    """
+    pending = []
+    for comment in comments or []:
+        pending += [record for record in _base_updates(comment)
+                    if (record.get("conflict") or {}).get("protected")]
+        for decision in arbitrations([comment]):
+            if decision.get("decision") == "APPROVED":
+                uncovered = [index for index, record in enumerate(pending)
+                             if record.get("from") == decision.get("head")]
+                pending = pending[uncovered[0]:] if uncovered else []
+    return pending
+
+
+# The resolved head was pushed.  Its record is posted before the push, so that
+# one cannot say when the resolution became visible; this one can.
+RESOLUTION_PUBLISHED_TEMPLATE = "<!-- ralph-resolution-published:v1 head=%s -->"
+
+
+def resolution_published_record(head):
+    """The Story comment recording that a resolved head is now published."""
+    return ("%s\nThe resolved conflict is pushed. An approval given before this "
+            "does not cover it." % RESOLUTION_PUBLISHED_TEMPLATE % head)
+
+
+def _published_at(record, later):
+    """When *record*'s resolution is known to have been public, or None.
+
+    *later* are the comments after the record.  A review of any head but the one
+    the resolution started from proves it too: the note may have been lost, or
+    the push refused and the conflict then resolved by a human.
+    """
+    marker = RESOLUTION_PUBLISHED_TEMPLATE % record["head"]
+    for comment in later:
+        if isinstance(comment, str):
+            continue
+        body = (comment or {}).get("body") or ""
+        if marker in body or any(entry["head"] != record["from"]
+                                 for entry in story_rounds([comment])):
+            return comment.get("createdAt")
+    return None
+
+
+def head_when(comments, submitted_at, head):
+    """The head a decision submitted at *submitted_at* can have been about.
+
+    An attempt at a conflict takes minutes.  An approval given before its
+    resolution was public is read only afterwards, and must not cover it.  What
+    cannot be dated, or shares a second, counts as given before: a human is then
+    asked once more.
+    """
+    comments = list(comments or [])
+    for index, comment in enumerate(comments):
+        for record in _base_updates(comment):
+            if not record.get("conflict"):
+                continue
+            published = _published_at(record, comments[index + 1:])
+            if not (submitted_at and published and submitted_at > published):
+                return record["from"]
+    return head
+
+
+def owed_resolution_review(pr, comments):
+    """Is this head a resolved conflict that no review has judged?"""
+    head = (pr or {}).get("headRefOid")
+    return (bool((base_update(comments, head) or {}).get("conflict"))
+            and rounds_reviewed(pr, head) == 0)
 
 
 def negotiation_history(comments):

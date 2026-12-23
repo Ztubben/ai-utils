@@ -192,3 +192,6 @@ for the code it touches. Add a new learning here, in the file that owns it.
   held until the provider has exited**, because the Tick releases the Claims once the
   launcher is gone; `--launch-agent` then still reports the run (`term_after`), other
   callers end as they would have. GOTCHA: launch providers only through `_run_process`.
+- **`launch_role(no_publish=ROOT)`** (#219) launches an agent that cannot push to that checkout's
+  `origin`: only the conflict attempt uses it (`review.md`). It works through `GIT_CONFIG_COUNT`
+  in the child environment, appended to what the operator already has there.

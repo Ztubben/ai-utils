@@ -94,6 +94,74 @@ class ACarriedProtectedApproval(unittest.TestCase):
         self.assertFalse(gate.ok or gate.review_ok)
 
 
+class AResolvedConflictInAProtectedPath(unittest.TestCase):
+    """A model resolved it, so a human approves that resolution (#219)."""
+
+    OLD, MERGE = "0" * 40, "d" * 40
+
+    def resolution(self, head=HEAD, from_=OLD, protected=("prompts/a.md",)):
+        return {"head": head, "from": from_, "base": "b" * 40, "review": None,
+                "approval": None, "protected_approval": self.OLD,
+                "protected": ["schema/x.json"],
+                "conflict": {
+                    "merge": self.MERGE, "protected": list(protected),
+                    "paths": ["prompts/a.md", "src/b.py"], "summary": "s",
+                    "resolutions": [
+                        {"path": path, "story_intent": "story of " + path,
+                         "base_intent": "base of " + path, "result": "kept"}
+                        for path in ("prompts/a.md", "src/b.py")]}}
+
+    def record(self, **fields):
+        return [{"body": ralph_review.base_update_record(self.resolution(**fields))}]
+
+    def gate(self, comments, protected=()):
+        return ralph_review_complete.gate_for(
+            pull_request(), comments, protected=protected, required=("test",))
+
+    def test_it_is_held_even_when_the_head_shows_no_protected_change(self):
+        # Taking the base's side leaves nothing of the path in the Story's diff.
+        gate = self.gate(human_approval(self.OLD) + self.record())
+        self.assertFalse(gate.ok)
+        self.assertTrue(gate.held_for_human)
+        self.assertEqual(gate.unapproved, [])
+
+    def test_only_an_approval_of_the_resolved_head_settles_it(self):
+        approved = human_approval(self.OLD) + self.record()
+        self.assertTrue(self.gate(approved + human_approval()).ok)
+        # Submitted while the agent ran, so recorded on the head it was about.
+        self.assertTrue(self.gate(
+            approved + human_approval(self.OLD)).held_for_human)
+
+    def test_it_stays_owed_on_a_later_head(self):
+        comments = self.record(head="e" * 40)
+        self.assertTrue(self.gate(comments).held_for_human)
+        self.assertTrue(self.gate(comments + human_approval("e" * 40)).ok)
+
+    def test_a_conflict_elsewhere_keeps_the_earlier_approval(self):
+        comments = human_approval(self.OLD) + self.record(protected=())
+        gate = self.gate(comments, protected=["schema/x.json"])
+        self.assertTrue(gate.ok, gate.errors)
+
+    def test_the_request_shows_only_the_resolution_of_those_paths(self):
+        plan = ralph_review_complete.hold_plan(
+            story(), pull_request(), [], "someone", [self.resolution()],
+            ["remerge CONFLICT ```"])
+        self.assertTrue(plan.ok, plan.errors)
+        notice = plan.commands[0][-1]
+        for expected in ("story of prompts/a.md", "base of prompts/a.md",
+                         self.MERGE, "\n````diff\nremerge CONFLICT"):
+            self.assertIn(expected, notice)
+        self.assertNotIn("src/b.py", notice)
+        self.assertIn(ralph_review.NOTICE_MARKER, notice)
+
+    def test_the_request_fits_in_one_comment(self):
+        record = self.resolution()
+        record["conflict"]["resolutions"][0]["result"] = "r" * 60000
+        plan = ralph_review_complete.hold_plan(
+            story(), pull_request(), [], "someone", [record] * 3, ["d" * 60000] * 3)
+        self.assertLess(len(plan.commands[0][-1]), 65536)
+
+
 class DeclaringTheControlPlane(unittest.TestCase):
     """AC: the config accepts protected patterns, validated by --check-config."""
 

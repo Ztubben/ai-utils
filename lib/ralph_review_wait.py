@@ -65,8 +65,9 @@ EXIT_BLOCKED = 19
 # other work (#195). (17, 18, 20 and 21 are other modules' codes.)
 EXIT_HELD = 22
 
-# The base conflicts with the Story, and only a person can merge it (#168). The
-# Story is parked on needs-human; nothing failed, so no Attempt and no breaker.
+# The base conflicts with the Story, and the Implementation Agent's one try at
+# it is spent (#219), so only a person can merge it (#168). The Story is parked
+# on needs-human; it is neither a failed Attempt nor counted by the breaker.
 EXIT_PARKED = 23
 
 
@@ -187,6 +188,11 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # approving review or human decision, which ended the disagreement the
     # rounds before it were about.
     spent = ralph_review.rounds_disputed(comments)
+    if owed == REVIEW and ralph_review.owed_resolution_review(pull_request,
+                                                              comments):
+        # Code nobody reviewed, not one more turn of the old disagreement
+        # (#219): it gets its round even when the budget is spent.
+        return REVIEW
     if max_rounds is not None and spent >= max_rounds:
         return ESCALATE
     return owed
@@ -411,7 +417,8 @@ def _cmd_await(rest):
                                             validated.config, root, protected)
             return outcome(rc, "control-plane hold")
         if step == UPDATE:
-            # No model ran, so a failure here is never charged as an Attempt.
+            # Never charged as an Attempt, not even when a conflict launched the
+            # Implementation Agent (#219): its failure parks the Story.
             try:
                 ralph_review_update.ensure_branch(pull_request, root)
             except (OSError, RuntimeError) as exc:

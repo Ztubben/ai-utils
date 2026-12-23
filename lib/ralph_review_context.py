@@ -30,6 +30,13 @@ class ContextResult:
         self.mapping = mapping
 
 
+def fenced(text, info=""):
+    """*text* in a code fence that nothing inside it can close."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return "%s%s\n%s\n%s" % (fence, info, text.rstrip("\n"), fence)
+
+
 def _section(body, heading):
     pattern = (r"^#{1,6}\s+%s\s*$\n(.*?)(?=^#{1,6}\s+|\Z)"
                % re.escape(heading))
@@ -110,9 +117,38 @@ the findings recorded above and inspect the fixes made for them:
   limit -- the negotiation still ends where it would have ended."""
 
 
+# A resolved conflict is code neither side's review ever saw (#219).
+RESOLUTION_SCOPE = """\
+Nobody reviewed these resolutions when they were made, so judge each one **in
+full**, whatever round this is. Check that the result keeps what both sides
+intended, and that the explanation is true. The diff above does not show this:
+a base change that was lost looks there like ordinary Story work, or like
+nothing at all. Raise a wrong resolution as a blocking `defect`."""
+
+
+def _resolution_lines(resolutions, for_role):
+    if not resolutions:
+        return []
+    lines = ["## Resolved Conflicts with the Base", ""]
+    if for_role == "review":
+        lines += [RESOLUTION_SCOPE, ""]
+    for record, diff in resolutions:
+        conflict = record["conflict"]
+        lines += [
+            "### Merge commit %s" % conflict["merge"], "",
+            "It merged base commit %s into %s. The Implementation Agent's "
+            "explanation:" % (record["base"], record["from"]), "",
+            fenced(json.dumps({key: conflict.get(key) for key in
+                               ("summary", "resolutions")}, indent=2), "json"),
+            "",
+            "What it changed in Git's automatic merge (`git show "
+            "--remerge-diff`):", "", fenced(diff or "(nothing)", "diff"), ""]
+    return lines
+
+
 def build_context(story, pull_request, diff, guidance, domain_decisions,
                   ci_status, round_no, history=None, for_role="review",
-                  mapping=""):
+                  resolutions=(), mapping=""):
     """Build one deterministic Markdown review bundle from supplied evidence.
 
     Both roles read the same evidence, including the earlier rounds once there
@@ -172,7 +208,9 @@ def build_context(story, pull_request, diff, guidance, domain_decisions,
         "", ralph_review_criteria.HEADING, "",
         mapping.strip() or "(none recorded for this Story)",
         "", "## Base/Head Diff", "", "```diff", (diff or "").rstrip(), "```",
-        "", "## Repository Guidance", "", evidence(guidance),
+        "",
+    ] + _resolution_lines(resolutions, for_role) + [
+        "## Repository Guidance", "", evidence(guidance),
         "", "## Domain Language and Decisions", "", evidence(domain_decisions),
         "", "## Current CI Status", "",
         "```json", json.dumps(ci_status, indent=2, sort_keys=True), "```",
@@ -333,6 +371,25 @@ def head_diff(pull_request, root):
     return _git(["diff", "--no-ext-diff", base, head], root), changed
 
 
+def remerge_diff(root, merge, paths=()):
+    """How *merge* differs from the merge Git would have made on its own."""
+    return read_git(
+        ["--literal-pathspecs", "show", "--remerge-diff", "--format=",
+         "--no-color", "--no-ext-diff", "--no-textconv", merge, "--"]
+        + list(paths), root).decode(**TEXT)
+
+
+def resolutions_in(root, comments, head):
+    """The recorded conflict resolutions *head* really contains, oldest first.
+
+    A record is posted before its push, so one may name a head that was never
+    published.
+    """
+    return [record for record in ralph_review.resolutions(comments)
+            if run_git(["merge-base", "--is-ancestor", record["head"], head],
+                       root).returncode == 0]
+
+
 def bundle_for(story, pull_request, round_no, root, comments=None,
                for_role="review", config=None):
     """Assemble one round's bundle from the checkout at *root*.
@@ -355,7 +412,12 @@ def bundle_for(story, pull_request, round_no, root, comments=None,
                          pull_request.get("statusCheckRollup") or [],
                          round_no,
                          history=ralph_review.negotiation_history(comments),
-                         for_role=for_role, mapping=mapping), diff
+                         for_role=for_role, mapping=mapping,
+                         resolutions=[
+                             (record, remerge_diff(root, record["conflict"]["merge"]))
+                             for record in resolutions_in(
+                                 root, comments, _oid(pull_request, "head"))]
+                         ), diff
 
 
 def _cmd_bundle(rest):

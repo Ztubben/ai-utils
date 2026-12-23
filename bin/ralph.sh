@@ -502,8 +502,9 @@ assign_story_models() {
 # models still disagreeing: that Story is now state:blocked with a human asked
 # to arbitrate, and the tick moves on to other work. RC_REVIEW_HELD (22) when
 # only a human Approve is missing: the Story stays In Review and the tick moves
-# on. RC_REVIEW_PARKED (23) when its base conflicts with it: the Story is on
-# needs-human and the tick moves on. Any other non-zero leaves the Story In
+# on. RC_REVIEW_PARKED (23) when its base conflicts with it and the
+# Implementation Agent's one attempt (#219) did not resolve that: the Story is
+# on needs-human and the tick moves on. Any other non-zero leaves the Story In
 # Review for the next tick.
 RC_REVIEW_WINDOW=14
 RC_REVIEW_ESCALATED=15
@@ -1433,7 +1434,8 @@ work_backlog() {
               continue
               ;;
             "$RC_REVIEW_PARKED")
-              # The base conflicts with the Story (#168). needs-human keeps it
+              # The base conflicts with the Story (#168), and the one attempt
+              # at resolving it (#219) is spent or refused. needs-human keeps it
               # from being selected again; nothing failed and nothing is
               # blocked, so there is no Attempt and the breaker is not asked.
               log "#$issue conflicts with its base; it is parked on needs-human and the tick works on"

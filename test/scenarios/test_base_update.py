@@ -2,6 +2,7 @@
 completes (#168, ADR-0011)."""
 import json
 import os
+import tempfile
 import unittest
 
 import harness
@@ -26,7 +27,8 @@ class BaseUpdate:
 
     feature = False
 
-    def world(self, moves=(), protected=(), profile='cooperative'):
+    def world(self, moves=(), protected=(), profile='cooperative',
+              conflict='cooperative'):
         spec = harness.load('afk_happy_path')
         spec.pop('matrix', None)
         # One round only: a Story approved in its last round must still get the
@@ -36,6 +38,7 @@ class BaseUpdate:
             spec['config']['control_plane'] = {'protected': list(protected)}
         spec['agents']['implementation'] = 'cooperative'
         spec['agents']['iteration'] = profile
+        spec['agents']['conflict'] = conflict
         spec['github'].update(ci_pending_reads=2, base_moves=list(moves))
         if self.feature:
             story = spec['github']['issues'][0]
@@ -111,7 +114,7 @@ class BaseUpdate:
 
     def move_base(self, world, **files):
         base = FEATURE if self.feature else 'main'
-        clone = os.path.join(world.root, 'sibling')
+        clone = tempfile.mkdtemp(prefix='sibling-', dir=world.root)
         harness._git(['clone', '-q', '-b', base, world.remote, clone], world.root, world.env)
         for name, text in files.items():
             with open(os.path.join(clone, name + '.txt'), 'w') as fh:
@@ -192,10 +195,11 @@ class BaseUpdate:
         self.assertNotIn('--check-breaker', output)
         slot = world.slot_env('1')['RALPH_SLOT_DIR']
         for tree in filter(os.path.isdir, (world.checkout, slot)):
-            self.assertEqual(harness._git(['status', '--porcelain', '-uno'], tree, world.env), '')
+            self.assertEqual(harness._git(['status', '--porcelain'], tree, world.env), '')
+        return parked
 
     def test_a_conflict_that_starts_no_ci_parks_the_story(self):
-        world = self.world()
+        world = self.world(conflict='conflict-stop')
         # The conflict lands before the first poll, so CI never starts.
         state = world.state()
         state['conflict_on_create'] = {'story-1.txt': 'the base got there first\n'}
@@ -211,12 +215,145 @@ class BaseUpdate:
 
     def test_a_base_that_conflicts_while_ci_runs_parks_the_story(self):
         world = self.world([{'other.txt': 'one\n'},
-                            {'story-1.txt': 'the base got there first\n'}])
+                            {'story-1.txt': 'the base got there first\n'}],
+                           conflict='conflict-stop')
         output = self.tick(world)
         head = self.remote(world, 'rev-parse', 'refs/heads/' + self.pull(world)['headRefName'])
         # The first update landed; the second conflicted and moved nothing.
         self.assertIsNotNone(ralph_review.base_update(self.story(world)['comments'], head))
         self.assert_parked(world, head, output)
+
+
+    # --- one attempt at a conflict (#219) ------------------------------------
+
+    CLASH = {'story-1.txt': 'the base got there first\n'}
+
+    def attempts(self, world):
+        return [(c['head'], c['base']) for c in world.calls()
+                if c.get('phase') == 'conflict']
+
+    def head(self, world):
+        return self.remote(world, 'rev-parse',
+                           'refs/heads/' + self.pull(world)['headRefName']).strip()
+
+    def resolved(self, world):
+        return ralph_review.resolutions(self.story(world)['comments'])
+
+    def assert_resolved(self, world, record, attempt):
+        merge = record['conflict']['merge']
+        self.assertEqual(tuple(self.remote(world, 'rev-parse', merge + '^@').split()),
+                         attempt)
+        self.assertEqual(self.remote(world, 'show', merge + ':story-1.txt'),
+                         'the base got there first\nwork for #1')
+
+    def test_a_resolved_conflict_is_reviewed_again_and_completes(self):
+        # `max_rounds` is 1 and spent before the conflict: the resolution is
+        # still owed its round.
+        world = self.world([self.CLASH], conflict='conflict-follow-up')
+        output = self.tick(world)
+        attempt, = self.attempts(world)
+        record, = self.resolved(world)
+        pr = self.assert_merged_up_to_date(world, output)
+        self.assert_resolved(world, record, attempt)
+        new = record['head']
+        self.assertEqual(pr['mergedHeadOid'], new)
+        # The further fix is a commit of its own, after the merge.
+        self.assertEqual(self.remote(world, 'rev-parse', new + '^').strip(),
+                         record['conflict']['merge'])
+        self.assertIsNone(record['review'])
+        self.assertEqual(self.reviewed(world)[-1], new)
+        self.assertNotIn(new, self.reviewed(world)[:-1])
+        self.assertIn(new, world.state()['ci_heads'])
+        call, = [c for c in world.calls() if c.get('phase') == 'conflict']
+        self.assertIn('another Story landed', call['prompt'])
+        prompt = [c for c in world.calls() if c.get('phase') == 'review'][-1]['prompt']
+        self.assertIn('Both lines are kept in story-1.txt.', prompt)
+        self.assertIn('remerge CONFLICT', prompt)
+
+    def test_a_merge_commit_that_edits_an_unrelated_path_is_never_published(self):
+        world = self.world([self.CLASH], conflict='conflict-unrelated')
+        output = self.tick(world)
+        (head, _base), = self.attempts(world)
+        parked = self.assert_parked(world, head, output)
+        self.assertIn('README.md, which did not conflict', parked)
+        self.assertEqual(self.resolved(world), [])
+
+    def test_an_agent_that_pushes_its_own_resolution_reaches_no_remote(self):
+        world = self.world([self.CLASH], conflict='conflict-push')
+        output = self.tick(world)
+        (head, _base), = self.attempts(world)
+        parked = self.assert_parked(world, head, output)
+        self.assertIn('My push was refused.', parked)
+        self.assertNotIn('against its instructions', parked)
+
+    def test_a_refused_attempt_parks_the_story_and_is_never_repeated(self):
+        world = self.world([self.CLASH], conflict='conflict-stop')
+        output = self.tick(world)
+        (head, _base), = self.attempts(world)
+        parked = self.assert_parked(world, head, output)
+        self.assertIn('Read both sides.', parked)
+        self.assertIn('Both sides define the greeting differently.', parked)
+
+        # A human who only removes the label has changed neither commit.
+        def unpark():
+            state = world.state()
+            state['issues']['1']['labels'].remove('needs-human')
+            with open(world.state_path, 'w') as fh:
+                json.dump(state, fh)
+        unpark()
+        self.tick(world)
+        self.assertEqual(len(self.attempts(world)), 1)
+        self.assertIn('needs-human', self.story(world)['labels'])
+        self.assertIn('never tried twice', self.bodies(world)[-1])
+
+        # A base that moved is another conflict, with an attempt of its own.
+        self.move_base(world, **{'story-1': 'the base moved on\n'})
+        unpark()
+        self.tick(world)
+        self.assertEqual([h for h, _ in self.attempts(world)], [head, head])
+        self.assertEqual(self.head(world), head)
+
+    def test_a_conflict_in_a_protected_path_needs_a_new_approval(self):
+        world = self.world(protected=['story-1.txt'])
+        self.tick(world)
+        self.move_base(world, **{'story-1': 'the base got there first\n'})
+        self.approve(world, 9001)
+        output = self.tick(world)
+        record, = self.resolved(world)
+        self.assert_resolved(world, record, self.attempts(world)[0])
+        pr = self.pull(world)
+        self.assertEqual((pr['state'], self.head(world)), ('OPEN', record['head']), output)
+        self.assertEqual(self.reviewed(world)[-1], record['head'])
+        notice = [c['body'] for c in pr['comments']
+                  if 'needs a human approval' in c['body']][-1]
+        self.assertIn('Both lines are kept in story-1.txt.', notice)
+        self.assertIn('remerge CONFLICT', notice)
+
+        self.approve(world, 9002)
+        self.assert_merged_up_to_date(world, self.tick(world))
+
+    def test_a_conflict_elsewhere_keeps_the_approval(self):
+        # shared.txt is protected and merges cleanly; only story-1.txt conflicts.
+        world = self.world(protected=['shared.txt'], profile='edit-shared')
+        self.tick(world)
+        self.move_base(world, **{'story-1': 'the base got there first\n'})
+        approved = self.approve(world, 9001)
+        self.assert_merged_up_to_date(world, self.tick(world))
+        record, = self.resolved(world)
+        self.assertEqual(record['protected_approval'], approved)
+        self.assertEqual(self.reviewed(world)[-1], record['head'])
+        self.assertEqual(len([b for b in self.bodies(world)
+                              if 'ralph-control-plane-hold:v1' in b]), 1)
+
+    def test_a_fourth_conflict_parks_the_story_without_an_attempt(self):
+        world = self.world([{'story-1.txt': 'base version %d\n' % n}
+                            for n in range(1, 5)])
+        output = self.tick(world)
+        self.assertEqual(len(self.attempts(world)), 3, output)
+        records = self.resolved(world)
+        self.assertEqual(len(records), 3)
+        parked = self.assert_parked(world, records[-1]['head'], output)
+        self.assertIn('No attempt was made', parked)
 
 
 class OrphanStory(BaseUpdate, unittest.TestCase):
