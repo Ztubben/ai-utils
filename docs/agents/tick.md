@@ -564,3 +564,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Covered by `FeatureClaims` and the Feature tests in `ClaimsOnGit`
   (`test_claim.py`, real git, including the lost PRD race), selection's
   claimed-PRD tests, and the `two_slots_one_feature` scenario world.
+- **The `bench` action** (#185, ADR-0012). `work_backlog` takes the Story's Claim and calls
+  `bench_story`, which runs `sync_slot` before and after `--bench-story`: `.ralph.yml` is then read
+  from the base, not from a Story branch nobody has approved, and the Slot lets go of the anchor.
+  The Story joins `skipped` first, so it runs at most once per Tick whatever the result; exit 12
+  (no valid report) records nothing and the next Tick retries. Selection reads only
+  `ralph_config.bench_verifier`, without jsonschema, because it runs before every pass.

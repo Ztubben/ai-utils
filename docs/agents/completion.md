@@ -158,3 +158,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   "Require branches to be up to date before merging". A Feature's inheritance needs nothing
   extra: the updated head carries `ralph/model-review`, or an approval that `approval_for`
   resolves through the base-update record.
+- **Agent Bench Verification** (#185, ADR-0012) is `lib/ralph_bench.py` (`ralph --bench-story`).
+  The seams are pure: `procedure`/`step_count` read the Story body outside code fences,
+  `validate_report` accepts a `ralph-bench/v1` report whole or refuses it, and `bench_anchor`/
+  `latest_report` read records back from trusted commenters only. The report is posted before it
+  is acted on, and `finish` completes a recorded `pass` for the current anchor without a new bench
+  run. An Orphan Story is merged in `_orphan_merge` before it is closed, only at the anchor.
+  GOTCHA: a report comment quotes raw bench output, which may hold a `json` fence of its own, so
+  the record is the *last* fence of the comment, never the first.

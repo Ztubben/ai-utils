@@ -3,7 +3,7 @@
 The tool being built here is the **issue/label-driven Ralph Loop** shipped from
 ai-utils. (The snarktank-style loop in `ralph/` is only the *build harness* that
 drives construction — don't confuse the two.) Honor `CONTEXT.md` terminology (HIL,
-not HITL) and `docs/adr/0001–0011`.
+not HITL) and `docs/adr/0001–0012`.
 
 ## Layout
 - `bin/ralph` — bash CLI entrypoint; dispatches subcommands, delegates logic to `lib/`.
@@ -52,7 +52,7 @@ Before changing a module, read its notes file; put a new learning in the file th
 - `docs/agents/stories.md` — story shape, selection (`ralph_select`), `ralph_iterate`
   branch/base topology, the Story as the unit of the pull request (PRD #69).
 - `docs/agents/completion.md` — plan → run completion (`ralph_afk`, `ralph_hil`),
-  Handoffs (`ralph_handoff`), failed Attempts and the circuit breaker (`ralph_failure`).
+  Agent Bench Verification (`ralph_bench`), Handoffs (`ralph_handoff`), failed Attempts and the circuit breaker (`ralph_failure`).
 - `docs/agents/review.md` — every `ralph_review*` module: bundle, contract, rendering,
   rounds, responses, disputes, deadlock, human arbitration, completion gate, protected
   control plane, bounded wait, review records (PRD #42).

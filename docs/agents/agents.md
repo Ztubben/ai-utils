@@ -192,3 +192,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   held until the provider has exited**, because the Tick releases the Claims once the
   launcher is gone; `--launch-agent` then still reports the run (`term_after`), other
   callers end as they would have. GOTCHA: launch providers only through `_run_process`.
+- **The `bench` role** (#185, ADR-0012) has no Model Profile: `_PROFILE_OF` maps it to the Story's
+  review profile. It gets the implementation argv, because it drives hardware, but the review
+  role's environment: no GitHub credential. It has no context hand-off, since only an iteration
+  can write a Handoff. Its usage is recorded in the ledger as phase `bench`.

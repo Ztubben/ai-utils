@@ -54,11 +54,11 @@ When a Feature's story is demoted to `state:blocked`, its work stays where it al
 A story whose acceptance criteria are fully verifiable by CI alone, with no hardware in the loop (e.g. pure-software logic, parsing, refactors, build config). It is Passing as soon as CI is green; Ralph may immediately continue to the next story.
 
 **HIL Story** (Human-In-the-Loop):
-A story whose acceptance criteria require human verification on the physical bench (e.g. GPIO, timing, sensors, actuators — anything whose real behavior CI cannot observe). After Ralph implements it and CI is green, it enters Awaiting Bench Verification and is not Passing until the human confirms it on the bench. There are exactly two runtime story types (AFK, HIL); a story needing a human *design decision before coding* is not a third type — it is a Blocker (kept out of `state:ready`, e.g. `ready-for-human`) until the human resolves it.
+A story whose acceptance criteria require verification on the physical bench (e.g. GPIO, timing, sensors, actuators — anything whose real behavior CI cannot observe). After Ralph implements it and CI is green, it enters Awaiting Bench Verification and is not Passing until it is bench-verified: by the human, or by a Bench Agent where the project opts in (see **Agent Bench Verification**). There are exactly two runtime story types (AFK, HIL); a story needing a human *design decision before coding* is not a third type — it is a Blocker (kept out of `state:ready`, e.g. `ready-for-human`) until the human resolves it.
 _Avoid_: HITL (use "HIL")
 
 **Bench-testable**:
-A property of a HIL story: its acceptance criteria can be verified by a human on the physical hardware bench, one story in isolation, without depending on other unverified work. Within a Feature, this isolation is commit-anchored: each HIL story is verified at its recorded completion commit, in commit order — never at the moving feature-branch tip.
+A property of a HIL story: its acceptance criteria can be verified on the physical hardware bench, one story in isolation, without depending on other unverified work. Within a Feature, this isolation is commit-anchored: each HIL story is verified at its recorded completion commit, in commit order — never at the moving feature-branch tip.
 
 **Independently verifiable**:
 A required property of every story: the code it adds must be reachable and exercised, never orphaned. Implementing a function or class that nothing calls is disallowed, because unexercised code cannot be verified (by CI for AFK stories, or on the bench for HIL stories). Each story is a vertical slice that produces observable behavior.
@@ -68,10 +68,20 @@ _Avoid_: vertical slice, tracer bullet (use "independently verifiable")
 The project-specific set of quality checks Ralph must run and pass before a story counts (e.g. build, unit tests, lint). Declared by each superproject, run **locally** by Ralph (a local mirror of CI, kept low-verbosity to save cost and context), and configurable — the superproject decides which steps Ralph runs.
 
 **Awaiting Bench Verification**:
-The state a HIL story enters after Ralph has implemented it and CI is green, but before the human has confirmed the behavior on the bench. On entering this state the story records its completion commit, and the human verifies at that commit. Ralph may keep implementing other stories that are **not blocked by** a story in this state — including siblings of the same Feature, which build on its merged code — but it must not start a story that depends on one. A Feature is refused integration into the base branch while any of its HIL stories is still unverified, so unverified hardware code reaches the Feature Branch and never the base branch.
+The state a HIL story enters after Ralph has implemented it and CI is green, but before the behavior has been confirmed on the bench. On entering this state the story records its completion commit (the **bench anchor**), and the human or the Bench Agent verifies at that commit. Ralph may keep implementing other stories that are **not blocked by** a story in this state — including siblings of the same Feature, which build on its merged code — but it must not start a story that depends on one. A Feature is refused integration into the base branch while any of its HIL stories is still unverified, so unverified hardware code reaches the Feature Branch and never the base branch.
+
+**Agent Bench Verification**:
+Bench verification of a HIL story by a Bench Agent instead of a human, on hardware reachable from the Loop's machine. A project opts in with `bench.verifier: agent` in `.ralph.yml`; the default is `human`. A Tick then takes a story Awaiting Bench Verification as a `bench #N` action, and a `pass` closes it as Passing.
+
+**Bench Agent**:
+The fresh-context agent that runs one HIL story's Bench Test Procedure on the real hardware, detached at the story's bench anchor. It is run by the story's assigned review model, so the implementer never verifies its own work. It verifies and never fixes, and it holds no GitHub credential: Ralph publishes its Bench Report.
+_Avoid_: test agent, HIL agent
+
+**Bench Report**:
+What a Bench Agent returns (`ralph-bench/v1`): the bench anchor, a verdict (`pass`, `fail` or `needs-human`), and a result with evidence for every step of the procedure. Ralph validates it and posts it on the story before acting on it. A missing or invalid report is an infrastructure failure that a later Tick retries, never a verdict and never an Attempt.
 
 **Passing** (a.k.a. **Done**):
-For an AFK story: CI is green. For a HIL story: CI is green **and** the human has bench-verified it. Ralph making CI green is never sufficient to mark a HIL story Passing.
+For an AFK story: CI is green. For a HIL story: CI is green **and** it has been bench-verified, by the human or, in a project with `bench.verifier: agent`, by a Bench Agent whose valid Bench Report says `pass`. CI being green is never sufficient to mark a HIL story Passing.
 _Avoid_: complete, finished, closed (use "passing" / "Done")
 
 **Tick**:

@@ -48,8 +48,8 @@ build and test your project, and it will:
    session budget runs out, or something needs a human.
 
 Ralph is designed for embedded work where some acceptance criteria can only be
-confirmed on real hardware — so it distinguishes work CI can prove from work a
-human must verify on the bench.
+confirmed on real hardware — so it distinguishes work CI can prove from work that
+must be verified on the bench, by a human or, if you opt in, by a *Bench Agent*.
 
 ## Core concepts
 
@@ -58,7 +58,7 @@ human must verify on the bench.
 | **Superproject** | The host project that mounts ai-utils as a submodule. Ralph runs from its root and only modifies it. |
 | **Story** | One unit of backlog work = one GitHub Issue, carrying `state:` / `type:` / `prio:` labels. |
 | **AFK story** (`type:afk`) | *Away-From-Keyboard.* Fully verifiable without a physical bench (logic, parsing, refactors, build config), but still passes independent model review before final merge. |
-| **HIL story** (`type:hil`) | *Human-In-the-Loop.* Needs a human to confirm real behavior on the physical bench (GPIO, timing, sensors). Green implementation and model review are necessary but **not** sufficient. |
+| **HIL story** (`type:hil`) | *Human-In-the-Loop.* Needs real behavior confirmed on the physical bench (GPIO, timing, sensors), by a human or, with `bench.verifier: agent`, by a Bench Agent. Green implementation and model review are necessary but **not** sufficient. |
 | **Blocker** | A story needing a human *design decision before coding.* Kept out of `state:ready` (labelled `ready-for-human`) so Ralph never picks it up. |
 | **Tick** | One scheduled run of the loop (every ~5 hours). Resumes any in-progress story first, then works as many ready stories as the session budget allows. It runs in a *Slot*, and only one tick per Slot runs at a time (guarded by a `flock`). |
 | **Slot** | A git worktree dedicated to one Loop, next to the superproject checkout (`<superproject>.ralph-slot-N/`). Every tick does its git work there, never in your checkout. A machine runs Slot 1 by default and may burst to more, up to the committed `concurrency.max_slots` ([ADR-0008](docs/adr/0008-parallel-loops-slots-and-claims.md)). |
@@ -97,8 +97,11 @@ scheduler (every ~5h)
    validate .ralph.yml  (fails loud if invalid)
         │
         ▼
-   ralph --dry-run  ──► next action: resume #N | start #N | no-work | halt
+   ralph --dry-run  ──► next action: resume #N | bench #N | start #N | no-work | halt
         │
+        ├── bench #N ─► ralph --bench-story  (only with bench.verifier: agent; a
+        │               fresh Bench Agent at the bench anchor, prompts/bench.v1.md;
+        │               `pass` closes the Story as Passing), then select again
         ▼
    fresh-context Implementation Agent  (ralph --launch-agent, prompts/iterate.v1.md)
         │   implements the story test-first, runs gating
@@ -400,6 +403,11 @@ control_plane:
 evidence:
   folder: docs/evidence/{issue}/   # must contain {issue} (default)
 
+# Who runs the Bench Test Procedure of a HIL Story awaiting bench verification.
+bench:
+  verifier: human              # human (default) or agent
+  # instructions: ~/bench/instructions.md   # optional, for the Bench Agent
+
 # Who gets tagged when the circuit breaker trips (needs-human), asked to
 # arbitrate a deadlock, or asked to approve a control-plane change.
 notify:
@@ -414,6 +422,27 @@ skipped one is not green, so the Story waits In Review.
 
 `version`, `gating`, and `notify` are required; everything else has sensible
 defaults. See `.ralph.yml.sample` for the annotated original.
+
+### Letting an agent verify on the bench
+
+With `bench.verifier: agent`, a Tick verifies HIL Stories at `state:awaiting-bench`
+itself, on hardware reachable from the machine the Loop runs on
+([ADR-0012](docs/adr/0012-a-bench-agent-may-verify-hil-stories.md)). Selection returns
+`bench #N` after any Story to resume and before any Story to start, and skips a Story
+labelled `needs-human`. A Bench Agent, run by the Story's review model, checks out the
+bench anchor, runs the Bench Test Procedure and returns a Bench Report, which Ralph
+posts on the Story:
+
+- `pass` (every step passed): the Story is closed as Passing, with a comment naming the
+  model and the anchor. An Orphan Story's pull request is merged first.
+- `fail` or `needs-human`: the Story is parked on `needs-human`.
+- No valid report: nothing is recorded, and the next Tick tries again.
+
+`bench.instructions` names a file that tells the agent how to reach the bench and **what
+never to do there**. The path is absolute or starts with `~/`. The file may be untracked,
+so addresses and secrets stay out of the repository, but it must exist on every machine
+that runs a Tick: `ralph --check-config` fails without it. The agent runs commands on
+real hardware unattended, so write its limits down before you turn this on.
 
 ### Model profiles and the two roles
 
@@ -577,7 +606,7 @@ layer-by-layer implementation.
 
 ## Bench Test Procedure   ← HIL stories only
 
-1. Numbered steps a human runs on the bench to verify hardware-coupled behavior.
+1. Numbered steps a human or a Bench Agent runs on the bench to verify hardware-coupled behavior.
 
 Depends on: #12, #34      ← or `Depends on: None`
 ```
@@ -639,6 +668,7 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --respond-review STORY [CONFIG] [ROOT] [--pr PATH]` | Answer a round that requested changes: launch the assigned implementation model with the open findings, verify the answer covers every one of them and that the new head is a *descendant* of the reviewed commit (an amend or force-push is refused, nothing posted), then push the appended fixes, reply in each finding's thread, and record one consolidated machine-readable response. A finding may be **disputed** with evidence instead of obeyed; a dispute changes no code, and the same commit goes back to a fresh reviewer to withdraw or uphold the finding. |
 | `ralph --complete-afk STORY [CONFIG]` | Auto-merge a green AFK story into base (per `afk_merge`) and close its issue. |
 | `ralph --complete-hil STORY [CONFIG]` | Open a PR to base for a green HIL story and move it to `state:awaiting-bench`. Never merges or closes. |
+| `ralph --bench-story STORY [CONFIG] [ROOT]` | Verify a HIL story at `state:awaiting-bench` with a Bench Agent, where `bench.verifier` is `agent`: detach at the bench anchor, launch the story's review model on its Bench Test Procedure, validate and post the Bench Report. `pass` closes the story as Passing (an Orphan Story's pull request is merged first); any other verdict parks it on `needs-human`. Exits 12, with nothing recorded, when no valid report came back. |
 | `ralph --checkpoint STORY SUMMARY [CONFIG]` | Write a Handoff: commit + push WIP to the story branch, post a summary comment, stop. |
 | `ralph --resume STORY [CONFIG]` | Resume a checkpointed in-progress story (check out its branch, surface the latest Handoff). |
 | `ralph --record-attempt STORY REASON [CONFIG]` | Record a failed Attempt; block the story at `max_attempts`. |
@@ -656,8 +686,8 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 - After review, both types merge into the Story's own base — the base branch for
   an Orphan Story, the Feature integration branch for a Feature Story. AFK then
   closes as Passing; HIL moves to Awaiting Bench Verification without closing.
-  The open HIL issue keeps dependents ineligible until a human closes it after
-  bench verification, and a Feature is refused integration into the base branch
+  The open HIL issue keeps dependents ineligible until it is closed after
+  bench verification (by a human, or by Ralph on a Bench Agent's `pass`), and a Feature is refused integration into the base branch
   while any of its HIL Stories is still open (ADR-0006).
 - A HIL **Orphan** Story is the one exception that is not merged: nothing stands
   between it and the base branch, so it waits for the bench first.
@@ -791,16 +821,18 @@ lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML). No network
   ralph_implementation.py  Green implementation → marked PR + In Review.
   ralph_afk.py      AFK completion (auto-merge + close).
   ralph_hil.py      HIL completion (PR + awaiting-bench).
+  ralph_bench.py    Agent Bench Verification: prompt, Bench Report, outcome.
   ralph_handoff.py  Checkpoint/resume (never compacts).
   ralph_failure.py  Attempt counting + circuit breaker.
   ralph_memory.py   Nested AGENTS.md read/promotion.
-schema/          Shipped JSON-schemas (ralph.schema.json for .ralph.yml).
+schema/          Shipped JSON-schemas (ralph.schema.json for .ralph.yml, bench.schema.json
+                 for the Bench Report, …).
 prompts/         Checked-in agent prompts (iterate/handoff/failure/memory), drift-guarded by tests.
 skills/          Authoring skills shipped with the tool (ralph-story + examples,
                  ralph-backlog-audit).
 scheduler/       Sample scheduler units (systemd ralph.service + ralph.timer, the ralph@.service + ralph@.timer
                  template whose instance is the Slot, ralph.cron) — a tick every 5h.
-docs/adr/        Architecture Decision Records (0001–0011).
+docs/adr/        Architecture Decision Records (0001–0012).
 test/            Green gate: test/run.sh, unit tests, fixtures, bats.
 .github/workflows/  ai-utils' own CI (self-hosting only — not inherited by a submodule mount).
 .ralph.yml.sample  Documented sample config (a test asserts it validates).
