@@ -269,16 +269,24 @@ def agent_of(service, processes):
     return None
 
 
-def heartbeat_issues(processes):
-    """The issues whose Claims a live Tick on this machine is renewing. This is
-    how a Tick started by hand shows: no unit runs it, but its heartbeat never
-    outlives it."""
-    found = set()
-    for process in processes:
-        match = HEARTBEAT_RE.search(process["args"])
-        if match:
-            found |= {int(number) for number in match.group(1).split()[::2]}
-    return found
+def heartbeat_issues(args):
+    """The issues whose Claims a heartbeat with this command line renews."""
+    match = HEARTBEAT_RE.search(args)
+    return [int(number) for number in match.group(1).split()[::2]] if match else []
+
+
+def renews(heartbeat, claim, common):
+    """Whether this heartbeat renews this Claim, on the origin of the clone whose
+    git directory is *common*. This is how a Tick started by hand shows: no unit
+    runs it, but its heartbeat never outlives it. An issue number alone names no
+    Claim, since every repository has its own #7: the Slot must match too, and the
+    clone, or its git directory when old tooling wrote the lease."""
+    if claim["issue"] not in heartbeat["issues"] \
+            or claim["holder"].rsplit(":", 1)[1] != heartbeat["slot"]:
+        return False
+    if claim["clone"]:
+        return claim["clone"] == heartbeat["clone"]
+    return bool(common) and heartbeat["common"] == common
 
 
 def branch_issue(branch, pattern):
@@ -322,7 +330,8 @@ def _claim_rows(claims, path, observations, now):
     clones = {slot.get("clone") for slot in slots.values()} - {None}
     running = [service for service in services if health_of(service) == RUNNING
                or service["Id"] in (observations.get("active") or ())]
-    renewed = heartbeat_issues((observations.get("processes") or {}).get("list") or [])
+    common = (observations["repositories"].get(path) or {}).get("common")
+    heartbeats = (observations.get("processes") or {}).get("heartbeats") or []
     rows, attention = [], []
     for claim in claims:
         row = {"issue": claim["issue"], "holder": claim["holder"], "expiry": None,
@@ -340,7 +349,7 @@ def _claim_rows(claims, path, observations, now):
         row["orphaned"] = (
             claim["holder"].rsplit(":", 1)[0] == host
             and (claim["clone"] is None or claim["clone"] in clones)
-            and claim["issue"] not in renewed
+            and not any(renews(heartbeat, claim, common) for heartbeat in heartbeats)
             and not any(held_by(claim, host, service, slots.get(service["Id"], {}))
                         for service in running
                         if claim["clone"] or repository_of(service) == path))
@@ -443,10 +452,13 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
 
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
-    UTC; `journals`, by unit; `repositories`, by path, each with its `claims`
+    UTC; `journals`, by unit; `repositories`, by path, each with its git
+    directory (`common`), its `claims`
     (`ralph_claim.all_claims`, None when unread) and the `issues` its running
     Slots hold, by number; `slots`, by unit, each Slot's worktree `path`,
-    `branch`, `branch_issue` and `clone`; `processes`, a `list` and an `error`;
+    `branch`, `branch_issue` and `clone`; `processes`, a `list`, an `error`
+    and the Claim `heartbeats`, each with the `issues` it renews and its `slot`,
+    `clone` and `common`, None when unknown;
     `active`, the units seen running at any moment of the collection.
     An agent that has run longer than *stall_after* seconds is stalled.
     """
@@ -682,7 +694,41 @@ def _read_processes():
         if len(words) == 4 and all(re.fullmatch("[0-9]+", word) for word in words[:3]):
             found.append(dict(zip(("pid", "ppid", "elapsed"), map(int, words)),
                               args=words[3]))
-    return {"list": found, "error": error}
+    # Identified at once: a heartbeat ends with its unit of work.
+    return {"list": found, "error": error, "heartbeats": _read_heartbeats(found)}
+
+
+def _read_heartbeats(processes):
+    """The Claim heartbeats among *processes*: the issues each renews, and for
+    which Slot of which clone. Its command line does not say the latter; its
+    working directory (the Slot) and environment do. One that ended meanwhile, or
+    belongs to another user, stays unidentified."""
+    found = []
+    for process in processes:
+        issues = heartbeat_issues(process["args"])
+        if not issues:
+            continue
+        beat = {"issues": issues, "slot": None, "clone": None, "common": None}
+        found.append(beat)
+        try:
+            cwd = os.readlink("/proc/%d/cwd" % process["pid"])
+            with open("/proc/%d/environ" % process["pid"], "rb") as fh:
+                env = dict(item.split("=", 1) for item in
+                           os.fsdecode(fh.read()).split("\0") if "=" in item)
+        except OSError:
+            continue
+        beat["slot"] = ralph_slot.slot_number(env)
+        beat["common"], _ = _common_dir(cwd)
+        lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or beat["common"]
+        beat["clone"] = lock_dir and ralph_slot.read_clone_id(os.path.join(cwd, lock_dir))
+    return found
+
+
+def _common_dir(path):
+    """(the git directory shared by a clone's worktrees, None), or (None, why)."""
+    out, error = _run(["git", "rev-parse", "--git-common-dir"], cwd=path)
+    return (None, error) if error else (
+        os.path.realpath(os.path.join(path, out.rstrip("\n"))), None)
 
 
 def _quiet_fetch():
@@ -716,10 +762,9 @@ def _read_repository(path):
     found = {"name": None, "claims": None, "common": None, "worktrees": [], "error": None}
     if not os.path.isdir(path):
         return dict(found, error="%s does not exist" % path)
-    out, error = _run(["git", "rev-parse", "--git-common-dir"], cwd=path)
+    found["common"], error = _common_dir(path)
     if error:
         return dict(found, error=error)
-    found["common"] = os.path.normpath(os.path.join(path, out.rstrip("\n")))
     out, error = _run(["git", "worktree", "list", "--porcelain"], cwd=path)
     for line in (out or "").splitlines():
         key, _, value = line.partition(" ")

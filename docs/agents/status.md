@@ -53,6 +53,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   name, so a Claim from an unknown clone is left to expire. Two GOTCHAs: a Tick can start while the
   report is collected, so units are asked again after the Claims (`active`); and a Tick started by
   hand has no unit, so a Claim that a heartbeat process on this machine renews is not orphaned.
+  A heartbeat's command line has only issue numbers, which every repository reuses, so `renews`
+  also matches its Slot and clone, read from `/proc/<pid>/cwd` and `environ` (`_read_heartbeats`).
   An expired Claim is one attention item, even when it is orphaned too.
 - **Running work.** The Slot's worktree and branch come from `git worktree list`, never the
   checkout's `HEAD`. A Feature Story's Slot holds two Claims, its own and its PRD's: the branch

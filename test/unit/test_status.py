@@ -246,6 +246,10 @@ def claim(issue, holder="box:1", left=600, clone="c1", error=None):
             "clone": clone, "error": error}
 
 
+def heartbeat(*issues, slot="1", clone="c1", common="/code/app/.git"):
+    return {"issues": list(issues), "slot": slot, "clone": clone, "common": common}
+
+
 def process(pid, ppid, args, elapsed=60):
     return {"pid": pid, "ppid": ppid, "elapsed": elapsed, "args": args}
 
@@ -263,17 +267,19 @@ TREE = [process(1, 0, "/sbin/init"), process(100, 1, "bash /r/bin/ralph.sh"),
 
 class Work(unittest.TestCase):
     def build(self, services=None, claims=(), issues=None, slots=None, processes=TREE,
-              active=(), stall_after=4 * 3600, repositories=None):
+              active=(), stall_after=4 * 3600, repositories=None, heartbeats=()):
         services = services or [running()]
         return ralph_status.build_report({
             "host": "box", "monotonic": 0.0, "services": services, "journals": {},
             "timers": [timer(unit["Id"].replace(".service", ".timer")) for unit in services],
             "repositories": repositories or {"/code/app": {
-                "name": "o/app", "error": None, "claims": list(claims), "issues": issues or {}}},
+                "name": "o/app", "error": None, "common": "/code/app/.git",
+                "claims": list(claims), "issues": issues or {}}},
             "slots": slots or {unit["Id"]: {
                 "path": "/code/app.ralph-slot-1", "branch": None, "branch_issue": None,
                 "clone": "c1"} for unit in services},
-            "processes": {"list": processes, "error": None}, "active": list(active),
+            "processes": {"list": processes, "error": None, "heartbeats": list(heartbeats)},
+            "active": list(active),
         }, NOW, stall_after)
 
     def on_branch(self, issue):
@@ -384,13 +390,13 @@ class Work(unittest.TestCase):
         self.assertIn("not running", found["attention"][0]["reason"])
 
     def test_claims_that_only_look_orphaned(self):
-        beat = [process(9, 1, "python3 /r/lib/ralph_claim.py heartbeat-many .ralph.yml "
-                              "7 %s 5 %s" % ("a" * 40, "b" * 40))]
         for why, held, options in (
                 ("another machine", claim(7, "elsewhere:1"), {}),
                 ("a clone no Loop here runs in", claim(7, clone="c9"), {}),
                 ("a Tick started during collection", claim(7), {"active": ["ralph.service"]}),
-                ("a Tick started by hand", claim(5), {"processes": beat})):
+                ("a Tick started by hand", claim(5), {"heartbeats": [heartbeat(7, 5)]}),
+                ("a Tick by hand, on old tooling", claim(5, clone=None),
+                 {"heartbeats": [heartbeat(7, 5)]})):
             with self.subTest(why):
                 self.assertEqual(self.build([service()], claims=[held], **options)
                                  ["attention"], [])
@@ -402,6 +408,27 @@ class Work(unittest.TestCase):
             [service(), running("b.service", "/code/b")], repositories=repositories,
             slots={"ralph.service": {"clone": "c1"}, "b.service": {"clone": "c2"}})
         self.assertEqual(kinds(found), ["orphaned-claim"] * 2)
+
+    def test_a_heartbeat_covers_only_the_orphan_it_renews(self):
+        """Issue numbers belong to a repository: #7 of another one is another Claim."""
+        repositories = {
+            "/code/app": {"common": "/code/app/.git", "claims": [claim(7), claim(8, clone=None)]},
+            "/code/b": {"common": "/code/b/.git", "claims": [claim(7, clone="c2"),
+                                                             claim(8, clone=None)]}}
+        found = self.build(
+            [service(), service("b.service", "/code/b")], repositories=repositories,
+            slots={"ralph.service": {"clone": "c1"}, "b.service": {"clone": "c2"}},
+            heartbeats=[heartbeat(7, 8, clone="c2", common="/code/b/.git")])
+        self.assertEqual([(item["kind"], item["loop"]) for item in found["attention"]],
+                         [("orphaned-claim", "/code/app")] * 2)
+
+    def test_a_heartbeat_of_another_slot_or_an_unknown_one_covers_no_orphan(self):
+        for beat in (heartbeat(7, slot="2"), heartbeat(6),
+                     heartbeat(7, slot=None, clone=None, common=None)):
+            for held in (claim(7), claim(7, clone=None)):
+                with self.subTest(beat=beat, held=held):
+                    found = self.build([service()], claims=[held], heartbeats=[beat])
+                    self.assertEqual(kinds(found), ["orphaned-claim"])
 
     def test_an_unreadable_lease_is_a_row_and_a_wild_expiry_is_no_crash(self):
         found = self.build(claims=[claim(7, left=1e300),
@@ -685,6 +712,24 @@ class Command(unittest.TestCase):
                           (13, False, False, True)])
         self.assertEqual([(item["kind"], item["loop"]) for item in document["attention"]],
                          [("orphaned-claim", self.other), ("expired-claim", self.other)])
+
+    def test_a_heartbeat_covers_the_claim_of_its_own_repository_only(self):
+        """Both Loops idle, both with a live Claim on #7; a Tick started by hand in
+        `app` renews its own."""
+        self.healthy()
+        for repo in (self.app, self.other):
+            self.claim(repo, 7, socket.gethostname() + ":1", clone=ralph_slot.clone_id(repo, {}))
+        orphaned = lambda: [item["loop"] for item in json.loads(
+            self.status("--json").stdout)["attention"] if item["kind"] == "orphaned-claim"]
+        self.assertEqual(orphaned(), [self.app, self.other])
+        env = {key: value for key, value in os.environ.items() if key != "RALPH_LOCK_DIR"}
+        beat = subprocess.Popen(["sleep", "300"], cwd=self.app, env=dict(env, RALPH_SLOT="1"))
+        self.addCleanup(beat.wait)
+        self.addCleanup(beat.kill)
+        self.world["processes"] = [[
+            beat.pid, 1, 60, "python3 /r/lib/ralph_claim.py heartbeat-many .ralph.yml 7 "
+            + "a" * 40]]
+        self.assertEqual(orphaned(), [self.other])
 
     def test_stall_after_sets_the_threshold(self):
         self.working()
