@@ -1,0 +1,96 @@
+"""Agent Bench Verification through the real Tick (#185, ADR-0012)."""
+import tempfile
+import unittest
+
+import harness
+import ralph_bench
+
+FEATURE = {"number": 10, "title": "The salutations Feature", "labels": ["prd"],
+           "body": "## Problem\nNo salutations.\n\nDepends on: None\n"}
+# Keeps the Feature open, so the test is about the Story and not integration.
+SIBLING = {"number": 2, "title": "Add the farewell",
+           "labels": ["type:afk", "prio:2", "state:ready", "needs-human"],
+           "body": "## Acceptance Criteria\n- [ ] it exists\n\nParent: #10\nDepends on: None\n"}
+
+
+def world_spec(**over):
+    spec = harness.load("hil_bench_agent_passes")
+    spec.update(over)
+    return spec
+
+
+class BenchAgent(unittest.TestCase):
+    def run_world(self, spec):
+        result = harness.run_scenario(spec, keep=True)
+        self.addCleanup(result.world.cleanup)
+        self.state = result.world.state()
+        self.story = self.state["issues"]["1"]
+        self.bodies = [c["body"] for c in self.story["comments"]]
+        self.agents = [c for c in result.world.calls() if c["tool"] not in ("gh", "git")]
+        return result
+
+    def bench_runs(self):
+        return [c for c in self.agents if c["phase"] == "bench"]
+
+    def assert_passed_at(self, anchor):
+        """One report, then one closing comment naming the model and the anchor."""
+        (report,) = [b for b in self.bodies if b.startswith("<!-- ralph-bench-report:v1")]
+        self.assertTrue(report.startswith(ralph_bench.REPORT_MARKER_TEMPLATE % anchor))
+        self.assertIn("Observed step 2.", report)
+        (closing,) = [b for b in self.bodies if b.startswith("Bench-verified")]
+        self.assertIn("codex-scenario", closing)
+        self.assertIn(anchor, closing)
+        self.assertEqual(self.story["state"], "CLOSED")
+
+    def test_the_review_model_runs_the_procedure_at_the_anchor(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as instructions:
+            instructions.write("Serial port: /dev/ttyBENCH0. Never open relay 3.\n")
+            instructions.flush()
+            spec = world_spec()
+            spec["config"]["bench"]["instructions"] = instructions.name
+            self.run_world(spec)
+        (run,) = self.bench_runs()
+        (pull,) = self.state["pulls"].values()
+        self.assertEqual((run["tool"], run["model"]), ("codex", "codex-scenario"))
+        # The scripted agent reports the commit it finds checked out, and Ralph
+        # refuses a report about any commit but the anchor.
+        self.assertEqual(run["head"], pull["mergedHeadOid"])
+        self.assertIn("1. Flash the board.\n2. Read the greeting on the serial port.",
+                      run["prompt"])
+        self.assertIn("Serial port: /dev/ttyBENCH0. Never open relay 3.", run["prompt"])
+        self.assertEqual(pull["state"], "MERGED")
+        self.assert_passed_at(run["head"])
+
+    def test_a_feature_story_is_verified_at_its_merge_and_closed(self):
+        spec = world_spec()
+        story = spec["github"]["issues"][0]
+        story["body"] = story["body"].replace("Parent: None", "Parent: #10")
+        spec["github"]["issues"] += [dict(FEATURE), dict(SIBLING)]
+        self.run_world(spec)
+        (run,) = self.bench_runs()
+        self.assert_passed_at(run["head"])
+
+    def test_an_invalid_report_records_nothing_and_is_retried(self):
+        spec = world_spec(expect={"1": "awaiting-bench"}, ticks=3)
+        spec["agents"]["bench"] = "invalid-output"
+        spec["steps"] = [{"slot": "1", "action": "tick"}] * 3
+        self.run_world(spec)
+        self.assertGreaterEqual(len(self.bench_runs()), 2)
+        self.assertFalse([b for b in self.bodies if "ralph-bench-report" in b])
+        self.assertNotIn("needs-human", self.story["labels"])
+        self.assertFalse([label for label in self.story["labels"] if "attempt" in label])
+
+    def test_a_human_verified_project_launches_nothing(self):
+        for bench in ({"verifier": "human"}, None):
+            with self.subTest(bench):
+                spec = world_spec(expect={"1": "awaiting-bench"}, ticks=2)
+                spec["config"].pop("bench")
+                if bench:
+                    spec["config"]["bench"] = bench
+                spec["steps"] = [{"slot": "1", "action": "tick"}] * 2
+                self.run_world(spec)
+                self.assertEqual(self.bench_runs(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,8 +35,10 @@ BENCH_PROMPT = os.path.join(REPO_ROOT, "prompts", "bench.v1.md")
 
 PROCEDURE_HEADING = "Bench Test Procedure"
 REPORT_MARKER_TEMPLATE = "<!-- ralph-bench-report:v1 anchor=%s -->"
+# The record is the *last* json fence and closes the comment: the evidence above
+# it is raw bench output, which may hold a json fence of its own.
 _REPORT = re.compile(r"\A<!-- ralph-bench-report:v1 anchor=([0-9a-f]{40}) -->"
-                     r".*?\n```json\n(.*?)\n```", re.S)
+                     r".*\n```json\n(.*?)\n```\s*</details>\s*\Z", re.S)
 _ANCHOR = re.compile(r"\ABench anchor: ([0-9a-f]{40})\b")
 _PULL_REF = re.compile(r"\brefs/pull/(\d+)/head\b")
 
