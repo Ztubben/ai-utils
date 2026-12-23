@@ -24,6 +24,7 @@ its own backlog (ADR-0001 amendment). Either way, Ralph integrates only into its
 - [Configuration (`.ralph.yml`)](#configuration-ralphyml)
 - [Authoring the backlog](#authoring-the-backlog)
 - [The `ralph` CLI](#the-ralph-cli)
+- [Comparing model pairings](#comparing-model-pairings)
 - [Failure handling](#failure-handling)
 - [Memory & learnings](#memory--learnings)
 - [Self-hosting: ai-utils' own deployment](#self-hosting-ai-utils-own-deployment)
@@ -662,6 +663,8 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --check-breaker [BACKLOG] [CONFIG]` | Trip the circuit breaker (apply `needs-human`, tag the handle) if enough stories are blocked. |
 | `ralph --read-learnings DIR [ROOT]` | Print the nested `AGENTS.md` learnings to read at story start (nearest-first). |
 | `ralph --learn-target PATH [ROOT]` | Print the nearest `AGENTS.md` to promote a learning to. |
+| `ralph --replay CASE... --pairing IMPL:REVIEW [--out DIR] [--max-iterations N]` | Work historical Stories again to compare model pairings. Opt-in, and never touches the live backlog; it does launch real models. `--review-only --patch reviewed\|PATCH_DIR --review KEY` has each reviewer judge the same patch, and `--check-cases` proves the cases' checks without a model. See [Comparing model pairings](#comparing-model-pairings). |
+| `ralph --replay-report RUN_DIR` | Score and print a replay's report again, after an interruption or after a human confirmed more findings. |
 
 **Implementation-green is symmetric; final completion is asymmetric:**
 
@@ -679,8 +682,62 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 
 The Python logic in `lib/` is pure (returns result objects; no I/O side effects),
 and side-effecting commands use a **plan → run** split: a pure planner emits the
-git/gh commands as argv lists (unit-tested), and a thin runner executes them
-fail-fast. No plan ever commits on `main` itself; `main` may be the base.
+git/gh commands as argv lists (unit-tested), and a thin runner in the same module
+executes them fail-fast. `ralph --capture` and `ralph --replay` are runners too: they
+read or launch as they go, and keep their scoring and rendering in pure functions. No plan ever commits on `main` itself; `main` may be the base.
+
+## Comparing model pairings
+
+`ralph --replay` works historical Stories again with the Model Profiles you name and
+reports how each pairing did. It is a measurement you start by hand: it launches real
+models and spends real usage, and no Tick ever runs it. Run it from the repository the
+cases belong to. In ai-utils, the shipped cases are Stories 173, 190 and 194.
+
+Compare alternating Opus and Sol, Sol with Opus reviewing, and Sol with Astra reviewing
+(the names are profile keys from `.ralph.yml`):
+
+```sh
+ralph --replay 173 190 194 --out ~/replays/pairings \
+  --pairing alternate:claude-opus:codex-sol \
+  --pairing codex-sol:claude-opus \
+  --pairing codex-sol:codex-astra
+```
+
+`alternate:A:B` swaps the roles from one case to the next in the order you name them. It
+does not read or advance the live alternation.
+
+Each replay saves the patch it implemented, before review. Give one saved patch to both
+reviewers to compare their findings directly (here `run-2`, Story 173 implemented by Sol):
+
+```sh
+ralph --replay 173 --review-only --patch ~/replays/pairings/patches/run-2 \
+  --review claude-opus --review codex-astra
+```
+
+`--patch reviewed` uses the historical patch pinned in the case instead. Its confirmed
+findings are known, so the report says at once which reviewer caught them.
+
+The report (`report.md` in the run directory) shows, per run, the independent checks met
+before and after review, the confirmed findings caught and missed, the rework rounds and
+the token usage each provider reported. How to read it:
+
+- A run that was exhausted, interrupted or otherwise cut short stays in the table with
+  its status. Do not read it as a good or a bad result.
+- `unavailable` usage means the provider reported nothing, never zero. Token counts are
+  not subscription credits, which no provider reports.
+- Findings are matched to confirmed ones by path and wording. Judge the unconfirmed ones
+  yourself, add those that hold to `confirmed_findings` in the patch's `patch.json`
+  (`id`, `claim`, `match`), then run `ralph --replay-report RUN_DIR`.
+- A few Stories, each run once, show large differences only.
+
+**Isolation has a limit.** Every checkout is a new repository outside your clone, with no
+remote and without the later solution in its history, and the agents get no GitHub
+credential, SSH agent, Slot or Claim. They still run as you, on your machine: this is not a
+sandbox, and only the prompt tells an agent not to look for the solution elsewhere on disk.
+
+To add a case, write `replay/cases/<story>.yml` (see `schema/replay-case.schema.json`) and
+prove it without a model: `ralph --replay <story> --check-cases` requires every check to
+fail at the base and pass at the commit that solved the Story.
 
 ## Failure handling
 
@@ -797,7 +854,7 @@ ai-utils setting — every target repository gets it.
 bin/
   ralph          Bash CLI entrypoint — dispatches subcommands to lib/.
   ralph.sh       The unattended tick: Slot + flock → validate → ceiling → select → iterate → complete.
-lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML). No network, no side effects.
+lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML), plus the runners of side-effecting commands.
   ralph_config.py   .ralph.yml validation + default application.
   ralph_story.py    Canonical story-format checker + label normalization.
   ralph_select.py   Selection engine: normalize → select_next → Action.
@@ -809,7 +866,9 @@ lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML). No network
   ralph_handoff.py  Checkpoint/resume (never compacts).
   ralph_failure.py  Attempt counting + circuit breaker.
   ralph_memory.py   Nested AGENTS.md read/promotion.
+  ralph_replay.py   Historical Stories replayed to compare model pairings.
 schema/          Shipped JSON-schemas (ralph.schema.json for .ralph.yml).
+replay/cases/    Replay Cases: ai-utils' own historical Stories, pinned and scored.
 prompts/         Checked-in agent prompts (iterate/handoff/failure/memory/review/respond/conflict), drift-guarded by tests.
 skills/          Authoring skills shipped with the tool (ralph-story + examples,
                  ralph-backlog-audit).

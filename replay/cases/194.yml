@@ -1,0 +1,142 @@
+version: 1
+story:
+  number: 194
+  title: Story criteria never wait on the pull request, and its Evidence shows up there
+  body: |+
+    ## What to build
+
+    A story's Implementation Agent can tick every acceptance criterion it owns before any pull request exists, and the evidence a human wants to see (screenshots, captured output) still shows up on the story's pull request without anyone attaching it.
+
+    Today, criteria such as "screenshots attached to the PR" or "linked in the PR" are a dead end for an AFK story. The agent may not open the PR, the orchestrator opens it only after the done-signal, and the done-signal needs every AFK box ticked. So the agent parks the story on `needs-human` and waits for a human to do what the loop should have done. This happened on golf_practice#45, and four more golf_practice stories (#47, #59, #60, #62) were written the same way.
+
+    Close the gap at all three levels in one slice:
+
+    1. **Authoring rule.** A criterion the agent must tick is checkable from the story branch alone: a test, a gating step or a committed file. "In the PR" wording is allowed only for things a human does, which for a HIL story belong in its Bench Test Procedure. The `ralph-story` skill states the rule, with a do/don't example (`attached to the PR` → `committed under the Evidence folder`).
+    2. **Lint.** `ralph --lint-story` rejects an AFK story with a criterion that depends on the pull request (attach, attached, "in the PR", "to the PR", "linked in the PR", "PR body/description"). On a HIL story it warns, unless the wording is inside the Bench Test Procedure. `ralph-backlog-audit` reports these through the lint it already reuses.
+    3. **Evidence on the PR.** A story's evidence is committed to its branch under an Evidence folder whose pattern is configurable in `.ralph.yml` (default `docs/evidence/{issue}/`). The iteration prompt tells the agent to put screenshots and captured output there and to tick evidence criteria once the files are committed. When the orchestrator opens the story PR, the body gets an Evidence section that shows each image inline and links every other file, pinned to the head commit so it renders in a private repository. If the folder is missing or empty, the section is left out. The Review Agent prompt tells the reviewer to open the evidence files when a criterion refers to them.
+
+    Evidence stays committed for now, and squash merges keep it in history. Moving it out of git (a gitignored folder uploaded by the orchestrator, or CI artifacts) is a separate decision.
+
+    Add `Evidence` and `Evidence folder` to `CONTEXT.md`.
+
+    ## Acceptance Criteria
+
+    - [ ] `ralph --lint-story` fails an AFK story whose criterion says screenshots are "attached to the PR", and one that says a run is "linked in the PR", naming the offending criterion
+    - [ ] `ralph --lint-story` passes the same AFK story once the criterion says the files are committed under the Evidence folder
+    - [ ] `ralph --lint-story` warns, without failing, on a HIL story with PR-dependent wording outside its Bench Test Procedure, and is silent when the wording is inside it
+    - [ ] The `ralph-story` skill states the branch-checkable rule with a do/don't example, and its shipped examples pass the new lint
+    - [ ] `.ralph.yml` accepts an Evidence folder pattern, and the default is `docs/evidence/{issue}/`
+    - [ ] A story PR created with a non-empty Evidence folder has an Evidence section that renders each image inline and links every other file at the head commit; with no folder there is no section (unit test on the PR body builder)
+    - [ ] The iteration prompt and the Review Agent prompt cover the Evidence folder, and the prompt drift guard passes
+    - [ ] A scenario replays the golf_practice#45 failure: an AFK story whose only open criterion is committed screenshots reaches the done-signal and a PR with an Evidence section, without being parked
+    - [ ] `CONTEXT.md` defines Evidence and Evidence folder
+    - [ ] Tests pass
+
+    Parent: None
+    Depends on: None
+
+base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
+reference: 3d282088c8671c6f2dad27ad6e2a32ce0945dde6
+# Scored through the CLI and whole Ticks. One name is still assumed: that the
+# iteration prompt names the default folder, `docs/evidence`, which the Story
+# gives. The scripted agent commits nothing there when it does not.
+checks:
+- name: the lint refuses AFK criteria that wait on the pull request
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    for text in ("Screenshots are attached to the PR", "A green run is linked in the PR"):
+        code, output = lint(text)
+        assert code != 0 and text in output, (text, code, output)
+    code, output = lint("Screenshots are committed under the Evidence folder")
+    assert code == 0, output
+    PY
+- name: the lint only warns on a HIL Story, and not about its bench procedure
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    text = "A photo is attached to the PR"
+    code, output = lint(text, "hil")
+    assert code == 0 and text in output, (code, output)
+    code, output = lint("Logic is tested", "hil", "1. " + text)
+    assert code == 0 and text not in output, (code, output)
+    PY
+- name: the lint accepts criteria that attach something else
+  run: |
+    python3 - <<'PY'
+    import json, subprocess
+    def lint(criterion, kind="afk", bench="1. Look at it."):
+        body = "## Acceptance Criteria\n\n- [ ] Tests pass\n- [ ] %s\n" % criterion
+        if kind == "hil":
+            body += "\n## Bench Test Procedure\n\n%s\n" % bench
+        body += "\nParent: None\nDepends on: None\n"
+        story = {"number": 45, "title": "t", "body": body,
+                 "labels": ["state:ready", "type:" + kind]}
+        done = subprocess.run(["bin/ralph", "--lint-story", "-"], text=True,
+                              input=json.dumps(story), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        return done.returncode, done.stdout
+    # Met at the base too on its own, so it counts only together with the rule.
+    assert lint("Screenshots are attached to the PR")[0] != 0
+    for text in ("The click handler is attached to the canvas",
+                 "The parser returns an error when no debugger is attached"):
+        code, output = lint(text)
+        assert code == 0, output
+    PY
+- name: committed screenshots reach the pull request and no human is asked
+  files:
+  - test/scenarios/fakes/agent
+  - test/scenarios/fakes/gh
+  - test/scenarios/harness.py
+  - test/scenarios/worlds/evidence_reaches_the_pull_request.json
+  run: |
+    sed -i 's|"\*\*Evidence folder\*\*" not in|"docs/evidence" not in|' test/scenarios/fakes/agent
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import re
+    import harness
+    result = harness.run_scenario(
+        harness.load("evidence_reaches_the_pull_request"), keep=True)
+    try:
+        (pr,) = result.world.state()["pulls"].values()
+        section = re.split(r"\n#+ Evidence\b", pr["body"])
+        assert len(section) == 2, pr["body"]
+        assert re.search(r"(!\[|<img)[^\n]*greeting\.png", section[1]), pr["body"]
+        assert re.search(r"\]\([^)\n]*run\.txt", section[1]), pr["body"]
+        assert pr["mergedHeadOid"] in section[1], pr["body"]
+    finally:
+        result.world.cleanup()
+    PY
+reviewed:
+  head: 721dbb450a20567b825e4e0d04e4d234b8a9f99e
+  confirmed_findings:
+  - id: F-1
+    category: defect
+    claim: The lint rejects branch-checkable AFK criteria that use “attached” without referring
+      to a pull request or Evidence.
+    path: lib/ralph_story.py
+    match:
+    - 'attach'
+    - 'lint|reject|refus|error|flag|match'
+    - 'debugger|handler|listener|without (?:any )?(?:mention|refer|a pull|a PR)|unrelated|ordinary|legitimate|branch-checkable|false positive|any (?:use|criterion|occurrence)|bare'

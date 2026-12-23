@@ -52,6 +52,8 @@
 #   ralph --needs-freshness ISSUE# [BACKLOG]  Print yes/no: does this Feature story need a base merge?
 #   ralph --read-learnings DIR [ROOT]  Print the nested AGENTS.md learnings to read at story start.
 #   ralph --learn-target PATH [ROOT]   Print the nearest AGENTS.md to promote a learning to.
+#   ralph --replay CASE... ...    Replay historical Stories to compare model pairings (opt-in, never live).
+#   ralph --replay-report RUN_DIR  Score and render a replay's report again.
 set -euo pipefail
 
 RALPH_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -118,6 +120,12 @@ usage: ralph --init [CONFIG]
        ralph --read-learnings DIR [ROOT]
        ralph --learn-target PATH [ROOT]
        ralph --capture STORY [--out DIR] [--redact]
+       ralph --replay CASE... --pairing IMPL:REVIEW|alternate:A:B [--pairing ...]
+             [--out DIR] [--config PATH] [--max-iterations N]
+       ralph --replay CASE... --review-only --patch reviewed|PATCH_DIR --review KEY
+             [--review KEY] [--out DIR] [--config PATH]
+       ralph --replay CASE... --check-cases
+       ralph --replay-report RUN_DIR
 
   Exit codes are per subcommand, documented with each below. One is shared: when
   RALPH_SLOT names a Slot -- as it does inside a tick, and for the agent it
@@ -386,6 +394,21 @@ usage: ralph --init [CONFIG]
                           --redact keeps only what the Loop parses (markers,
                           records' structural fields, finding headings) and
                           drops prose, for a private repository's incident.
+  --replay CASE...        Work historical Stories again to compare model pairings.
+                          CASE is a Replay Case file, or a Story number under
+                          replay/cases. Runs real models, in throwaway checkouts
+                          without a remote or a GitHub credential; the backlog,
+                          model assignments and the scheduler are never touched.
+                          --review-only gives each --review profile the same
+                          evidence for one patch: the case's reviewed head, or a
+                          patch directory an earlier replay saved. --check-cases
+                          launches no model: it proves each check fails at the
+                          base and passes at the reference. Writes the run
+                          directory --out (default: a new temporary one) and
+                          prints its report. Exits 0 when every run completed, 1
+                          when one did not, 2 on a refusal.
+  --replay-report RUN_DIR Score and render a run directory's report again, after
+                          an interruption or an edited confirmed_findings.
   --review-round STORY    Run one Negotiation Round for a Story In Review.
        [CONFIG] [ROOT]    Finds the Story's open, Ralph-managed pull request
        [--pr PATH]        (marker + "Refs #N"; pass --pr to supply it as JSON
@@ -817,6 +840,14 @@ dispatch() {
     --capture)
       shift
       exec python3 "$RALPH_HOME/lib/ralph_capture.py" "$@"
+      ;;
+    --replay)
+      shift
+      exec python3 "$RALPH_HOME/lib/ralph_replay.py" replay "$@"
+      ;;
+    --replay-report)
+      shift
+      exec python3 "$RALPH_HOME/lib/ralph_replay.py" report "$@"
       ;;
     --review-round)
       shift
