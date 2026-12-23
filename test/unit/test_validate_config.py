@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIB_DIR = os.path.join(REPO_ROOT, "lib")
@@ -37,6 +38,52 @@ class ImportCost(unittest.TestCase):
              "sys.exit('jsonschema' in sys.modules)"],
             cwd=LIB_DIR, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class BenchSection(unittest.TestCase):
+    """#185: `bench` opts a project into Agent Bench Verification."""
+
+    def check(self, bench):
+        with open(valid("minimal.yml")) as fh:
+            text = fh.read() + "\nbench:\n" + bench
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, ".ralph.yml")
+            with open(path, "w") as fh:
+                fh.write(text)
+            return (ralph_config.load_and_validate(path),
+                    ralph_config.bench_verifier(path))
+
+    def test_the_verifier_defaults_to_human(self):
+        result = ralph_config.load_and_validate(valid("minimal.yml"))
+        self.assertEqual(result.config["bench"], {"verifier": "human"})
+        self.assertEqual(ralph_config.bench_verifier(valid("minimal.yml")), "human")
+        self.assertEqual(ralph_config.bench_verifier("/no/such/file"), "human")
+
+    def test_agent_is_accepted_with_an_instructions_file(self):
+        with tempfile.NamedTemporaryFile() as fh:
+            result, verifier = self.check(
+                "  verifier: agent\n  instructions: %s\n" % fh.name)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(verifier, "agent")
+        self.assertIn("bench verifier: agent", result.summary())
+
+    def test_a_home_relative_instructions_file_is_expanded(self):
+        with tempfile.TemporaryDirectory() as home:
+            open(os.path.join(home, "bench.md"), "w").close()
+            with unittest.mock.patch.dict(os.environ, HOME=home):
+                result, _ = self.check("  instructions: ~/bench.md\n")
+        self.assertTrue(result.ok, result.errors)
+
+    def test_other_values_are_rejected_by_field(self):
+        for bench, field in (("  verifier: robot\n", "bench/verifier"),
+                             ("  tester: agent\n", "bench/tester"),
+                             ("  instructions: docs/bench.md\n", "bench/instructions"),
+                             ("  instructions: /no/such/file.md\n",
+                              "bench/instructions: file not found")):
+            with self.subTest(bench=bench):
+                result, _ = self.check(bench)
+                self.assertFalse(result.ok)
+                self.assertTrue(result.errors[0].startswith(field), result.errors)
 
 
 class ValidConfigTests(unittest.TestCase):

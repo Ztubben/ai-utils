@@ -34,6 +34,9 @@ Rules (ADR-0002, CONTEXT.md):
   - Claims (ADR-0008): a Story another holder claims is skipped, and so is
     every Story of a Feature whose PRD another holder claims (one Slot per
     Feature, #141); selection goes on with the rest of the backlog.
+  - Agent Bench Verification (ADR-0012): where `bench.verifier` is `agent`, a
+    HIL story at `state:awaiting-bench` is work for a Bench Agent, after any
+    resume and before any start: once verified it unblocks its dependants.
   - `needs-human` on a `state:blocked` story is the circuit breaker's mark:
     the loop halts. On any other story it parks that story alone (#114): it is
     waiting on a human, so it is neither resumed nor started, and selection
@@ -45,11 +48,13 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ralph_config  # noqa: E402
 import ralph_story  # noqa: E402
 
 NEEDS_HUMAN_LABEL = "needs-human"
 
 RESUME = "resume"
+BENCH = "bench"
 START = "start"
 NO_WORK = "no-work"
 HALT = "halt"
@@ -181,8 +186,11 @@ def breaker_tripped(story):
     return bool(story.get("needs_human")) and story.get("state") == "blocked"
 
 
-def select_next(stories, claimed=()):
-    """Pure selection over a normalized story list. Returns an Action."""
+def select_next(stories, claimed=(), bench=False):
+    """Pure selection over a normalized story list. Returns an Action.
+
+    *bench* is whether the project lets a Bench Agent verify HIL stories.
+    """
     open_stories = [s for s in stories if not s.get("closed")]
 
     if any(breaker_tripped(s) for s in open_stories):
@@ -206,6 +214,13 @@ def select_next(stories, claimed=()):
     if active:
         return Action(RESUME, sorted(active, key=_order_key)[0])
 
+    if bench:
+        awaiting = [s for s in open_stories
+                    if s["state"] == "awaiting-bench" and s["type"] == "hil"
+                    and not s["is_blocker"]]
+        if awaiting:
+            return Action(BENCH, sorted(awaiting, key=_order_key)[0])
+
     by_number = {s["number"]: s for s in stories if s["number"] is not None}
     ready = [s for s in open_stories
              if s["state"] == "ready" and not s["is_blocker"]
@@ -216,9 +231,9 @@ def select_next(stories, claimed=()):
     return Action(NO_WORK, reason="no eligible ready or active stories")
 
 
-def next_action(raw_issues, claimed=()):
+def next_action(raw_issues, claimed=(), bench=False):
     """Convenience: normalize a raw gh backlog then select the next action."""
-    return select_next(normalize(raw_issues), claimed=claimed)
+    return select_next(normalize(raw_issues), claimed=claimed, bench=bench)
 
 
 def ready_features(raw_issues):
@@ -353,7 +368,10 @@ def main(argv):
         print("yes" if needs_freshness_merge(target, stories) else "no")
         return 0
 
-    action = next_action(raw, claimed=claimed)
+    config_path = os.environ.get("RALPH_CONFIG") or ".ralph.yml"
+    action = next_action(
+        raw, claimed=claimed,
+        bench=ralph_config.bench_verifier(config_path) == "agent")
     if action.number is not None:
         print("%s #%s" % (action.kind, action.number))
     else:

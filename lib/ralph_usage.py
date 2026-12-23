@@ -43,6 +43,7 @@ RESPONSE = "response"
 ARBITRATION = "arbitration"
 REPAIR = "repair"
 CONFLICT = "conflict"
+BENCH = "bench"
 
 # Which provider keys make up each normalized category.  A dotted path reads a
 # nested object.  Several keys are summed; one missing key makes the whole

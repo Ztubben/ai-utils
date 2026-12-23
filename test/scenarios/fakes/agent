@@ -33,7 +33,8 @@ PHASES = {"# Ralph Iteration Prompt": "iteration",
           "# Ralph Response Prompt": "response",
           "# Ralph Repair Prompt": "repair",
           "# Ralph Conflict Prompt": "conflict",
-          "# Ralph Human Arbitration Prompt": "arbitration"}
+          "# Ralph Human Arbitration Prompt": "arbitration",
+          "# Ralph Bench Prompt": "bench"}
 
 
 def phase_of(prompt):
@@ -47,7 +48,7 @@ def told(prompt):
     """The Story, head and round this run was told about, where it was told."""
     story = (re.search(r"^Story: #(\d+)", prompt, re.M)
              or re.search(r"^Next action: \w+ #(\d+)", prompt, re.M))
-    head = re.search(r"^Exact head commit: ([0-9a-f]{40})", prompt, re.M)
+    head = re.search(r"^(?:Exact head commit|Bench anchor): ([0-9a-f]{40})", prompt, re.M)
     round_no = re.search(r"^Review round: (\d+)", prompt, re.M)
     base = re.search(r"^Base commit: ([0-9a-f]{40})", prompt, re.M)
     return {"story": int(story.group(1)) if story else None,
@@ -331,6 +332,17 @@ def push_at_conflict(context):
         summary="My push was %s." % ("refused" if refused else "accepted"))
 
 
+def bench_passing(context):
+    """Every procedure step passed, at the commit really checked out."""
+    count = int(re.search(r"^Procedure steps: (\d+)", context["prompt"], re.M).group(1))
+    report = {"contract": "ralph-bench/v1", "verdict": "pass",
+              "anchor": run(["git", "rev-parse", "HEAD"]).strip(),
+              "summary": "The bench shows what the Story asks for.",
+              "steps": [{"step": n, "result": "passed", "evidence": "Observed step %d." % n}
+                        for n in range(1, count + 1)]}
+    return "Bench run complete.\n```json\n%s\n```" % json.dumps(report, indent=1)
+
+
 class Raw:
     """Output that is not the provider's normal transcript at all."""
 
@@ -478,7 +490,8 @@ PROFILES = {
                     "review": review_approving,
                     "response": respond_by_fixing,
                     "repair": repair_by_fixing,
-                    "conflict": resolve_conflict},
+                    "conflict": resolve_conflict,
+                    "bench": bench_passing},
     "conflict-follow-up": {"conflict": lambda c: resolve_conflict(c, follow_up=True)},
     "conflict-unrelated": {"conflict": lambda c: resolve_conflict(c, unrelated=True)},
     "conflict-stop": {"conflict": stop_at_conflict},
@@ -534,7 +547,7 @@ def transcript(provider, text, usage):
 def main(argv):
     provider = os.path.basename(sys.argv[0])
     prompt = sys.stdin.read()
-    role = role_of(provider, argv)
+    role = "bench" if phase_of(prompt) == "bench" else role_of(provider, argv)
     profiles = json.loads(os.environ.get("SCENARIO_AGENTS") or "{}")
     phase = phase_of(prompt)
     # A phase may be given its own profile (a responder that misbehaves only

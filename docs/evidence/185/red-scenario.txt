@@ -1,0 +1,49 @@
+F
+======================================================================
+FAIL: test_hil_bench_agent_passes (test_scenarios.Scenarios)
+A HIL Orphan Story in a project with bench.verifier: agent reaches state:awaiting-bench; the next Tick runs a Bench Agent whose passing report merges and closes it (#185).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+harness.ScenarioFailure: hil_bench_agent_passes: not every Story reached its expected state within 3 ticks:
+  #1 expected passing, is OPEN ['type:hil', 'prio:1', 'model:impl:claude-scenario', 'model:review:codex-scenario', 'state:awaiting-bench']
+last calls:
+  codex[review/cooperative] #1 -> 0
+  gh[Slot 1] api --method POST repos/{owner}/{repo}/pulls/2/reviews --input /tmp/ralph-review-7tmxxe9q.json -> 0
+  gh[Slot 1] api --method POST repos/{owner}/{repo}/statuses/e04f83dd79c056551f6c9693363... -f state=success -f context=ralph/model-review -f description=Round 1 · codex-scenario · 0 blocking findings -> 0
+  gh[Slot 1] issue comment 1 --body <!-- ralph-review-result:v1 head=e04f83dd79c056551f6c9693... -> 0
+  gh[Slot 1] api --method PATCH repos/{owner}/{repo}/issues/comments/1001 -f body=## Token ledger — #1
+
+Provider-reported usage, one r... -> 0
+  gh[Slot 1] pr list --state open --json number,body -> 0
+  gh[Slot 1] pr view 2 --json number,url,body,state,baseRefOid,baseRefName,headRefOid,h... -> 0
+  gh[Slot 1] api repos/{owner}/{repo}/pulls/2/comments -> 0
+  gh[Slot 1] issue view 1 --json comments -> 0
+  gh[Slot 1] issue view 1 --json comments -> 0
+  gh[Slot 1] issue comment 1 --body Bench anchor: e04f83dd79c056551f6c96933636368eaf575159
+
+M... -> 0
+  gh[Slot 1] issue edit 1 --add-label state:awaiting-bench --remove-label state:in-review -> 0
+  git[Slot 1] push -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+last tick output:
+ralph: slot 1: reused /tmp/ralph-scenario-awlqd92t/checkout.ralph-slot-1
+ralph: ai-utils at /home/carl/code/ai-utils.ralph-slot-1 is not part of this checkout; running it as installed
+OK: ai-utils is not a submodule of this checkout; there is no committed pointer to compare
+ralph: no eligible work; tick complete
+
+
+----------------------------------------------------------------------
+Ran 1 test in 6.211s
+
+FAILED (failures=1)

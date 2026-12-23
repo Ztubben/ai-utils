@@ -79,7 +79,7 @@ adds a test; no harness code is needed.
   request is created, before CI can start (`test_base_update.py`).
 - `agents` names a behaviour profile per **role** (`implementation`, `review`)
   or per **phase** (`iteration`, `review`, `response`, `repair`, `arbitration`,
-  `conflict`); a phase
+  `conflict`, `bench`); a phase
   entry wins, so a Story can iterate cooperatively and then answer a review
   badly. `agents.stories` gives one Story its own profiles the same way
   (`{"stories": {"1": {"iteration": "needs-human"}}}`), so a world can mix a
@@ -190,7 +190,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 
 | Profile | Behaviour |
 |---|---|
-| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides; repairs a red check with a commit. |
+| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides; repairs a red check with a commit; passes every step of a Bench Test Procedure, at the commit it finds checked out. Without a `bench` entry in `agents`, a Bench Agent is cooperative. |
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings, a repair that blames the runner. |
