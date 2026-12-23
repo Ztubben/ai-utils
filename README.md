@@ -440,7 +440,7 @@ posts on the Story:
   names the time of its next check. The Story stays at `state:awaiting-bench` and is
   skipped until then (`ralph --dry-run` says when it is due); the next Bench Agent gets
   every earlier report for the same bench anchor and goes on with the same run. Rework
-  records a new anchor, which starts a fresh run.
+  records a new anchor, which starts a fresh run. So does any edit to the procedure text.
 - No valid report: nothing is recorded, and the next Tick tries again.
 
 Write each step of the procedure as a top-level list item, numbered or bulleted: the

@@ -13,6 +13,7 @@ The report is posted before it is acted on, so a run whose outcome could not be
 completed is finished from the recorded report, never by driving the bench again.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -91,12 +92,21 @@ def _time(text):
         tzinfo=datetime.timezone.utc)
 
 
-def recorded_reports(comments, anchor, steps):
-    """Every valid Bench Report recorded for *anchor*, oldest first.
+def procedure_digest(text):
+    """What ties a recorded report to the procedure text it was run from."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def recorded_reports(comments, anchor, text):
+    """Every valid Bench Report recorded for *anchor* and the procedure *text*,
+    oldest first.
 
     A record is held to the contract again, as strictly as the agent's own
-    output: a comment can be edited, and so can the procedure it reported on.
+    output: a comment can be edited, and so can the procedure it reported on. A
+    result says nothing about a step that has since been rewritten, so a report
+    on another text, or one that does not say which, is not believed.
     """
+    steps, digest = step_count(text), procedure_digest(text)
     found = []
     for body in _trusted_bodies(comments):
         match = _REPORT.match(body)
@@ -105,16 +115,18 @@ def recorded_reports(comments, anchor, steps):
                 record = json.loads(match.group(2))
             except ValueError:
                 continue
-            model = record.pop("model", None) if isinstance(record, dict) else None
+            if not isinstance(record, dict) or record.pop("procedure", None) != digest:
+                continue
+            model = record.pop("model", None)
             if (isinstance(model, str) and model.strip()
                     and validate_report(record, anchor, steps).ok):
                 found.append(dict(record, model=model))
     return found
 
 
-def latest_report(comments, anchor, steps):
-    """The latest valid Bench Report recorded for *anchor*, or None."""
-    return (recorded_reports(comments, anchor, steps) or [None])[-1]
+def latest_report(comments, anchor, text):
+    """The latest of `recorded_reports`, or None."""
+    return (recorded_reports(comments, anchor, text) or [None])[-1]
 
 
 def _pending_check(report, now):
@@ -127,14 +139,15 @@ def _pending_check(report, now):
 def not_due_until(body, comments, now=None):
     """When the bench run of a Story is next due, or None when it is due now.
 
-    Only the latest report for the current anchor can hold a Story back, so
-    rework, which records a new anchor, starts a fresh run at once.
+    Only the latest report for the current anchor and procedure can hold a Story
+    back, so rework, which records a new anchor, starts a fresh run at once, and
+    so does an edited procedure.
     """
     found = bench_anchor(comments)
     if found is None:
         return None
     return _pending_check(
-        latest_report(comments, found[0], step_count(procedure(body))), now or _now())
+        latest_report(comments, found[0], procedure(body)), now or _now())
 
 
 def _unfenced(lines):
@@ -256,9 +269,9 @@ def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT,
                  earlier=(), now=None):
     """What one Bench Agent is told: the shipped prompt and this Story's bench.
 
-    *earlier* is the reports already recorded for this anchor, oldest first.
-    They are shown as JSON, whose escaping keeps raw bench output inside its
-    fence.
+    *earlier* is the reports already recorded for this anchor and procedure,
+    oldest first. They are shown as JSON, whose escaping keeps raw bench output
+    inside its fence.
     """
     with open(prompt_path) as fh:
         template = fh.read().rstrip()
@@ -274,11 +287,11 @@ def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT,
         "", "## Bench Test Procedure", "", text, "",
         "## Earlier Bench Reports", "",
         "```json\n%s\n```" % json.dumps(list(earlier), indent=2) if earlier
-        else "None: this is the first run at this anchor.", ""])
+        else "None: this is the first run of this procedure at this anchor.", ""])
 
 
-def report_comment(report, model):
-    """The issue comment that records a valid Bench Report.
+def report_comment(report, model, text):
+    """The issue comment that records a valid Bench Report on the procedure *text*.
 
     Evidence is quoted in code fences: it is raw output, and must not render as
     markdown or notify anyone it happens to mention.
@@ -288,13 +301,14 @@ def report_comment(report, model):
              "Bench Agent model: `%s`. Verified commit: %s." % (model, report["anchor"])]
     if "next_check" in report:
         lines += ["", "Next check: %s." % report["next_check"]]
-    for title, text in [("Summary", report["summary"])] + [
+    for title, quoted in [("Summary", report["summary"])] + [
             ("Step %d: %s" % (e["step"], e["result"]), e["evidence"])
             for e in report["steps"]]:
-        longest = max(map(len, re.findall(r"`+", text)), default=0)
+        longest = max(map(len, re.findall(r"`+", quoted)), default=0)
         fence = "`" * max(4, longest + 1)
-        lines += ["", "**%s**" % title, "", fence + "text", text, fence]
-    record = json.dumps(dict(report, model=model), indent=2, sort_keys=True)
+        lines += ["", "**%s**" % title, "", fence + "text", quoted, fence]
+    record = json.dumps(dict(report, model=model, procedure=procedure_digest(text)),
+                        indent=2, sort_keys=True)
     return "\n".join(lines + ["", "<details><summary>Record</summary>", "",
                               "```json", record, "```", "", "</details>"])
 
@@ -450,7 +464,8 @@ def bench_story(story, config, root):
     if errors:
         return _refuse(errors)
     number = story["number"]
-    steps = step_count(procedure(story["body"]))
+    text = procedure(story["body"])
+    steps = step_count(text)
     if not steps:
         return _park(story, "The Bench Test Procedure has no list items, so a Bench "
                      "Report cannot be checked to cover every step. Write each step as "
@@ -460,7 +475,7 @@ def bench_story(story, config, root):
     if found is None:
         return _refuse(["anchor: #%s has no bench anchor comment" % number])
     anchor, pull = found
-    earlier = recorded_reports(comments, anchor, steps)
+    earlier = recorded_reports(comments, anchor, text)
     # A `continuing` one is not due when another Slot recorded it after this
     # Tick selected the Story.
     if earlier and (earlier[-1]["verdict"] == "pass" or _pending_check(earlier[-1], _now())):
@@ -502,7 +517,7 @@ def bench_story(story, config, root):
     ralph_claim.fence_mutation(number, root)
     model = outcome.model or "%s default" % outcome.provider
     if not _execute([["gh", "issue", "comment", str(number), "--body",
-                      report_comment(validation.report, model)]], root,
+                      report_comment(validation.report, model, text)]], root,
                     "could not post the Bench Report"):
         return 1
     return finish(story, comments, dict(validation.report, model=model), config, root)

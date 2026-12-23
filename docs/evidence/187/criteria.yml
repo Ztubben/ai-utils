@@ -16,6 +16,6 @@ criteria:
       - python3 -m unittest discover -s test/unit -p test_bench.py -k test_it_holds_the_time_and_every_earlier_report_in_order
       - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_continuing_run
   5:
-    command: python3 -m unittest discover -s test/unit -p test_bench.py -k test_only_reports_for_the_current_anchor_are_carried_over -k WhenABenchRunIsDue
+    command: python3 -m unittest discover -s test/unit -p test_bench.py -k test_only_reports_for_the_current_anchor_are_carried_over -k WhenABenchRunIsDue -k test_an_edited_procedure_starts_a_fresh_run
   6:
     ci: test

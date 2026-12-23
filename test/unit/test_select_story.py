@@ -592,9 +592,11 @@ class AgentBenchVerification(unittest.TestCase):
         report = {"contract": "ralph-bench/v1", "anchor": "a" * 40, "verdict": "continuing",
                   "next_check": next_check, "summary": "Soaking.",
                   "steps": [{"step": 1, "result": "skipped", "evidence": "Running."}]}
-        return dict(story(number, state="awaiting-bench", type_="hil", bench=True), comments=[
+        raw = story(number, state="awaiting-bench", type_="hil", bench=True)
+        return dict(raw, comments=[
             {"body": body, "authorAssociation": "OWNER"} for body in
-            ("Bench anchor: %s" % ("a" * 40), ralph_bench.report_comment(report, "m"))])
+            ("Bench anchor: %s" % ("a" * 40), ralph_bench.report_comment(
+                report, "m", ralph_bench.procedure(raw["body"])))])
 
     def test_comments_are_read_only_for_the_story_that_would_be_next(self):
         waiting = self.soaking(5, "2999-01-01T00:00:00Z")

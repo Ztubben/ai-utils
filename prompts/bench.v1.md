@@ -48,7 +48,7 @@ ends, so run it on the bench hardware or in a service of its own, not as your ba
 - `next_check` is in UTC and must be later than now; the current time is given below. Pick
   the next time there is something to decide, not a short interval.
 - **Earlier Bench Reports**, below, are what the runs before yours recorded at this same
-  bench anchor, oldest first. Go on with the run they describe: check on it, and never
+  bench anchor, for this same procedure text, oldest first. Go on with the run they describe: check on it, and never
   start it over while it is sound. If it was lost, say so in the evidence and start again.
 - A step an earlier report marked `passed` stays `passed` without being run again; repeat
   the evidence that decided it. Report the whole procedure every time, not only what is new.

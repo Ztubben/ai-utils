@@ -172,3 +172,5 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`now` given): a recorded one is read back after its time has passed. `not_due_until` is the one
   place that decides whether a run is due, from the latest report at the current anchor;
   `bench_story` asks again, since another Slot may have recorded the report after selection.
+  A record also holds the `procedure_digest` it was run from, so an edited procedure, or a record
+  without one, starts a fresh run.
