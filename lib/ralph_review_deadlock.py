@@ -82,23 +82,27 @@ def _argument(item):
     return "\n".join(lines)
 
 
-def escalation_comment(story, items, rounds, handle):
+def escalation_comment(story, items, rounds, handle, arbitrated=False):
     """The one comment a human needs in order to settle this.
 
     Both cases in full, side by side, on the pull request the human is being
     asked to review -- not a pointer back into the thread history. Arbitration
     that requires reconstructing the argument first is arbitration that does
     not happen.
+
+    `rounds` are those spent since the last human decision, if there was one
+    (`arbitrated`): that is the budget which ran out, so it is the one named.
     """
     lines = [
         ralph_review.NOTICE_MARKER,
         "",
         "## Model review deadlocked — @%s, over to you" % handle,
         "",
-        "Story #%s and its %d Negotiation Round%s ended without agreement, so "
+        "Story #%s and its %d Negotiation Round%s%s ended without agreement, so "
         "automated negotiation stops here. The Story is now `state:blocked`; "
         "unrelated Stories keep running."
-        % (story.get("number", "?"), rounds, "" if rounds == 1 else "s"),
+        % (story.get("number", "?"), rounds, "" if rounds == 1 else "s",
+           " since the last human decision" if arbitrated else ""),
         "",
         "Settle it with an ordinary GitHub review: **Approve** releases the "
         "model-review gate even with these findings open, and **Request "
@@ -118,7 +122,8 @@ def escalation_comment(story, items, rounds, handle):
     return "\n".join(lines).rstrip() + "\n"
 
 
-def escalate_plan(story, pull_request, items, rounds, handle):
+def escalate_plan(story, pull_request, items, rounds, handle,
+                  arbitrated=False):
     """The ordered plan that hands one deadlocked Story to a human.
 
     Pure: computes commands, runs nothing.  The order is the point -- the
@@ -142,7 +147,7 @@ def escalate_plan(story, pull_request, items, rounds, handle):
     number = pull_request["number"]
     return ralph_review_render.Plan(True, [], [
         ["gh", "pr", "comment", str(number), "--body",
-         escalation_comment(story, items, rounds, handle)],
+         escalation_comment(story, items, rounds, handle, arbitrated)],
         ["gh", "pr", "edit", str(number), "--add-reviewer", handle],
         ["gh", "issue", "edit", str(story["number"]),
          "--add-label", BLOCKED_LABEL, "--remove-label", IN_REVIEW_LABEL],
@@ -158,9 +163,10 @@ def escalate(story, pull_request, config, root, comments=None):
             sys.stderr.write("ralph: could not read the Story's rounds: %s\n" % exc)
             return 2
     handle = ((config or {}).get("notify") or {}).get("github")
-    rounds = ralph_review.rounds_spent(comments)
+    current = ralph_review.since_arbitration(comments)
+    rounds = ralph_review.rounds_spent(current)
     plan = escalate_plan(story, pull_request, unsettled(comments), rounds,
-                         handle)
+                         handle, arbitrated=len(current) < len(comments))
     if not plan.ok:
         sys.stderr.write("REFUSED: escalate-review\n")
         for error in plan.errors:

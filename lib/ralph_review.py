@@ -462,26 +462,35 @@ def rounds_spent(comments):
     return len(story_rounds(comments))
 
 
-def rounds_disputed(comments):
-    """Rounds spent on the disagreement that is still open (#168).
+def since_arbitration(comments):
+    """The Story's comments after its latest recorded human decision (#227).
 
-    What the round limit bounds.  An approving review or a human's Approve ends
-    a disagreement, so rounds before it are not charged to a later one: a Story
-    approved in its last round and then changed by a base update is owed a
-    review, not an escalation with nothing unsettled to escalate.
+    All of them when no human has decided anything.  A record that does not say
+    what was decided is not a decision, so it hides nothing.
+    """
+    comments = list(comments or [])
+    for index in range(len(comments) - 1, -1, -1):
+        if any(record.get("decision") in ("APPROVED", "CHANGES_REQUESTED")
+               for record in arbitrations([comments[index]])):
+            return comments[index + 1:]
+    return comments
+
+
+def rounds_disputed(comments):
+    """Rounds spent on the disagreement that is still open (#168, #227).
+
+    What the round limit bounds.  Two things end a disagreement, and rounds
+    before either are not charged to a later one.  A human's decision does,
+    whichever way it went: a deadlock spends the whole budget, so without this
+    the fix a Request changes asked for would escalate again unreviewed.  An
+    approving review does too: a Story approved in its last round and then
+    changed by a base update is owed a review, not an escalation with nothing
+    unsettled to escalate.  Two models that keep disagreeing reset nothing.
     """
     spent = 0
-    for comment in comments or []:
-        body = comment if isinstance(comment, str) else (comment or {}).get("body")
-        if any(record.get("decision") == "APPROVED"
-               for record in arbitrations([comment])):
-            spent = 0
-        for _head, _round, payload in _RESULT_PATTERN.findall(body or ""):
-            try:
-                verdict = json.loads(payload).get("verdict")
-            except ValueError:
-                continue
-            spent = spent + 1 if verdict == "request_changes" else 0
+    for entry in story_rounds(since_arbitration(comments)):
+        verdict = entry["payload"].get("verdict")
+        spent = spent + 1 if verdict == "request_changes" else 0
     return spent
 
 

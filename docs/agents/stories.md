@@ -52,7 +52,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **The Story is the unit of the pull request** (PRD #69, #70–#77). Read ADR-0006's
   *Amended* bullets before touching branching, completion, or round counting: a Feature's
   Stories no longer share a working branch or a pull request, so the Negotiation Round
-  budget is counted on the **Story** (`ralph_review.rounds_spent(comments)`, off the
+  budget is counted on the **Story** (`ralph_review.rounds_disputed(comments)`, off the
   recorded review results) and never on the pull request (#72) — the old count was the
   *Feature's*, and a live deployment escalated a Feature's third Story at `max_rounds` with
   zero rounds against it. The physical gate moved with the topology: `ralph_feature.

@@ -10,7 +10,10 @@ the bare remote, so every new scenario gets every invariant for free.
   invocation-limit          model invocations per Story stay within
                             limits.max_attempts + 2 * review.max_rounds
                             (one implementation run per Attempt, one review
-                            and one response per Negotiation Round), plus 3 per
+                            and one response per Negotiation Round), plus
+                            2 * review.max_rounds per human arbitration (the
+                            last review of a budget is not answered, which
+                            pays for the arbitration's own run), plus 3 per
                             distinct pair of conflicting commits: the attempt,
                             and the review and response its resolution may need
   one-attempt-per-conflict  the Implementation Agent is launched at most once
@@ -179,17 +182,24 @@ def one_attempt_per_conflict(obs):
 def invocation_limit(obs):
     found = []
     for story in obs.stories():
+        # Distinct decisions: a Loop that acted on one twice is a runaway, and
+        # must not raise its own limit by recording it again.
+        decisions = len({record.get("review") for record
+                         in ralph_review.arbitrations(story["comments"])
+                         if record.get("decision")})
         calls = obs.agent_calls(story=story["number"])
         # Distinct pairs, so a repeated attempt never raises its own limit.
         pairs = len(_conflict_pairs(calls))
-        limit = obs.max_attempts + 2 * obs.max_rounds + 3 * pairs
+        limit = (obs.max_attempts + 2 * obs.max_rounds * (1 + decisions)
+                 + 3 * pairs)
         if len(calls) > limit:
             found.append(Violation(
                 "invocation-limit",
                 "#%s launched %d model invocations; limit %d "
-                "(max_attempts %d + 2 x max_rounds %d + 3 x conflicts %d)"
+                "(max_attempts %d + 2 x max_rounds %d x (1 + %d arbitrations) "
+                "+ 3 x conflicts %d)"
                 % (story["number"], len(calls), limit, obs.max_attempts,
-                   obs.max_rounds, pairs),
+                   obs.max_rounds, decisions, pairs),
                 [{k: c.get(k) for k in ("tool", "phase", "profile", "head", "round")}
                  for c in calls]))
     return found
