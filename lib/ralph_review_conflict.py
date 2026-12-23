@@ -46,9 +46,18 @@ MAX_ANSWER = 45000
 # How much of the base's history the prompt carries.
 MAX_LOG = 20000
 
-_MARKERS = tuple(re.compile(pattern, re.MULTILINE) for pattern in (
-    br"^<{7}(?: |\r?$)", br"^\|{7}(?: |\r?$)", br"^={7}\r?$",
-    br"^>{7}(?: |\r?$)"))
+# Git's own default; the `conflict-marker-size` attribute sets another.
+MARKER_SIZE = 7
+
+# The line git opens a conflict with in a merge into HEAD.
+_OPENING = re.compile(br"^(<+) HEAD(?=:|\r?$)", re.MULTILINE)
+
+
+def _markers(size):
+    """What each of the four conflict marker lines of *size* looks like."""
+    return [re.compile(pattern % size, re.MULTILINE) for pattern in (
+        br"^<{%d}(?: |\r?$)", br"^\|{%d}(?: |\r?$)", br"^={%d}\r?$",
+        br"^>{%d}(?: |\r?$)")]
 
 
 def _text(args, root):
@@ -71,6 +80,7 @@ class Slot:
         self.commit = _text(["rev-parse", "HEAD"], root)
         self.local = _text(["rev-parse", "refs/heads/%s" % branch], root)
         self.untracked = set(self._untracked())
+        self.marker_sizes = {MARKER_SIZE}
 
     def _untracked(self):
         return _paths(["ls-files", "--others", "--exclude-standard", "-z"],
@@ -100,6 +110,22 @@ class Slot:
         if proc.returncode != 1 or merging.returncode:
             raise RuntimeError("git merge: %s" % (
                 proc.stderr + proc.stdout).decode(**TEXT).strip())
+        self.marker_sizes |= self._sizes_written()
+
+    def _sizes_written(self):
+        """How long the conflict markers are that git just wrote.
+
+        Read from the files rather than from `.gitattributes`: which of its
+        versions counts in a merge, and whether one applies, is git's business.
+        """
+        sizes = set()
+        for path in _paths(["diff", "--name-only", "--diff-filter=U", "-z"],
+                           self.root):
+            full = os.path.join(self.root, path)
+            if os.path.isfile(full) and not os.path.islink(full):
+                with open(full, "rb") as fh:
+                    sizes.update(map(len, _OPENING.findall(fh.read())))
+        return sizes
 
     def head(self):
         return _text(["rev-parse", "HEAD"], self.root)
@@ -174,16 +200,16 @@ def validate_answer(payload, paths, schema_path=DEFAULT_SCHEMA):
                if explained.count(path) > 1])
 
 
-def _marker_counts(root, commit, path):
-    """How many lines of each conflict marker *path* has at *commit*."""
+def _marker_counts(root, commit, path, markers):
+    """How many lines of each of *markers* *path* has at *commit*."""
     proc = ralph_review_context.run_git(
         ["cat-file", "blob", "%s:%s" % (commit, path)], root)
     # A path this side does not have holds none.
     text = proc.stdout if proc.returncode == 0 else b""
-    return [len(marker.findall(text)) for marker in _MARKERS]
+    return [len(marker.findall(text)) for marker in markers]
 
 
-def _adds_markers(root, merge, head, base, path):
+def _adds_markers(root, merge, head, base, path, markers):
     """Does *path* hold more marker lines than its two sides account for?
 
     A file may legitimately hold such lines (documentation, a test fixture), so
@@ -191,16 +217,17 @@ def _adds_markers(root, merge, head, base, path):
     """
     start = ralph_review_context.merge_base(root, base, head)
     ours, theirs, common, merged = (
-        _marker_counts(root, commit, path)
+        _marker_counts(root, commit, path, markers)
         for commit in (head, base, start, merge))
     return any(count > max(a, b, a + b - shared)
                for count, a, b, shared in zip(merged, ours, theirs, common))
 
 
-def verify(root, head, base, automatic, paths, new):
+def verify(root, head, base, automatic, paths, new, marker_sizes):
     """Check what the agent committed: ``(merge commit, errors)``.
 
     *automatic* is the tree of Git's own merge, conflicts and all.
+    *marker_sizes* are the lengths a conflict marker may have (`Slot`).
     """
     if new == head:
         return None, ["the agent made no merge commit"]
@@ -221,8 +248,10 @@ def verify(root, head, base, automatic, paths, new):
     errors = ["merge commit %s changes %s, which did not conflict; such a "
               "change belongs in a separate commit" % (merge[:12], path)
               for path in changed if path not in paths]
+    markers = [marker for size in sorted(marker_sizes)
+               for marker in _markers(size)]
     errors += ["%s still holds conflict markers" % path for path in paths
-               if _adds_markers(root, merge, head, base, path)]
+               if _adds_markers(root, merge, head, base, path, markers)]
     return merge, errors
 
 
@@ -273,7 +302,8 @@ def attempt(story, pull_request, config, root, base, automatic, paths, slot,
     if answer["outcome"] == STOPPED:
         return Attempt(tried + ["the agent stopped: %s" % answer["reason"]],
                        made=new)
-    merge, errors = verify(root, head, base, automatic, paths, new)
+    merge, errors = verify(root, head, base, automatic, paths, new,
+                           slot.marker_sizes)
     if errors:
         return Attempt(tried + errors, made=new)
     return Attempt([], head=new, made=new, conflict={

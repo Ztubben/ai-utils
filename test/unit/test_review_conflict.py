@@ -110,7 +110,8 @@ class Verifying(Conflicting):
         slot.restore()
         self.assert_untouched()
         return ralph_review_conflict.verify(
-            self.root, self.head, self.base, tree, paths, new)
+            self.root, self.head, self.base, tree, paths, new,
+            slot.marker_sizes)
 
     def assert_refused(self, work, why):
         _merge, errors = self.verify(work)
@@ -163,6 +164,28 @@ class Verifying(Conflicting):
             "still holds conflict markers")
         self.assert_refused(lambda: self.resolve(story=BOTH + "=======\n"),
                             "still holds conflict markers")
+
+    def test_conflict_markers_of_a_configured_size(self):
+        # F-4: git writes them as long as `conflict-marker-size` says.
+        def attributes(size):
+            attrs = {".gitattributes": "story.txt conflict-marker-size=%d\n" % size}
+            self.head = self.commit(BRANCH, attrs)
+            self.base = self.commit("main", attrs)
+            self.git("checkout", "-q", BRANCH)
+
+        def unresolved():
+            with open(os.path.join(self.root, "story.txt")) as fh:
+                self.assertIn("\n%s\n" % ("=" * size), fh.read())
+            self.git("add", "story.txt")
+            self.git("commit", "-q", "--no-edit")
+        for size in (10, 3):
+            with self.subTest(size=size):
+                attributes(size)
+                self.assert_refused(unresolved, "still holds conflict markers")
+                self.assert_refused(
+                    lambda: self.resolve(story=BOTH + "=" * size + "\n"),
+                    "still holds conflict markers")
+                self.assertEqual(self.verify(self.resolve)[1], [])
 
     def test_marker_lines_a_side_already_had_are_content(self):
         self.head = self.commit(BRANCH, {"story.txt": "Title\n=======\nstory\n"})

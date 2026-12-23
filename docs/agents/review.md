@@ -488,7 +488,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   GOTCHAS: (1) `ClaimLost` is a `ValueError`: re-raise it before a broad `except`, or a lost
   Claim parks the Story. (2) A conflicting `git merge-tree` still prints a tree, Git's automatic
   merge with its markers; `verify` compares the merge commit with that tree. (3) `verify` counts
-  marker lines against both sides, because a file may hold such lines legitimately. (4) The
+  marker lines against both sides, because a file may hold such lines legitimately. A marker is as
+  long as `conflict-marker-size` says, so `Slot.begin_merge` reads the length from the files git
+  wrote (`marker_sizes`, always including the default 7). (4) The
   attempt (`ralph-conflict-attempt:v1`, keyed by head and base) is recorded before the launch,
   and a resolution (`conflict` in its base-update record) before the **push**, the reverse of a
   clean update. So a record may name a head that was never published: `resolutions_in` counts
