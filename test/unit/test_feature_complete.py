@@ -473,6 +473,14 @@ class TheHeadsConfigGoverns(RealGitFeature):
         self.assertEqual(ran, ["unit"])
         self.assertEqual(required, ["unit", "ralph/model-review"])
 
+    def test_a_deferred_step_is_not_run_but_its_check_is_required(self):
+        head = json.loads(self.steps("sim", "test"))
+        head["gating"][0]["runs"] = "github"
+        result, ran, required = self.complete(self.steps("test"), json.dumps(head))
+        self.assertTrue(result.ok, result.failed_step)
+        self.assertEqual(ran, ["test"])
+        self.assertEqual(required, ["sim", "test", "ralph/model-review"])
+
     def assert_blocked(self, result, ran, required, *named):
         self.assertFalse(result.ok)
         self.assertEqual(result.failed_step, "config")

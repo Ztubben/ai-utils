@@ -255,6 +255,63 @@ class NextStep(unittest.TestCase):
                                         required=("test",)),
             ralph_review_wait.WAIT)
 
+    def checked(self, *entries, head=HEAD):
+        return dict(pull_request(head=head), statusCheckRollup=list(entries))
+
+    def run_of(self, conclusion, status="COMPLETED", name="test"):
+        return {"name": name, "status": status, "conclusion": conclusion}
+
+    def test_a_deferred_check_that_is_not_green_holds_the_review_back(self):
+        # #216: the reviewer must not spend a round on a head CI may refuse.
+        for why, entries in (
+                ("missing", []),
+                ("another check", [self.run_of("SUCCESS", name="lint")]),
+                ("pending", [self.run_of(None, "IN_PROGRESS")]),
+                ("failing", [self.run_of("FAILURE")]),
+                ("skipped", [self.run_of("SKIPPED")]),
+                ("one of two runs", [self.run_of("SUCCESS"), self.run_of("FAILURE")])):
+            with self.subTest(why):
+                self.assertEqual(ralph_review_wait.next_step(
+                    self.checked(*entries), required=("test",),
+                    deferred=("test",)), ralph_review_wait.WAIT)
+
+    def test_every_deferred_check_green_starts_the_review(self):
+        green = [self.run_of("SUCCESS"), self.run_of("SUCCESS", name="sim")]
+        both = ("test", "sim")
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(*green), required=both, deferred=both),
+            ralph_review_wait.REVIEW)
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(green[0]), required=both, deferred=both),
+            ralph_review_wait.WAIT)
+
+    def test_local_steps_alone_never_hold_the_review_back(self):
+        for entries in ([], [self.run_of(None, "IN_PROGRESS")],
+                        [self.run_of("FAILURE")]):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(*entries), required=("test",)),
+                ralph_review_wait.REVIEW)
+
+    def test_a_dispute_and_a_resolved_conflict_wait_for_the_deferred_check_too(self):
+        disputed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            disputed, comments=[self.changes_requested(), self.answer()],
+            max_rounds=3, deferred=("test",)), ralph_review_wait.WAIT)
+        resolved = {"body": ralph_review.base_update_record(
+            {"head": HEAD, "from": "0" * 40, "review": None,
+             "conflict": {"merge": "d" * 40}})}
+        for conclusion, step in (("FAILURE", ralph_review_wait.WAIT),
+                                 ("SUCCESS", ralph_review_wait.REVIEW)):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(self.run_of(conclusion)), comments=[resolved],
+                deferred=("test",)), step)
+
+    def test_a_requested_change_is_answered_without_waiting_for_ci(self):
+        reviewed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            reviewed, comments=[self.changes_requested()], max_rounds=3,
+            deferred=("test",)), ralph_review_wait.RESPOND)
+
     def test_an_ordinary_human_comment_changes_nothing(self):
         # AC (#58): a comment is a comment; the negotiation carries on.
         reviewed = pull_request(reviews=[
