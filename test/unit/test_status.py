@@ -478,9 +478,13 @@ class Command(unittest.TestCase):
         return held
 
     def rows(self, done):
+        loops = json.loads(done.stdout)["loops"]
+        # Before the dict below drops a repository that is listed twice.
+        listed = [loop["repository"] for loop in loops]
+        self.assertEqual(len(listed), len(set(listed)), "listed twice: %s" % listed)
         return {loop["repository"]: [(row["slot"], row["unit"], row["health"])
                                      for row in loop["slots"]]
-                for loop in json.loads(done.stdout)["loops"]}
+                for loop in loops}
 
     def calls(self):
         with open(self.log) as fh:
