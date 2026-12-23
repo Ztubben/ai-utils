@@ -267,13 +267,39 @@ class NextStep(unittest.TestCase):
                 ("missing", []),
                 ("another check", [self.run_of("SUCCESS", name="lint")]),
                 ("pending", [self.run_of(None, "IN_PROGRESS")]),
-                ("failing", [self.run_of("FAILURE")]),
                 ("skipped", [self.run_of("SKIPPED")]),
-                ("one of two runs", [self.run_of("SUCCESS"), self.run_of("FAILURE")])):
+                ("waiting for a person", [self.run_of("ACTION_REQUIRED")])):
             with self.subTest(why):
                 self.assertEqual(ralph_review_wait.next_step(
                     self.checked(*entries), required=("test",),
                     deferred=("test",)), ralph_review_wait.WAIT)
+
+    def test_a_red_deferred_check_goes_back_to_the_implementation_agent(self):
+        # #217. A job that hits its time limit is reported as cancelled.
+        for why, entries in (
+                ("failing", [self.run_of("FAILURE")]),
+                ("timed out", [self.run_of("CANCELLED")]),
+                ("one of two runs", [self.run_of("SUCCESS"), self.run_of("FAILURE")])):
+            with self.subTest(why):
+                self.assertEqual(ralph_review_wait.next_step(
+                    self.checked(*entries), required=("test",),
+                    deferred=("test",)), ralph_review_wait.REPAIR)
+
+    def test_a_head_that_owes_no_review_is_repaired_when_it_turns_red(self):
+        # Reviewed and approved, or carried onto a base update: CI decides anew.
+        approved = {"body": ralph_review.result_record(
+            {"head": HEAD, "round": 1, "verdict": "approve", "findings": []})}
+        red = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            red, comments=[approved], required=("test",), deferred=("test",)),
+            ralph_review_wait.REPAIR)
+
+    def test_a_red_check_no_deferred_step_names_is_not_repaired(self):
+        reviewed = dict(self.stamps(1), statusCheckRollup=[
+            self.run_of("SUCCESS"), self.run_of("FAILURE", name="lint")])
+        self.assertEqual(ralph_review_wait.next_step(
+            reviewed, required=("test",), deferred=("test",)),
+            ralph_review_wait.WAIT)
 
     def test_every_deferred_check_green_starts_the_review(self):
         green = [self.run_of("SUCCESS"), self.run_of("SUCCESS", name="sim")]
@@ -296,11 +322,11 @@ class NextStep(unittest.TestCase):
         disputed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
         self.assertEqual(ralph_review_wait.next_step(
             disputed, comments=[self.changes_requested(), self.answer()],
-            max_rounds=3, deferred=("test",)), ralph_review_wait.WAIT)
+            max_rounds=3, deferred=("test",)), ralph_review_wait.REPAIR)
         resolved = {"body": ralph_review.base_update_record(
             {"head": HEAD, "from": "0" * 40, "review": None,
              "conflict": {"merge": "d" * 40}})}
-        for conclusion, step in (("FAILURE", ralph_review_wait.WAIT),
+        for conclusion, step in (("FAILURE", ralph_review_wait.REPAIR),
                                  ("SUCCESS", ralph_review_wait.REVIEW)):
             self.assertEqual(ralph_review_wait.next_step(
                 self.checked(self.run_of(conclusion)), comments=[resolved],
