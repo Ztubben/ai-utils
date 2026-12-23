@@ -1,0 +1,426 @@
+"""`ralph --status`: a read-only report of every Loop on this machine (#197, PRD #196).
+
+The health and attention rules are tested on the pure `build_report`. The rest
+runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`, `gh`
+and `git` on `PATH`: what it discovers, what it prints, its exit code, and that
+it changes nothing.
+"""
+from datetime import datetime, timezone
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
+
+import ralph_agent  # noqa: E402
+import ralph_status  # noqa: E402
+
+RALPH = os.path.join(REPO_ROOT, "bin", "ralph")
+NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
+STARTED = "Mon 2026-12-21 10:02:00 UTC"
+NEXT = "Mon 2026-12-21 15:00:00 UTC"
+
+
+def service(name="ralph.service", repo="/code/app", **props):
+    command = props.pop("command", repo + "/ai-utils/bin/ralph.sh")
+    found = {
+        "Id": name, "LoadState": "loaded", "ActiveState": "inactive",
+        "SubState": "dead", "Result": "success", "ExecMainCode": "1",
+        "ExecMainStatus": "0", "ExecMainStartTimestamp": STARTED,
+        "InactiveExitTimestamp": STARTED, "InvocationID": "a" * 32,
+        "ExecStart": "{ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; "
+                     "stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+                     % (command.split()[0], command),
+        "WorkingDirectory": repo, "Environment": "",
+    }
+    found.update(props)
+    return found
+
+
+def failed(name="ralph.service", repo="/code/app", **props):
+    return service(name, repo, **dict(
+        {"ActiveState": "failed", "SubState": "failed", "Result": "exit-code",
+         "ExecMainStatus": "1"}, **props))
+
+
+def timer(name="ralph.timer", unit=None, **props):
+    found = {
+        "Id": name, "LoadState": "loaded", "ActiveState": "active",
+        "SubState": "waiting", "UnitFileState": "enabled",
+        "Unit": unit or name.replace(".timer", ".service"),
+        "NextElapseUSecRealtime": NEXT, "NextElapseUSecMonotonic": "0",
+        "LastTriggerUSec": STARTED,
+    }
+    found.update(props)
+    return found
+
+
+def report(services, timers, repositories=None, journals=None, monotonic=0.0):
+    return ralph_status.build_report({
+        "host": "box", "monotonic": monotonic, "services": services,
+        "timers": timers, "repositories": repositories or {},
+        "journals": journals or {}}, NOW)
+
+
+def only_slot(found):
+    return found["loops"][0]["slots"][0]
+
+
+def kinds(found):
+    return [item["kind"] for item in found["attention"]]
+
+
+class Discovery(unittest.TestCase):
+    def test_a_loop_is_a_service_that_runs_a_tick_whatever_its_name(self):
+        for command in ("/r/ai-utils/bin/ralph.sh", "/bin/bash /r/bin/ralph.sh --x",
+                        "/bin/sh -c cd /r && ai-utils/bin/ralph.sh",
+                        "/r/ai-utils/bin/ralph --run"):
+            with self.subTest(command=command):
+                found = report([service("odd.service", command=command)],
+                               [timer("odd.timer")])
+                self.assertEqual(only_slot(found)["unit"], "odd.service")
+
+    def test_a_service_named_ralph_that_runs_something_else_is_not_a_loop(self):
+        for command in ("/usr/bin/ralph-web", "/opt/bin/ralph.shim", "/x/bin/ralph --status"):
+            with self.subTest(command=command):
+                self.assertEqual(report([service(command=command)], [])["loops"], [])
+
+    def test_units_of_one_repository_are_one_loop_with_a_row_per_slot(self):
+        found = report(
+            [service("ralph@10.service", Environment="RALPH_SLOT=10"),
+             service("ralph@2.service", Environment='"X=a b" RALPH_SLOT=2'),
+             service("ralph.service"),
+             service("other.service", "/code/other")],
+            [timer("ralph@10.timer"), timer("ralph@2.timer"), timer(), timer("other.timer")])
+        self.assertEqual([(loop["repository"], [s["slot"] for s in loop["slots"]])
+                          for loop in found["loops"]],
+                         [("/code/app", ["1", "2", "10"]), ("/code/other", ["1"])])
+        self.assertEqual(found["attention"], [])
+
+
+class Health(unittest.TestCase):
+    def test_an_idle_slot_reports_its_last_result_and_next_fire(self):
+        slot = only_slot(report([service()], [timer()]))
+        self.assertEqual(slot["health"], "idle")
+        self.assertEqual(slot["last_start"], "2026-12-21T10:02:00Z")
+        self.assertEqual(slot["last_result"], "success")
+        self.assertEqual(slot["next_fire"], "2026-12-21T15:00:00Z")
+
+    def test_a_oneshot_tick_that_is_activating_is_running(self):
+        # A oneshot unit never reaches `active` while its process runs.
+        found = report([service(ActiveState="activating", SubState="start")],
+                       [timer(SubState="running", NextElapseUSecRealtime="")])
+        self.assertEqual(only_slot(found)["health"], "running")
+        self.assertIsNone(only_slot(found)["last_result"])
+        self.assertEqual(found["attention"], [])
+
+    def test_a_failed_tick_needs_attention_and_carries_its_journal(self):
+        found = report([failed()], [timer()],
+                       journals={"ralph.service": {"lines": ["bad object"], "error": None}})
+        slot = only_slot(found)
+        self.assertEqual((slot["health"], slot["last_result"]), ("failed", "exit-code"))
+        self.assertEqual(slot["journal"], ["bad object"])
+        self.assertEqual(kinds(found), ["failed-tick"])
+        item = found["attention"][0]
+        self.assertEqual((item["loop"], item["slot"], item["unit"]),
+                         ("/code/app", "1", "ralph.service"))
+        self.assertIn("status 1", item["reason"])
+
+    def test_a_killed_tick_names_its_signal(self):
+        found = report([failed(Result="signal", ExecMainCode="2", ExecMainStatus="15")],
+                       [timer()])
+        self.assertIn("signal 15", found["attention"][0]["reason"])
+
+    def test_a_failure_waiting_for_its_restart_is_failed_not_running(self):
+        found = report([failed(ActiveState="activating", SubState="auto-restart")], [timer()])
+        self.assertEqual(only_slot(found)["health"], "failed")
+
+    def test_a_result_systemd_no_longer_remembers_is_unknown_not_success(self):
+        # A restarted user manager reports Result=success for a unit it has not
+        # run; the timer still knows when it last fired.
+        found = report([service(ExecMainStartTimestamp="n/a", InactiveExitTimestamp="n/a",
+                                ExecMainCode="0", InvocationID="")], [timer()])
+        slot = only_slot(found)
+        self.assertEqual((slot["health"], slot["last_result"], slot["last_start"]),
+                         ("idle", None, "2026-12-21T10:02:00Z"))
+
+    def test_a_monotonic_timer_has_a_next_fire(self):
+        found = report([service()], [timer(NextElapseUSecRealtime="",
+                                           NextElapseUSecMonotonic="1h 2min 3.5s")],
+                       monotonic=3600.0)
+        self.assertEqual(only_slot(found)["next_fire"], "2026-12-21T12:02:03Z")
+
+
+class TimerAttention(unittest.TestCase):
+    def reason(self, timers):
+        found = report([service()], timers)
+        self.assertEqual(kinds(found), ["timer"])
+        return found["attention"][0]["reason"]
+
+    def test_a_missing_timer(self):
+        self.assertIn("no timer", self.reason([]))
+        self.assertIn("no timer", self.reason([timer(LoadState="not-found")]))
+
+    def test_a_disabled_timer(self):
+        self.assertIn("disabled", self.reason(
+            [timer(UnitFileState="disabled", ActiveState="inactive")]))
+
+    def test_a_disabled_timer_that_still_runs_is_flagged_too(self):
+        self.assertIn("disabled", self.reason([timer(UnitFileState="disabled")]))
+
+    def test_an_enabled_timer_that_is_stopped(self):
+        self.assertIn("not active", self.reason([timer(ActiveState="inactive")]))
+
+    def test_a_timer_that_will_not_fire_again(self):
+        self.assertIn("no next fire", self.reason([timer(NextElapseUSecRealtime="")]))
+
+    def test_a_timer_with_another_name_counts_by_the_unit_it_starts(self):
+        found = report([service()], [timer("nightly.timer", unit="ralph.service")])
+        self.assertEqual(found["attention"], [])
+
+    def test_one_working_timer_is_enough(self):
+        found = report([service()], [timer(ActiveState="inactive", UnitFileState="disabled"),
+                                     timer("nightly.timer", unit="ralph.service")])
+        self.assertEqual(found["attention"], [])
+        self.assertEqual(only_slot(found)["timer"], "nightly.timer")
+
+
+class Repositories(unittest.TestCase):
+    def test_an_unreadable_repository_is_its_own_error_and_attention(self):
+        found = report([service(), service("b.service", "/code/b")],
+                       [timer(), timer("b.timer")],
+                       repositories={"/code/app": {"name": None, "error": "no network"},
+                                     "/code/b": {"name": "o/b", "error": None}})
+        self.assertEqual([loop["error"] for loop in found["loops"]], ["no network", None])
+        self.assertEqual(kinds(found), ["unreadable-repository"])
+        self.assertIn("no network", found["attention"][0]["reason"])
+        self.assertEqual(found["loops"][1]["name"], "o/b")
+
+
+class Text(unittest.TestCase):
+    def test_attention_comes_before_the_loops(self):
+        text = ralph_status.render_text(report([failed()], [timer()]))
+        self.assertLess(text.index("Needs attention"), text.index("NEXT FIRE"))
+
+    def test_journal_text_cannot_drive_the_terminal(self):
+        text = ralph_status.render_text(report(
+            [failed()], [timer()],
+            journals={"ralph.service": {"lines": ["\x1b[2Jgone\x07"], "error": None}}))
+        self.assertIn("gone", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+
+    def test_the_text_view_needs_only_the_serialized_report(self):
+        found = report([failed()], [timer()])
+        self.assertEqual(ralph_status.render_text(json.loads(json.dumps(found))),
+                         ralph_status.render_text(found))
+
+
+FAKE = r'''#!/usr/bin/env python3
+import json, os, sys
+tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+with open(os.environ["FAKE_WORLD"]) as fh:
+    world = json.load(fh)
+with open(os.environ["FAKE_LOG"], "a") as fh:
+    fh.write(json.dumps([tool] + args) + "\n")
+if tool == "git":
+    os.execv(world["git"], ["git"] + args)
+if tool == "systemctl":
+    if world.get("systemctl_error"):
+        sys.exit(world["systemctl_error"])
+    units = world["units"]
+    if "list-units" in args:
+        for name in units:
+            if name not in world["unlisted"]:
+                print(name, "loaded inactive dead A description")
+    elif "list-unit-files" in args:
+        print("ralph@.service static -")
+        for name in world["files"]:
+            print(name, "disabled enabled")
+    elif "show" in args:
+        blocks = []
+        for name in args[args.index("--") + 1:]:
+            props = units.get(name, {"Id": name, "LoadState": "not-found"})
+            blocks.append("\n".join("%s=%s" % item for item in props.items()))
+        print("\n\n".join(blocks))
+    else:
+        sys.exit("unexpected systemctl %s" % args)
+elif tool == "journalctl":
+    print("fatal: loose object is corrupt")
+elif tool == "gh":
+    if os.getcwd() in world["gh_errors"]:
+        sys.exit(world["gh_errors"][os.getcwd()])
+    print(json.dumps({"nameWithOwner": "o/" + os.path.basename(os.getcwd())}))
+'''
+
+
+class Command(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        self.log = os.path.join(self.tmp, "calls.log")
+        git = subprocess.run(["bash", "-c", "command -v git"], check=True, text=True,
+                             stdout=subprocess.PIPE).stdout.strip()
+        for tool in ("systemctl", "journalctl", "gh", "git"):
+            path = os.path.join(self.bin, tool)
+            with open(path, "w") as fh:
+                fh.write(FAKE)
+            os.chmod(path, 0o755)
+        self.app, self.other = self.repo("app"), self.repo("other")
+        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {}}
+
+    def repo(self, name):
+        path = os.path.join(self.tmp, name)
+        origin = path + ".git"
+        for args in (["init", "-q", "--bare", origin], ["init", "-q", path],
+                     ["-C", path, "remote", "add", "origin", origin]):
+            subprocess.run(["git"] + args, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        return path
+
+    def units(self, *units):
+        # The command reads the real clock, so its next fire is far ahead.
+        self.world["units"] = {
+            unit["Id"]: dict(unit, NextElapseUSecRealtime="Mon 2099-12-21 15:00:00 UTC")
+            if unit["Id"].endswith(".timer") else unit for unit in units}
+
+    def status(self, *args):
+        with open(os.path.join(self.tmp, "world.json"), "w") as fh:
+            json.dump(self.world, fh)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], TZ="UTC",
+                   FAKE_WORLD=os.path.join(self.tmp, "world.json"), FAKE_LOG=self.log)
+        # The fakes on PATH must win over a Tick's own provider binaries.
+        for adapter in ralph_agent.PROVIDERS.values():
+            env.pop(adapter.binary_env, None)
+        # As inside a Tick: a read-only subcommand is never fenced.
+        env["RALPH_SLOT"] = "3"
+        return subprocess.run([RALPH, "--status"] + list(args), cwd=self.tmp, env=env,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def calls(self):
+        with open(self.log) as fh:
+            return [json.loads(line) for line in fh]
+
+    def snapshot(self):
+        found = {}
+        for repo in (self.app, self.other, self.app + ".git", self.other + ".git"):
+            for folder, _, names in os.walk(repo):
+                found[folder] = os.stat(folder).st_mtime_ns
+                for name in names:
+                    path = os.path.join(folder, name)
+                    found[path] = os.stat(path).st_mtime_ns
+        return found
+
+    def healthy(self):
+        self.units(service("ralph.service", self.app), timer(),
+                   service("nightly-loop.service", self.other), timer("nightly-loop.timer"),
+                   service("dbus.service", "/", command="/usr/bin/dbus-daemon"))
+
+    def test_a_healthy_machine_exits_zero_with_every_loop(self):
+        self.healthy()
+        done = self.status()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for text in ("Nothing needs attention", self.app, "o/app", "ralph.service",
+                     self.other, "nightly-loop.service", "idle", "success",
+                     "2026-12-21 10:02"):
+            self.assertIn(text, done.stdout)
+        self.assertNotIn("dbus", done.stdout)
+
+    def test_a_template_instance_is_found_through_its_timer(self):
+        self.units(service("ralph@2.service", self.app, Environment="RALPH_SLOT=2"),
+                   timer("ralph@2.timer"))
+        self.world["unlisted"] = ["ralph@2.service"]
+        done = self.status("--json")
+        slot = json.loads(done.stdout)["loops"][0]["slots"][0]
+        self.assertEqual((slot["unit"], slot["slot"]), ("ralph@2.service", "2"))
+
+    def test_an_unloaded_loop_with_a_disabled_timer_is_found_and_flagged(self):
+        self.units(service("ralph.service", self.app),
+                   timer(UnitFileState="disabled", ActiveState="inactive"))
+        self.world["unlisted"] = self.world["files"] = ["ralph.service", "ralph.timer"]
+        done = self.status()
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn("ralph.timer is disabled", done.stdout)
+
+    def test_a_failed_slot_shows_its_last_invocations_journal(self):
+        self.units(failed("ralph.service", self.app), timer())
+        done = self.status()
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn("loose object is corrupt", done.stdout)
+        journal = [call for call in self.calls() if call[0] == "journalctl"]
+        self.assertEqual(len(journal), 1)
+        self.assertIn("USER_INVOCATION_ID=" + "a" * 32, journal[0])
+
+    def test_json_prints_the_versioned_report(self):
+        self.units(failed("ralph.service", self.app), timer())
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        document = json.loads(done.stdout)
+        self.assertEqual(document["version"], "ralph-status/v1")
+        self.assertEqual([item["kind"] for item in document["attention"]], ["failed-tick"])
+        self.assertEqual(document["loops"][0]["slots"][0]["journal"],
+                         ["fatal: loose object is corrupt"])
+
+    def test_one_unreadable_repository_does_not_hide_the_others(self):
+        gone = os.path.join(self.tmp, "gone")
+        plain = os.path.join(self.tmp, "plain")
+        os.mkdir(plain)
+        self.units(service("ralph.service", self.app), timer(),
+                   service("other.service", self.other), timer("other.timer"),
+                   service("gone.service", gone), timer("gone.timer"),
+                   service("plain.service", plain), timer("plain.timer"))
+        self.world["gh_errors"] = {self.other: "gh: not logged in"}
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        loops = {loop["repository"]: loop for loop in json.loads(done.stdout)["loops"]}
+        self.assertEqual(len(loops), 4)
+        self.assertIsNone(loops[self.app]["error"])
+        self.assertIn("not logged in", loops[self.other]["error"])
+        self.assertIn("does not exist", loops[gone]["error"])
+        self.assertIn("not a git repository", loops[plain]["error"])
+        self.assertEqual(loops[self.other]["slots"][0]["health"], "idle")
+
+    def test_no_systemd_is_an_error_not_a_clean_bill_of_health(self):
+        self.world["systemctl_error"] = "Failed to connect to bus"
+        done = self.status()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("Failed to connect to bus", done.stderr)
+
+    def test_an_unknown_argument_is_refused(self):
+        self.assertEqual(self.status("--nope").returncode, 2)
+
+    def test_the_command_changes_nothing(self):
+        self.units(failed("ralph.service", self.app), timer(),
+                   service("other.service", self.other, ActiveState="activating"),
+                   timer("other.timer"))
+        before = self.snapshot()
+        self.assertEqual(self.status().returncode, 3)
+        # No lock file, ref, FETCH_HEAD, index refresh or clone id anywhere.
+        self.assertEqual(self.snapshot(), before)
+        reads = {"systemctl": ("list-units", "list-unit-files", "show"),
+                 "gh": ("repo view",), "git": ("rev-parse",)}
+        tools = set()
+        for call in self.calls():
+            tools.add(call[0])
+            if call[0] == "journalctl":
+                self.assertFalse([arg for arg in call if arg.startswith(
+                    ("--vacuum", "--rotate", "--flush", "--sync"))], call)
+                continue
+            words = " ".join(arg for arg in call[1:] if not arg.startswith("-"))
+            self.assertTrue(words.startswith(reads[call[0]]), call)
+        self.assertEqual(tools, {"systemctl", "journalctl", "gh", "git"})
+
+    def test_help_documents_it(self):
+        done = subprocess.run([RALPH, "--help"], text=True, stdout=subprocess.PIPE)
+        self.assertIn("ralph --status [--json]", done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

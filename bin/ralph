@@ -6,6 +6,7 @@
 #   ralph --check-config [PATH]   Validate .ralph.yml (default ./.ralph.yml) and exit.
 #   ralph --lint-story PATH       Validate a canonical Ralph story issue (JSON, or - for stdin).
 #   ralph --dry-run [PATH]        Scan the backlog and print the next action, changing nothing.
+#   ralph --status [--json]       Report every Ralph Loop on this machine and what needs attention, read-only.
 #   ralph --run                   Run one unattended tick (bin/ralph.sh): select, work, promote.
 #   ralph --slot                  Print "NUMBER LOCK SLOT_PATH" for the Slot this Tick runs in (ADR-0008).
 #   ralph --slot-ensure PATH [COMMITISH]  Provision or repair the Slot worktree at PATH.
@@ -63,6 +64,7 @@ usage: ralph --init [CONFIG]
        ralph --check-pointer [CONFIG]
        ralph --lint-story PATH
        ralph --dry-run [PATH]
+       ralph --status [--json]
        ralph --run
        ralph --slot
        ralph --slot-ensure PATH [COMMITISH]
@@ -203,6 +205,16 @@ usage: ralph --init [CONFIG]
                           changing anything. Reads a JSON backlog from PATH
                           (or - for stdin); with no PATH, scans the live
                           backlog via gh.
+  --status [--json]       Report every Ralph Loop on this machine, changing
+                          nothing. A Loop is found by a systemd user service
+                          that runs a tick, whatever its name, and has one row
+                          per Slot: unit, running/idle/failed, last start and
+                          result, next fire, and a failed Slot's journal tail.
+                          What needs attention comes first: a failed tick, a
+                          missing or disabled timer, an unreadable repository.
+                          --json prints the report document (ralph-status/v1).
+                          Exits 0 when nothing needs attention, 3 when
+                          something does, 2 when systemd cannot be asked.
   --run                   Run one unattended tick (the scheduler's entry point,
                           bin/ralph.sh): flock-guarded, validates .ralph.yml,
                           then drives --dry-run and works each selected story in
@@ -719,6 +731,10 @@ dispatch() {
     --check-pointer)
       shift
       exec python3 "$RALPH_HOME/lib/ralph_pointer.py" "$RALPH_HOME" "$@"
+      ;;
+    --status)
+      shift
+      exec python3 "$RALPH_HOME/lib/ralph_status.py" "$@"
       ;;
     --run)
       shift
