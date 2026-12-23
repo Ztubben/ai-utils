@@ -1,0 +1,28 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py -k test_the_repaired_head_gets_its_own_ci_and_review_and_merges
+    ci: test
+  2:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_complete.py -k FailingChecks
+      - python3 -m unittest discover -s test/unit -p test_review_wait.py -k RedCheck
+      - python3 -m unittest discover -s test/unit -p test_review_repair.py -k Log -k test_a_repaired_head_never_launches_again
+  3:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_wait.py -k RedCheck
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py -k test_a_requested_change_is_answered -k test_a_check_that_is_red_before_any_review
+  4:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_repair.py -k test_a_fix_is_published_on_top -k test_rewritten_history_is_never_published -k test_a_claim_lost
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py -k test_the_repaired_head_gets_its_own_ci_and_review_and_merges
+  5:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_repair.py -k attempt
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py -k test_a_story_that_stays_red -k test_a_repair_without_a_commit
+  6:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_review_repair.py -k test_a_repair_without_a_commit_parks
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py -k test_a_repair_without_a_commit
+  7:
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -p test_red_ci.py
+    ci: test
