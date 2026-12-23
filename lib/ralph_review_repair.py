@@ -186,7 +186,21 @@ def repair(story, pull_request, config, root):
             unpublished = checkout.head()
         except (OSError, RuntimeError):
             unpublished = old       # this clone never worked the Story
-        if unpublished != old and checkout.is_ancestor(old, unpublished):
+        appended = unpublished != old and checkout.is_ancestor(old, unpublished)
+        # Its Attempt may have been the last one, with the block that follows it
+        # never applied. Asked before the push: a new head carries no marker, so
+        # nothing would ask again.
+        checked, blocked = ralph_failure.block_if_spent(
+            number, config["limits"]["max_attempts"], cwd=root)
+        if not checked:
+            sys.stderr.write("FAILED: could not check or apply the Attempt limit "
+                             "of #%s; nothing was pushed\n" % number)
+            return 1
+        if blocked:
+            if appended:
+                push()
+            return BLOCKED
+        if appended:
             return push()
         return park("Its one repair has already run and published no fix.")
 

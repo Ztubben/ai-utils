@@ -486,6 +486,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   push. A provider that stopped (exit 10 or 12) records nothing, so the head is still owed
   its repair. A marked head never launches again: an unpublished local fix that descends
   from it is pushed (the earlier push failed), and otherwise the Story is parked again.
+  GOTCHA: the Attempt's comment lands before its label edit, so a marked head may owe the
+  Story its block. `ralph_failure.block_if_spent` settles that *before* any retried push.
 - **How a repair ends**: a descendant commit is pushed by explicit refs. No new commit, or
   rewritten history (never published), parks the Story with the check, its link and the
   agent's explanation (exit 23). The last allowed Attempt blocks (exit 19); its fix is still

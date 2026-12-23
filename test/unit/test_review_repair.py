@@ -38,6 +38,8 @@ elif args[:2] == ["issue", "comment"]:
         code = 1
     else:
         state["comments"].append(args[args.index("--body") + 1])
+elif args[:2] == ["issue", "edit"] and state.get("refuse_edits"):
+    code = 1
 elif args[:2] == ["issue", "edit"]:
     for flag, value in zip(args, args[1:]):
         if flag == "--add-label": state["labels"].append(value)
@@ -184,6 +186,25 @@ class Repair(RepairHarness):
         self.assertEqual(self.on_origin(), self.fixed)
         self.assertIn("state:blocked", self.state()["labels"])
         self.assertNotIn("needs-human", self.state()["labels"])
+
+    def test_a_last_attempt_whose_block_failed_is_blocked_on_the_next_look(self):
+        """The Attempt is on the Story, but its label edit failed (F-1)."""
+        self.max_attempts = 1
+        self.write_state(refuse_edits=True)
+        self.assertEqual(self.repair(self.fix), 1)
+        self.assertEqual(self.repair(), 1)
+        self.assertEqual(self.on_origin(), self.head,
+                         "published a fix the Story's limit does not allow")
+        self.write_state(refuse_edits=False)
+
+        self.assertEqual(self.repair(), repair.BLOCKED)
+
+        labels = self.state()["labels"]
+        self.assertIn("state:blocked", labels)
+        self.assertNotIn("state:in-review", labels)
+        self.assertNotIn("needs-human", labels)
+        self.assertEqual(self.on_origin(), self.fixed)
+        self.assertEqual((len(self.prompts), len(self.attempts())), (1, 1))
 
     def test_a_provider_that_stopped_leaves_the_head_owed_its_repair(self):
         rc = self.repair(kind=ralph_agent.INFRASTRUCTURE_FAILURE)
