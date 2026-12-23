@@ -1527,11 +1527,23 @@ work_backlog() {
         fi
         # Every unskipped Story consumes the same freshness backlog reads,
         # whether or not its branch resolved.
-        local fresh
+        local fresh checkout_rc=0
         fresh="$("$RALPH_BIN" --needs-freshness "$issue" 2>/dev/null || true)"
+        if [[ "$branch_resolved" == yes ]]; then
+          checkout_story_branch "$STORY_BRANCH" "$STORY_CUT_FROM" "$base_branch" || checkout_rc=$?
+        fi
         if [[ "$branch_resolved" != yes ]]; then
           log "cannot resolve the branch for #$issue; leaving the checkout to the iteration"
-        elif ! checkout_story_branch "$STORY_BRANCH" "$STORY_CUT_FROM" "$base_branch"; then
+        elif (( checkout_rc == RC_MERGED_BRANCH_KEPT )); then
+          # The deletion after the merge failed too, so another Tick is unlikely
+          # to do better, and ending this one would hold up the whole backlog.
+          if ! park_story "$issue" "Delete the branch \`$STORY_BRANCH\` on origin by hand, then remove needs-human: it was already merged and the rework starts on a fresh one, but origin refused to delete it."; then
+            log "could not park #$issue; ending tick (next tick retries)"
+            return 0
+          fi
+          n=$(( n + 1 ))
+          continue
+        elif (( checkout_rc != 0 )); then
           log "could not check out $STORY_BRANCH for #$issue; ending tick (next tick retries)"
           return 1
         elif [[ "$fresh" == "yes" ]] && ! freshness_merge "$issue" "$base_branch"; then

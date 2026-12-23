@@ -251,3 +251,44 @@ merged_leftover_world() {
   grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
   git -C "$SP" merge-base --is-ancestor "$MERGED_HEAD" "$STORY_BRANCH"
 }
+
+# The same world, but the best-effort deletion of the merged branch on origin
+# failed, and a sibling has landed on the base since (F-2 of #186's review).
+surviving_remote_world() {
+  merged_leftover_world
+  git -C "$SP" push -q origin "$MERGED_HEAD:refs/heads/$STORY_BRANCH"
+  echo sibling >"$SP/sibling.txt"; commit "$SP" sibling
+  git -C "$SP" push -q origin main
+}
+
+@test "a merged branch that survived on origin is deleted and cut again (#186)" {
+  surviving_remote_world
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  [ "$(git -C "$SP" rev-parse "$STORY_BRANCH")" = "$(git -C "$SP" rev-parse origin/main)" ]
+  # Gone from origin too: the rework's own push must not be a non-fast-forward.
+  ! git -C "$ORIGIN" rev-parse -q --verify "refs/heads/$STORY_BRANCH"
+}
+
+@test "a surviving branch with a commit no pull request merged is resumed (#186)" {
+  surviving_remote_world
+  git -C "$SP" switch -q "$STORY_BRANCH"
+  echo more >>"$SP/s7.txt"; commit "$SP" pushed-later
+  local kept; kept="$(git -C "$SP" rev-parse HEAD)"
+  git -C "$SP" push -q origin "$STORY_BRANCH"
+  git -C "$SP" switch -q main
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  git -C "$SP" merge-base --is-ancestor "$kept" "$STORY_BRANCH"
+  [ "$(git -C "$ORIGIN" rev-parse "refs/heads/$STORY_BRANCH")" = "$kept" ]
+}
+
+@test "a merged branch origin will not delete parks the Story (#186)" {
+  surviving_remote_world
+  git -C "$ORIGIN" config receive.denyDeletes true
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  ! grep -q '^claude ' "$RALPH_LOG"
+  grep -q '^gh issue edit 7 --add-label needs-human' "$RALPH_LOG"
+  grep -q "Delete the branch .$STORY_BRANCH. on origin" "$RALPH_LOG"
+  [ "$(git -C "$ORIGIN" rev-parse "refs/heads/$STORY_BRANCH")" = "$MERGED_HEAD" ]
+}

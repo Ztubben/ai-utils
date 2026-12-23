@@ -1,7 +1,9 @@
 """Agent Bench Verification through the real Tick (#185, #186, ADR-0012)."""
 import json
+import os
 import tempfile
 import unittest
+from unittest import mock
 
 import harness
 import invariants
@@ -13,6 +15,14 @@ FEATURE = {"number": 10, "title": "The salutations Feature", "labels": ["prd"],
 SIBLING = {"number": 2, "title": "Add the farewell",
            "labels": ["type:afk", "prio:2", "state:ready", "needs-human"],
            "body": "## Acceptance Criteria\n- [ ] it exists\n\nParent: #10\nDepends on: None\n"}
+
+# An `update` hook: the best-effort cleanup after the first merge fails once.
+REFUSE_FIRST_DELETION = """#!/bin/sh
+case "$1 $3" in
+  refs/heads/ralph/*" 0000000000000000000000000000000000000000")
+    [ -e refused ] || { touch refused; exit 1; } ;;
+esac
+"""
 
 
 def world_spec(**over):
@@ -95,6 +105,23 @@ class BenchAgent(unittest.TestCase):
                 self.assertEqual(self.bench_runs(), [])
 
     def test_a_bench_failed_feature_story_is_reworked_on_a_fresh_pull_request(self):
+        self.rework_a_feature_story()
+
+    def test_the_rework_is_fresh_when_the_merged_branch_survived_on_origin(self):
+        build = harness.World._build
+
+        def refusing_the_first_deletion(world):
+            build(world)
+            hook = os.path.join(world.remote, "hooks", "update")
+            with open(hook, "w") as fh:
+                fh.write(REFUSE_FIRST_DELETION)
+            os.chmod(hook, 0o755)
+
+        with mock.patch.object(harness.World, "_build", refusing_the_first_deletion):
+            self.rework_a_feature_story()
+        self.assertTrue(os.path.exists(os.path.join(self.world.remote, "refused")))
+
+    def rework_a_feature_story(self):
         spec = harness.load("hil_bench_agent_fails")
         story = spec["github"]["issues"][0]
         story["body"] = story["body"].replace("Parent: None", "Parent: #10")
