@@ -2,14 +2,17 @@
 
 `ralph --bench-story` runs one Bench Agent for a Story at `state:awaiting-bench`,
 detached at the Story's bench anchor, and acts on its `ralph-bench/v1` Bench
-Report. A `pass` closes the Story as Passing. Any other valid verdict parks it
-on `needs-human` with the report posted (#186 gives those their own outcomes).
+Report. A `pass` closes the Story as Passing. `continuing` leaves it where it is
+until the report's next check, when another Bench Agent goes on with the run
+from the earlier reports (#187). Any other valid verdict parks it on
+`needs-human` with the report posted (#186 gives those their own outcomes).
 A missing or invalid report is an infrastructure failure: nothing is written,
 and a later Tick tries again.
 
 The report is posted before it is acted on, so a run whose outcome could not be
 completed is finished from the recorded report, never by driving the bench again.
 """
+import datetime
 import json
 import os
 import re
@@ -50,6 +53,8 @@ MAX_REPORT_BYTES = 25000
 # runs on real hardware, and anyone may comment on a public issue.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
 
 class Validation:
     def __init__(self, ok, errors, report=None):
@@ -77,13 +82,22 @@ def bench_anchor(comments):
     return found
 
 
-def latest_report(comments, anchor, steps):
-    """The latest valid Bench Report recorded for *anchor*, or None.
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _time(text):
+    return datetime.datetime.strptime(text, TIME_FORMAT).replace(
+        tzinfo=datetime.timezone.utc)
+
+
+def recorded_reports(comments, anchor, steps):
+    """Every valid Bench Report recorded for *anchor*, oldest first.
 
     A record is held to the contract again, as strictly as the agent's own
     output: a comment can be edited, and so can the procedure it reported on.
     """
-    found = None
+    found = []
     for body in _trusted_bodies(comments):
         match = _REPORT.match(body)
         if match and match.group(1) == anchor:
@@ -94,8 +108,33 @@ def latest_report(comments, anchor, steps):
             model = record.pop("model", None) if isinstance(record, dict) else None
             if (isinstance(model, str) and model.strip()
                     and validate_report(record, anchor, steps).ok):
-                found = dict(record, model=model)
+                found.append(dict(record, model=model))
     return found
+
+
+def latest_report(comments, anchor, steps):
+    """The latest valid Bench Report recorded for *anchor*, or None."""
+    return (recorded_reports(comments, anchor, steps) or [None])[-1]
+
+
+def _pending_check(report, now):
+    """The next check of a `continuing` *report* while it is ahead, else None."""
+    if report and report["verdict"] == "continuing" and _time(report["next_check"]) > now:
+        return report["next_check"]
+    return None
+
+
+def not_due_until(body, comments, now=None):
+    """When the bench run of a Story is next due, or None when it is due now.
+
+    Only the latest report for the current anchor can hold a Story back, so
+    rework, which records a new anchor, starts a fresh run at once.
+    """
+    found = bench_anchor(comments)
+    if found is None:
+        return None
+    return _pending_check(
+        latest_report(comments, found[0], step_count(procedure(body))), now or _now())
 
 
 def _unfenced(lines):
@@ -147,12 +186,13 @@ def step_count(text):
     return count
 
 
-def validate_report(payload, anchor, steps):
+def validate_report(payload, anchor, steps, now=None):
     """Validate one Bench Report against the run it claims to describe.
 
     *steps* is the procedure's step count. The report never decides it: with
-    none to count, no report can show that every step ran. Refused whole, never
-    repaired.
+    none to count, no report can show that every step ran. *now* is given for a
+    new report, whose next check must be ahead of it; the next check of a
+    recorded one may have passed. Refused whole, never repaired.
     """
     if not isinstance(payload, dict):
         return Validation(False, ["(root): the Bench Agent returned no Bench Report"])
@@ -186,13 +226,40 @@ def validate_report(payload, anchor, steps):
         errors.append("verdict: 'fail' requires at least one failed step")
     if verdict == "needs-human" and ("needs-human" not in results or "failed" in results):
         errors.append("verdict: 'needs-human' requires a needs-human step and no failed one")
+    if verdict == "continuing" and ("skipped" not in results or "failed" in results):
+        errors.append("verdict: 'continuing' requires a skipped step, the one still "
+                      "under way, and no failed one")
+    errors += _next_check_errors(payload, now)
     if errors:
         return Validation(False, errors)
     return Validation(True, [], payload)
 
 
-def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
-    """What one Bench Agent is told: the shipped prompt and this Story's bench."""
+def _next_check_errors(payload, now):
+    next_check = payload.get("next_check")
+    if payload["verdict"] != "continuing":
+        return [] if next_check is None else [
+            "next_check: only a 'continuing' report has one"]
+    if next_check is None:
+        return ["next_check: 'continuing' requires the time of the next check"]
+    try:
+        due = _time(next_check)
+    except ValueError:
+        return ["next_check: %s is not a date and time" % next_check]
+    if now is not None and due <= now:
+        return ["next_check: %s is not in the future (it is %s)"
+                % (next_check, now.strftime(TIME_FORMAT))]
+    return []
+
+
+def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT,
+                 earlier=(), now=None):
+    """What one Bench Agent is told: the shipped prompt and this Story's bench.
+
+    *earlier* is the reports already recorded for this anchor, oldest first.
+    They are shown as JSON, whose escaping keeps raw bench output inside its
+    fence.
+    """
     with open(prompt_path) as fh:
         template = fh.read().rstrip()
     text = procedure(story.get("body"))
@@ -201,9 +268,13 @@ def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
         "Story: #%s %s" % (story["number"], story.get("title") or ""),
         "Bench anchor: %s" % anchor,
         "Procedure steps: %d" % step_count(text),
+        "Current time: %s" % (now or _now()).strftime(TIME_FORMAT),
         "", "## Bench Instructions", "",
         (instructions or "").strip("\n") or "The project configured no bench instructions.",
-        "", "## Bench Test Procedure", "", text, ""])
+        "", "## Bench Test Procedure", "", text, "",
+        "## Earlier Bench Reports", "",
+        "```json\n%s\n```" % json.dumps(list(earlier), indent=2) if earlier
+        else "None: this is the first run at this anchor.", ""])
 
 
 def report_comment(report, model):
@@ -215,6 +286,8 @@ def report_comment(report, model):
     lines = [REPORT_MARKER_TEMPLATE % report["anchor"], "",
              "## Bench Report: %s" % report["verdict"], "",
              "Bench Agent model: `%s`. Verified commit: %s." % (model, report["anchor"])]
+    if "next_check" in report:
+        lines += ["", "Next check: %s." % report["next_check"]]
     for title, text in [("Summary", report["summary"])] + [
             ("Step %d: %s" % (e["step"], e["result"]), e["evidence"])
             for e in report["steps"]]:
@@ -317,6 +390,10 @@ def _orphan_merge(story, comments, report, config, root):
 def finish(story, comments, report, config, root):
     """Act on a recorded Bench Report; return an exit code."""
     number = story["number"]
+    if report["verdict"] == "continuing":
+        print("OK: the bench run of #%s goes on; its next check is due at %s"
+              % (number, report["next_check"]))
+        return 0
     if report["verdict"] != "pass":
         open_steps = [str(e["step"]) for e in report["steps"] if e["result"] != "passed"]
         return _park(story, "The Bench Agent reported `%s` at %s: see step(s) %s in its "
@@ -383,16 +460,18 @@ def bench_story(story, config, root):
     if found is None:
         return _refuse(["anchor: #%s has no bench anchor comment" % number])
     anchor, pull = found
-    recorded = latest_report(comments, anchor, steps)
-    if recorded is not None and recorded["verdict"] == "pass":
-        return finish(story, comments, recorded, config, root)
+    earlier = recorded_reports(comments, anchor, steps)
+    # A `continuing` one is not due when another Slot recorded it after this
+    # Tick selected the Story.
+    if earlier and (earlier[-1]["verdict"] == "pass" or _pending_check(earlier[-1], _now())):
+        return finish(story, comments, earlier[-1], config, root)
 
     instructions = None
     path = config["bench"].get("instructions")
     if path:
         with open(os.path.expanduser(path)) as fh:
             instructions = fh.read()
-    prompt = bench_prompt(story, anchor, instructions)
+    prompt = bench_prompt(story, anchor, instructions, earlier=earlier)
     errors = checkout_anchor(anchor, pull, root)
     if errors:
         return _refuse(errors)
@@ -411,7 +490,7 @@ def bench_story(story, config, root):
             ralph_agent.failure_report("bench agent", outcome)))
         return outcome.cli_exit
     validation = validate_report(
-        ralph_review_round.extract_result(outcome.output), anchor, steps)
+        ralph_review_round.extract_result(outcome.output), anchor, steps, now=_now())
     if not validation.ok:
         _refuse(validation.errors + ["no verdict was recorded; a later Tick runs it again"])
         sys.stderr.write("\n".join(ralph_agent.failure_report("bench agent", outcome)[1:])

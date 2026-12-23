@@ -201,10 +201,11 @@ usage: ralph --init [CONFIG]
   --dry-run [PATH]        Scan the backlog and print the next action
                           (--claimed-issues NUMBERS supplies issues to skip;
                           --remote-claims also skips those other Slots hold).
-                          (resume #N / start #N / no-work / halt) without
+                          (resume #N / bench #N / start #N / no-work / halt) without
                           changing anything. Reads a JSON backlog from PATH
                           (or - for stdin); with no PATH, scans the live
-                          backlog via gh.
+                          backlog via gh. Says on stderr when a bench run it
+                          passed over is due.
   --run                   Run one unattended tick (the scheduler's entry point,
                           bin/ralph.sh): flock-guarded, validates .ralph.yml,
                           then drives --dry-run and works each selected story in
@@ -564,9 +565,10 @@ usage: ralph --init [CONFIG]
                           anchor and launches the story's review model on its
                           Bench Test Procedure. A passing Bench Report is posted
                           and closes the story as Passing (an Orphan Story's pull
-                          request is merged first); any other verdict is posted
-                          and parks it on needs-human. Exits 0 once acted on, 1
-                          on a git/gh failure, 2 on refusal, 10 on a session
+                          request is merged first); a continuing one is posted
+                          and leaves it for its next check; any other verdict
+                          is posted and parks it on needs-human. Exits 0
+                          once acted on, 1 on a git/gh failure, 2 on refusal, 10 on a session
                           limit, 12 on a failed launch or an invalid report
                           (nothing recorded; run again), 21 on a lost Claim.
   --park-story STORY      Park a story on a human (gh --json shape; - for stdin):
