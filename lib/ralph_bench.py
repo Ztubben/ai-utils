@@ -60,9 +60,9 @@ class Validation:
 
 def _trusted_bodies(comments):
     for comment in comments or []:
-        association = comment.get("authorAssociation")
-        if (association is None or association in TRUSTED_ASSOCIATIONS
-                or comment.get("viewerDidAuthor")):
+        # A comment that does not say who wrote it is a stranger's.
+        if (comment.get("authorAssociation") in TRUSTED_ASSOCIATIONS
+                or comment.get("viewerDidAuthor") is True):
             yield comment.get("body") or ""
 
 
@@ -77,16 +77,24 @@ def bench_anchor(comments):
     return found
 
 
-def latest_report(comments, anchor):
-    """The latest Bench Report recorded for *anchor*, or None."""
+def latest_report(comments, anchor, steps):
+    """The latest valid Bench Report recorded for *anchor*, or None.
+
+    A record is held to the contract again, as strictly as the agent's own
+    output: a comment can be edited, and so can the procedure it reported on.
+    """
     found = None
     for body in _trusted_bodies(comments):
         match = _REPORT.match(body)
         if match and match.group(1) == anchor:
             try:
-                found = json.loads(match.group(2))
+                record = json.loads(match.group(2))
             except ValueError:
                 continue
+            model = record.pop("model", None) if isinstance(record, dict) else None
+            if (isinstance(model, str) and model.strip()
+                    and validate_report(record, anchor, steps).ok):
+                found = dict(record, model=model)
     return found
 
 
@@ -123,16 +131,28 @@ def procedure(body):
 
 
 def step_count(text):
-    """How many numbered steps a procedure has; nested lists are not steps."""
-    return sum(1 for line, plain in _unfenced(text.splitlines())
-               if plain and re.match(r" {0,2}\d+[.)]\s+\S", line))
+    """How many steps a procedure has: its top-level list items, numbered or
+    bulleted. An item indented to the text of the one above it is a detail of it.
+    """
+    count, content = 0, None        # content: the column the last step's text is in
+    for line, plain in _unfenced(text.splitlines()):
+        if not plain or not line.strip():
+            continue
+        item = re.match(r"( {0,3})(?:\d+[.)]|[-*+])\s+(?=\S)", line)
+        if item and (content is None or len(item.group(1)) < content):
+            count += 1
+            content = item.end()
+        elif not line.startswith(" "):
+            content = None          # a heading or paragraph ends the list
+    return count
 
 
 def validate_report(payload, anchor, steps):
     """Validate one Bench Report against the run it claims to describe.
 
-    *steps* is the procedure's step count; 0 when it numbers none, and then any
-    steps numbered in order are accepted. Refused whole, never repaired.
+    *steps* is the procedure's step count. The report never decides it: with
+    none to count, no report can show that every step ran. Refused whole, never
+    repaired.
     """
     if not isinstance(payload, dict):
         return Validation(False, ["(root): the Bench Agent returned no Bench Report"])
@@ -151,8 +171,10 @@ def validate_report(payload, anchor, steps):
         errors.append("anchor: the report is about %s, not the bench anchor %s"
                       % (payload["anchor"], anchor))
     numbers = [entry["step"] for entry in payload["steps"]]
-    expected = list(range(1, (steps or len(numbers)) + 1))
-    if numbers != expected:
+    expected = list(range(1, steps + 1))
+    if not steps:
+        errors.append("steps: the procedure has no list items to count as steps")
+    elif numbers != expected:
         errors.append("steps: expected one entry for each of steps 1-%d, in order; got %s"
                       % (len(expected), ", ".join(map(str, numbers))))
     results = {entry["result"] for entry in payload["steps"]}
@@ -174,12 +196,11 @@ def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
     with open(prompt_path) as fh:
         template = fh.read().rstrip()
     text = procedure(story.get("body"))
-    count = step_count(text)
     return "\n".join([
         template, "", "---", "",
         "Story: #%s %s" % (story["number"], story.get("title") or ""),
         "Bench anchor: %s" % anchor,
-        "Procedure steps: %s" % (count or "not numbered; number them yourself, in order"),
+        "Procedure steps: %d" % step_count(text),
         "", "## Bench Instructions", "",
         (instructions or "").strip("\n") or "The project configured no bench instructions.",
         "", "## Bench Test Procedure", "", text, ""])
@@ -352,13 +373,18 @@ def bench_story(story, config, root):
     if errors:
         return _refuse(errors)
     number = story["number"]
+    steps = step_count(procedure(story["body"]))
+    if not steps:
+        return _park(story, "The Bench Test Procedure has no list items, so a Bench "
+                     "Report cannot be checked to cover every step. Write each step as "
+                     "a list item, or verify the Story yourself.", config, root)
     comments = ralph_review_round.story_comments(number, root)
     found = bench_anchor(comments)
     if found is None:
         return _refuse(["anchor: #%s has no bench anchor comment" % number])
     anchor, pull = found
-    recorded = latest_report(comments, anchor)
-    if recorded is not None and recorded.get("verdict") == "pass":
+    recorded = latest_report(comments, anchor, steps)
+    if recorded is not None and recorded["verdict"] == "pass":
         return finish(story, comments, recorded, config, root)
 
     instructions = None
@@ -371,7 +397,8 @@ def bench_story(story, config, root):
     if errors:
         return _refuse(errors)
 
-    outcome, errors = ralph_agent.launch_role(config, "bench", prompt, story=story)
+    outcome, errors = ralph_agent.launch_role(config, "bench", prompt, story=story,
+                                               cwd=root)
     if outcome is None:
         return _refuse(errors)
     event = ralph_usage.invocation_event(
@@ -384,8 +411,7 @@ def bench_story(story, config, root):
             ralph_agent.failure_report("bench agent", outcome)))
         return outcome.cli_exit
     validation = validate_report(
-        ralph_review_round.extract_result(outcome.output), anchor,
-        step_count(procedure(story["body"])))
+        ralph_review_round.extract_result(outcome.output), anchor, steps)
     if not validation.ok:
         _refuse(validation.errors + ["no verdict was recorded; a later Tick runs it again"])
         sys.stderr.write("\n".join(ralph_agent.failure_report("bench agent", outcome)[1:])

@@ -196,3 +196,4 @@ for the code it touches. Add a new learning here, in the file that owns it.
   review profile. It gets the implementation argv, because it drives hardware, but the review
   role's environment: no GitHub credential. It has no context hand-off, since only an iteration
   can write a Handoff. Its usage is recorded in the ledger as phase `bench`.
+  It is launched with `cwd` = the checkout detached at the anchor, which `ROOT` may name.

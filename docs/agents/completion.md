@@ -166,3 +166,5 @@ for the code it touches. Add a new learning here, in the file that owns it.
   run. An Orphan Story is merged in `_orphan_merge` before it is closed, only at the anchor.
   GOTCHA: a report comment quotes raw bench output, which may hold a `json` fence of its own, so
   the record is the *last* fence of the comment, never the first.
+  GOTCHA: `step_count` is the only source of the expected steps, never the report itself; 0
+  parks the Story. `latest_report` holds a record to `validate_report` again before it counts.

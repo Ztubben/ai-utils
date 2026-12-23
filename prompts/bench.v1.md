@@ -50,7 +50,8 @@ End your output with exactly one JSON object, in a fenced `json` block:
 ```
 
 - `steps` holds one entry per step of the procedure, numbered from 1 in its order, whatever
-  numbers the procedure itself uses. The step count is given below.
+  numbers the procedure itself uses. A step is a top-level list item, numbered or
+  bulleted; items nested under it are its details. The step count is given below.
 - `result` is `passed`, `failed`, `skipped` or `needs-human`.
 - `verdict` is:
   - `pass`: every step `passed`. A conditional step whose condition did not arise counts as

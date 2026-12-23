@@ -101,9 +101,10 @@ def credential_free_config_dir():
     return _CREDENTIAL_FREE_CONFIG_DIR
 
 
-def _run_process(argv, prompt, env, term_after=None):
+def _run_process(argv, prompt, env, term_after=None, cwd=None):
     """Launch the provider CLI, hand it the prompt on stdin, and capture the
-    combined output. Returns (exit code, output).
+    combined output. Returns (exit code, output). It runs in *cwd*, by default
+    this process's own directory.
 
     The provider inherits every descriptor this process did, the Slot lock's
     (fd 9 of `bin/ralph.sh`) above all: an agent that outlives its Tick and its
@@ -117,7 +118,7 @@ def _run_process(argv, prompt, env, term_after=None):
     held = []
     before = signal.signal(signal.SIGTERM, lambda *_: held.append(True))
     try:
-        with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE,
+        with subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, close_fds=False,
                               preexec_fn=_default_interrupt) as proc:
@@ -280,9 +281,9 @@ class AgentAdapter:
             return SESSION_EXHAUSTED
         return NORMAL if exit_code == 0 else INFRASTRUCTURE_FAILURE
 
-    def launch(self, prompt, run=None):
+    def launch(self, prompt, run=None, cwd=None):
         """Run one fresh agent process and classify what came back."""
-        run = run or _run_process
+        run = run or functools.partial(_run_process, cwd=cwd)
         try:
             exit_code, output = run(self.argv(), prompt, self.environment())
         except OSError as exc:
@@ -440,8 +441,9 @@ def adapter_for_role(config, role, implementation=None, review=None,
 
 
 def launch_role(config, role, prompt, implementation=None, review=None,
-                allow_same_model=False, run=None, story=None):
-    """Launch `role` in a fresh process. Returns (Outcome, errors)."""
+                allow_same_model=False, run=None, story=None, cwd=None):
+    """Launch `role` in a fresh process, in *cwd* when given. Returns
+    (Outcome, errors). A caller's own `run` decides its directory itself."""
     adapter, errors = adapter_for_role(config, role,
                                        implementation=implementation,
                                        review=review,
@@ -449,7 +451,7 @@ def launch_role(config, role, prompt, implementation=None, review=None,
                                        story=story)
     if adapter is None:
         return None, errors
-    return adapter.launch(prompt, run=run), []
+    return adapter.launch(prompt, run=run, cwd=cwd), []
 
 
 def _cmd_launch(rest):

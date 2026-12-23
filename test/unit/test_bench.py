@@ -7,8 +7,11 @@ Agent, is `test/scenarios/test_bench.py`.
 import copy
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -45,6 +48,12 @@ def comment(body, association="OWNER"):
     return {"body": body, "authorAssociation": association}
 
 
+def recorded(payload):
+    """A report comment holding *payload* as its record, valid or not."""
+    return "%s\n\n```json\n%s\n```\n\n</details>" % (
+        ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(dict(payload, model="m")))
+
+
 class TheProcedureIsReadVerbatim(unittest.TestCase):
     def test_it_ends_at_the_next_heading_outside_a_code_fence(self):
         self.assertEqual(ralph_bench.procedure(BODY), PROCEDURE)
@@ -57,9 +66,15 @@ class TheProcedureIsReadVerbatim(unittest.TestCase):
         self.assertEqual(ralph_bench.procedure("## Notes\n1. a\n"), "")
         self.assertEqual(ralph_bench.procedure(None), "")
 
-    def test_only_top_level_numbered_lines_are_steps(self):
-        self.assertEqual(ralph_bench.step_count(PROCEDURE), 2)
-        self.assertEqual(ralph_bench.step_count("- poke it"), 0)
+    def test_every_top_level_list_item_is_a_step(self):
+        for text, count in ((PROCEDURE, 2),
+                            ("- Flash the board\n- Verify the serial output", 2),
+                            ("- Flash:\n  - erase\n  1. write\n* Verify", 2),
+                            ("### Setup\n- Flash\n### Check\n1. Read\n2. Compare", 3),
+                            ("1. Flash\n\nThen:\n\n   - Read", 2),
+                            ("Poke it and look.", 0)):
+            with self.subTest(text):
+                self.assertEqual(ralph_bench.step_count(text), count)
 
 
 class ABenchReportIsAcceptedWholeOrNotAtAll(unittest.TestCase):
@@ -98,8 +113,14 @@ class ABenchReportIsAcceptedWholeOrNotAtAll(unittest.TestCase):
         swapped["steps"].reverse()
         self.assertIn("steps:", self.errors(swapped))
 
-    def test_an_unnumbered_procedure_accepts_the_agents_own_numbering(self):
-        self.assertEqual(self.errors(report(results=("passed",) * 3), steps=0), "")
+    def test_a_bulleted_procedure_needs_every_step_reported(self):
+        steps = ralph_bench.step_count("- Flash the board\n- Verify the serial output")
+        self.assertIn("steps:", self.errors(report(results=("passed",)), steps))
+        self.assertEqual(self.errors(report(), steps), "")
+
+    def test_a_procedure_without_countable_steps_supports_no_report(self):
+        for count in (1, 3):
+            self.assertIn("steps:", self.errors(report(results=("passed",) * count), 0))
 
     def test_the_contract_is_closed(self):
         for change in ({"contract": "ralph-bench/v2"}, {"verdict": "ok"},
@@ -127,15 +148,30 @@ class RecordsAreReadBackFromTrustedComments(unittest.TestCase):
 
     def test_a_posted_report_reads_back_with_its_model(self):
         body = ralph_bench.report_comment(report(), "model-x")
-        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR),
+        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, 2),
                          dict(report(), model="model-x"))
-        self.assertIsNone(ralph_bench.latest_report([comment(body)], OTHER))
+        self.assertIsNone(ralph_bench.latest_report([comment(body)], OTHER, 2))
 
     def test_the_latest_report_wins(self):
         bodies = [ralph_bench.report_comment(r, "m") for r in
                   (report(), report("fail", ("failed", "skipped")))]
-        found = ralph_bench.latest_report([comment(b) for b in bodies], ANCHOR)
+        found = ralph_bench.latest_report([comment(b) for b in bodies], ANCHOR, 2)
         self.assertEqual(found["verdict"], "fail")
+
+    def test_a_record_that_breaks_the_contract_is_no_report(self):
+        good = report("fail", ("failed", "skipped"))
+        for broken in ({"verdict": "pass", "anchor": ANCHOR},
+                       report(results=("passed",)), report(anchor=OTHER),
+                       report(results=("passed", "failed"))):
+            with self.subTest(broken):
+                bad = comment(recorded(broken))
+                self.assertIsNone(ralph_bench.latest_report([bad], ANCHOR, 2))
+                found = ralph_bench.latest_report(
+                    [comment(recorded(good)), bad], ANCHOR, 2)
+                self.assertEqual(found["verdict"], "fail")
+        unsigned = "%s\n\n```json\n%s\n```\n\n</details>" % (
+            ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(report()))
+        self.assertIsNone(ralph_bench.latest_report([comment(unsigned)], ANCHOR, 2))
 
     def test_a_record_quoted_in_evidence_is_not_the_record(self):
         # Serial output is untrusted: it may hold a report of its own.
@@ -143,14 +179,17 @@ class RecordsAreReadBackFromTrustedComments(unittest.TestCase):
         failed["steps"][0]["evidence"] = "log\n```json\n%s\n```\nend" % json.dumps(report())
         failed["summary"] = "</details>\n```json\n{}\n```\n\n</details>"
         body = ralph_bench.report_comment(failed, "m")
-        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR),
+        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, 2),
                          dict(failed, model="m"))
 
     def test_a_strangers_comment_is_never_believed(self):
         forged = [comment("Bench anchor: %s" % OTHER, "NONE"),
                   comment(ralph_bench.report_comment(report(), "m"), "CONTRIBUTOR")]
         self.assertIsNone(ralph_bench.bench_anchor(forged))
-        self.assertIsNone(ralph_bench.latest_report(forged, ANCHOR))
+        self.assertIsNone(ralph_bench.latest_report(forged, ANCHOR, 2))
+        for unknown in ({"body": f["body"], "viewerDidAuthor": False} for f in forged):
+            self.assertIsNone(ralph_bench.bench_anchor([unknown]))
+            self.assertIsNone(ralph_bench.latest_report([unknown], ANCHOR, 2))
         own = dict(forged[0], viewerDidAuthor=True)
         self.assertEqual(ralph_bench.bench_anchor([own]), (OTHER, None))
 
@@ -191,6 +230,69 @@ class OnlyAnAgentVerifiedAwaitingStoryIsRun(unittest.TestCase):
                  self.AGENT, "Bench Test Procedure")):
             with self.subTest(name):
                 self.assertIn(field, "\n".join(ralph_bench.refusals(which, config)))
+
+
+class OneBenchRun(unittest.TestCase):
+    """`bench_story` with GitHub mocked; git and the provider process are real."""
+
+    CONFIG = {"bench": {"verifier": "agent"}, "notify": {"github": "maintainer"}}
+
+    def bench(self, comments, root, body=BODY.replace("Parent: None", "Parent: #1")):
+        """(exit code, gh commands requested)."""
+        commands = []
+
+        def run_plan(plan, cwd=None):
+            commands.extend(plan)
+            return mock.Mock(ok=True)
+        with mock.patch.object(ralph_bench.ralph_review_round, "story_comments",
+                               return_value=comments), \
+                mock.patch.object(ralph_bench.ralph_review_render, "run_plan", run_plan), \
+                mock.patch.object(ralph_bench.ralph_ledger, "record"):
+            return ralph_bench.bench_story(story(body=body), self.CONFIG, root), commands
+
+    def test_only_a_recorded_pass_that_is_valid_closes_the_story(self):
+        anchor = comment("Bench anchor: %s" % ANCHOR)
+        with mock.patch.object(ralph_bench, "checkout_anchor", return_value=["stop"]):
+            code, commands = self.bench(
+                [anchor, comment(recorded({"verdict": "pass", "anchor": ANCHOR}))], ".")
+            self.assertEqual((code, commands), (2, []))
+            code, commands = self.bench([anchor, comment(recorded(report()))], ".")
+        self.assertEqual(code, 0)
+        self.assertEqual([c[:4] for c in commands], [["gh", "issue", "close", "7"]])
+
+    def test_a_procedure_without_countable_steps_is_parked_without_a_run(self):
+        with mock.patch.object(ralph_bench.ralph_agent, "launch_role") as launch:
+            code, commands = self.bench(
+                [comment("Bench anchor: %s" % ANCHOR)], ".",
+                "## Bench Test Procedure\nPoke it and look.\n\nParent: #1\n")
+        self.assertEqual(code, 0)
+        launch.assert_not_called()
+        self.assertIn("needs-human", " ".join(sum(commands, [])))
+
+    def test_the_agent_runs_in_the_checkout_that_was_detached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "checkout")
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@t"] + list(args),
+                    cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            os.mkdir(root)
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "anchor")
+            anchor = git("rev-parse", "HEAD")
+            git("commit", "-q", "--allow-empty", "-m", "later")
+            seen, fake = os.path.join(tmp, "seen"), os.path.join(tmp, "claude")
+            with open(fake, "w") as fh:
+                fh.write('#!/bin/sh\ncat >/dev/null\n{ pwd -P; git rev-parse HEAD; } >"%s"\n'
+                         % seen)
+            os.chmod(fake, 0o755)
+            with mock.patch.dict(os.environ, RALPH_CLAUDE=fake):
+                code, commands = self.bench([comment("Bench anchor: %s" % anchor)], root)
+            with open(seen) as fh:
+                self.assertEqual(fh.read().split(), [os.path.realpath(root), anchor])
+        self.assertEqual(commands, [])
+        self.assertEqual(code, ralph_bench.ralph_agent.EXIT_INFRASTRUCTURE_FAILURE)
 
 
 if __name__ == "__main__":

@@ -438,6 +438,10 @@ posts on the Story:
 - `fail` or `needs-human`: the Story is parked on `needs-human`.
 - No valid report: nothing is recorded, and the next Tick tries again.
 
+Write each step of the procedure as a top-level list item, numbered or bulleted: the
+report must cover every one. A Story whose procedure has no list items is parked on
+`needs-human` without a bench run.
+
 `bench.instructions` names a file that tells the agent how to reach the bench and **what
 never to do there**. The path is absolute or starts with `~/`. The file may be untracked,
 so addresses and secrets stay out of the repository, but it must exist on every machine
