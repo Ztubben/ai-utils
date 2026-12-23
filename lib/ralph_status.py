@@ -39,6 +39,10 @@ UNREADABLE = "unreadable-repository"
 BREAKER_HALT = "breaker-halt"
 FALLBACK_ISSUE = "fallback-issue"
 
+# `ralph_select.SCAN` caps open and closed issues together, so closed ones can push
+# an old open issue out of it. What is open is therefore read on its own.
+OPEN_ISSUES = ["gh", "issue", "list", "--state", "open", "--limit", "1000",
+               "--json", "number,title,labels,body,state"]
 PULL_REQUESTS = ["gh", "pr", "list", "--state", "open", "--limit", "1000",
                  "--json", "number,url,body"]
 
@@ -269,15 +273,18 @@ def _entry(issue, **more):
     return dict({"number": issue["number"], "title": issue["title"]}, **more)
 
 
-def _backlog(issues, pulls):
+def _backlog(issues, open_issues, pulls):
     """One repository's backlog and its next Tick's decision, and its
-    (kind, reason) attention items. *issues* is the read selection makes."""
+    (kind, reason) attention items. *issues* is the read selection makes, and
+    alone decides the next Tick and whether the Loop is halted."""
     stories = ralph_select.normalize(issues)
-    opened = sorted((s for s in stories if not s["closed"]), key=lambda s: s["number"])
+    opened = sorted(ralph_select.normalize(open_issues), key=lambda s: s["number"])
     work = [s for s in opened if not s["is_prd"] and not s["is_blocker"]]
     managed = ralph_review.review_candidates(pulls)
-    halted_by = [s for s in opened if ralph_select.breaker_tripped(s)]
-    fallback = ralph_fallback.find([i for i in issues if i["state"] == "OPEN"])
+    halted_by = sorted((s for s in stories if not s["closed"]
+                        and ralph_select.breaker_tripped(s)), key=lambda s: s["number"])
+    halting = {s["number"] for s in halted_by}
+    fallback = ralph_fallback.find(open_issues)
     action = ralph_select.select_next(stories)
 
     attention = []
@@ -297,7 +304,7 @@ def _backlog(issues, pulls):
             if ralph_review_round.references_story(pr, s["number"])])
             for s in work if s["state"] == "in-review"],
         "needs_human": [_entry(s, state=s["state"]) for s in opened
-                        if s["needs_human"] and s not in halted_by],
+                        if s["needs_human"] and s["number"] not in halting],
         "blockers": [_entry(s) for s in opened if s["is_blocker"]],
         "halted_by": [_entry(s) for s in halted_by],
         "fallback_issue": _entry(fallback) if fallback else None,
@@ -313,7 +320,8 @@ def build_report(observations, now):
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
     UTC; `journals`, by unit; `repositories`, by path,
-    each its `name`, `error`, and once read its `issues` and open `pulls` (gh JSON).
+    each its `name`, `error`, and once read its `issues` (selection's
+    read), `open_issues` and open `pulls` (gh JSON).
     """
     timers = {}
     for timer in observations["timers"]:
@@ -347,7 +355,7 @@ def build_report(observations, now):
             flag(UNREADABLE, "cannot read the repository: %s" % error)
         backlog = None
         if read.get("issues") is not None:
-            backlog, items = _backlog(read["issues"], read["pulls"])
+            backlog, items = _backlog(read["issues"], read["open_issues"], read["pulls"])
             for kind, reason in items:
                 flag(kind, reason)
         loops.append({"repository": path, "name": read.get("name"), "error": error,
@@ -540,7 +548,8 @@ def _read_repository(path):
     except (ValueError, KeyError, TypeError):
         return {"name": None, "error": "gh gave no repository name"}
     listings = {}
-    for key, command in (("issues", ralph_select.SCAN), ("pulls", PULL_REQUESTS)):
+    for key, command in (("issues", ralph_select.SCAN), ("open_issues", OPEN_ISSUES),
+                         ("pulls", PULL_REQUESTS)):
         out, error = _run(command, cwd=path)
         if error:
             return dict(found, error=error)

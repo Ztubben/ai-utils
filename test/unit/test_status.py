@@ -271,7 +271,8 @@ class Repositories(unittest.TestCase):
 class Backlog(unittest.TestCase):
     def report(self, issues, pulls=()):
         return report([service()], [timer()], repositories={"/code/app": {
-            "name": "o/app", "error": None, "issues": issues, "pulls": list(pulls)}})
+            "name": "o/app", "error": None, "issues": issues, "pulls": list(pulls),
+            "open_issues": [item for item in issues if item["state"] == "OPEN"]}})
 
     def backlog(self, issues, pulls=()):
         return self.report(issues, pulls)["loops"][0]["backlog"]
@@ -600,6 +601,28 @@ class Command(unittest.TestCase):
         self.assertEqual([(item["kind"], item["loop"])
                           for item in json.loads(done.stdout)["attention"]],
                          [("breaker-halt", self.app), ("fallback-issue", self.other)])
+
+    def test_open_issues_older_than_the_selection_scan_are_still_reported(self):
+        # Selection reads the newest 1,000 issues, open or closed.
+        self.units(service("ralph.service", self.app), timer())
+        closed = [issue(number, state="CLOSED") for number in range(1100, 100, -1)]
+        self.world["issues"] = {self.app: closed + [
+            fallback(9), issue(8, "state:ready"), issue(7, "state:in-review"),
+            issue(6, "state:blocked", "needs-human")]}
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        found = json.loads(done.stdout)
+        # The Loop cannot see #6 either, so it is not halted: #6 is only waiting.
+        self.assertEqual([item["kind"] for item in found["attention"]], ["fallback-issue"])
+        backlog = found["loops"][0]["backlog"]
+        self.assertEqual(backlog["fallback_issue"]["number"], 9)
+        self.assertEqual(backlog["counts"], {"ready": 1, "in-progress": 0, "in-review": 1,
+                                             "awaiting-bench": 0, "blocked": 1})
+        self.assertEqual([row["number"] for row in backlog["in_review"]], [7])
+        self.assertEqual([row["number"] for row in backlog["needs_human"]], [6])
+        # The decision stays the one a Tick makes from its own read.
+        self.assertEqual(backlog["next_tick"]["action"], "no-work")
+        self.assertEqual(self.ralph("--dry-run", cwd=self.app).stdout.strip(), "no-work")
 
     def test_a_backlog_that_cannot_be_listed_is_an_error_not_an_empty_one(self):
         self.units(service("ralph.service", self.app), timer())
