@@ -47,6 +47,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`docs/scenario-harness.md`). `test_base_update.py` runs every case for an Orphan and a
   Feature Story. `test_review_update.py` uses real git repositories, because whether a merge
   conflicts and which patches are equal are git's answers.
+- A conflict launches an agent (#219). Any unit harness that drives `update` over a conflict must
+  patch `ralph_agent.launch_role`, as `Updates` in `test_review_update.py` does, or the test
+  launches the **real** provider in its temporary repository. In a scenario the phase is
+  `conflict`; `one-attempt-per-conflict` reads the logged head and `Base commit:`.
 
 - Fencing a takeover in a scenario (#139) needed three harness seams. (1) A **step**
   may carry its own `agents`, merged over the world's for that Tick: an agent reads its
@@ -142,7 +146,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Ticks). No scenario declares them. Records are read with `ralph_review`'s own parsers over
   every commit object the remote ever received (`cat-file --batch-all-objects`, so a squashed,
   deleted branch's heads still count). The invocation limit is `limits.max_attempts + 2 *
-  review.max_rounds`, read from the world's `.ralph.yml`. `test_invariants.py` holds one
+  review.max_rounds`, plus `2 * review.max_rounds` per distinct human arbitration (#227), read from the world's `.ralph.yml`. `test_invariants.py` holds one
   hand-built violating world per invariant -- add one with any new invariant.
   Negotiation profiles (#89): reviewers `cooperative` (approve), `strict-once` (request changes in
   round 1, then approve), `strict` (uphold F-1 every round); implementation `cooperative` (fix

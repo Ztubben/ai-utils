@@ -21,13 +21,16 @@ REVIEW_NO_CREDENTIAL = "You hold **no GitHub credential**"
 # judged is handing it someone else's instructions (#56).
 REVIEWER_SCOPE = "## Scope of This Round"
 
+# Whoever changes code leaves a deferred gating step to GitHub (#216).
+DEFERRED_STEP = "**Never run a deferred step's full command yourself.**"
+
 NO_READ_ONLY = [BUNDLE_READ_ONLY, BUNDLE_NO_MUTATION, REVIEW_READ_ONLY]
 
 CONTRACTS = {
     "iteration": {
         "required": ["# Ralph Iteration Prompt", "Next action:", "RALPH-STORY-COMPLETE",
                      "**Never rewrite history.**", "failed **Attempt**",
-                     "**Evidence folder**", "**Criteria Mapping**"],
+                     "**Evidence folder**", "**Criteria Mapping**", DEFERRED_STEP],
         "forbidden": NO_READ_ONLY,
     },
     "review": {
@@ -40,12 +43,20 @@ CONTRACTS = {
     "response": {
         "required": ["# Ralph Response Prompt", "## Append-only, always", "**new commits**",
                      "## Open findings", "Exact head commit:", "answers nothing",
-                     "## Criteria Mapping"],
+                     "## Criteria Mapping", DEFERRED_STEP],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
+    },
+    "conflict": {
+        "required": ["# Ralph Conflict Prompt", "**one\nattempt**", "**Never push**",
+                     "**only in the conflicted paths**", "**separate commit**",
+                     "ralph-conflict/v1", "Exact head commit:", "Base commit:",
+                     "## Conflicted paths", "## Base commits behind the conflict",
+                     "## The Story", DEFERRED_STEP],
+        "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE, "RALPH-STORY-COMPLETE"],
     },
     "arbitration": {
         "required": ["# Ralph Human Arbitration Prompt", "## Append-only, always",
-                     "**new commits**"],
+                     "**new commits**", DEFERRED_STEP],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
 }

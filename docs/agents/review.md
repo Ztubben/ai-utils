@@ -249,6 +249,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   a human answering a finding directly before escalation is recorded, and the next fresh
   round must not re-litigate what a human already settled. `_author` therefore reads
   `user.login` (REST) as well as `author.login` (`gh --json`).
+  (6) **A human decision starts a fresh budget** (#227). A deadlock has by definition spent
+  the budget, so counting every round ever recorded escalated the human's own fix again at
+  once, never reviewed (#168 / PR #221), and made the human the reviewer of every later
+  commit. `rounds_disputed` is the one count: request-changes reviews after the latest
+  recorded arbitration, either decision, native or marker (`since_arbitration`), and after
+  the latest approving review (#168). Models that keep disagreeing reset nothing, so they
+  still reach a human after `max_rounds` reviews. Only the count restarts: `rounds_spent`,
+  `next_round`, `previous_findings` and `unsettled` still read the whole record, so round
+  numbers never repeat. After an arbitration the notice names the rounds since it.
 - `lib/ralph_review_human.py` is human arbitration through GitHub's own controls (#58,
   PRD #42): pure `human_decision(pr) -> Decision|None`, `approval_for(comments, head)`,
   `approval_plan`, `reopen_plan`, `arbitration_prompt`, plus live
@@ -386,6 +395,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   failed step, so waiting never competes with new work (a completed, blocked, escalated or
   held Story has nothing left to wait for, and the tick goes on); the Story keeps `state:in-review`, which is what makes the
   next tick resume it (and rediscover its pull request) ahead of any `state:ready` work.
+  (6) A gating step with `runs: github` (#216) holds a round back: where `next_step` would
+  return `REVIEW` it returns `WAIT` while `ralph_review_complete.deferred_errors` reports
+  anything on the current head (missing, pending, failing or skipped). `RESPOND`,
+  `ARBITRATE`, `UPDATE` and `ESCALATE` do not wait. `run_round` refuses the same head, so
+  `--review-round` by hand cannot skip the wait. CI time now counts against
+  `review.wait_minutes`, and an expired window prints which deferred check is not green. A
+  red one just waits: Ralph has no red-CI path yet.
   The tick-level lock guarantee is tested with a `RALPH_LOCK_PROBE` `flock -n` probe fired
   from inside the mock `gh` — it reports "free" when nothing holds the lock, so the
   assertion is not vacuous.
@@ -455,8 +471,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   patch, and None equals nothing. (6) `protected_approval` lifts the control-plane hold only
   for the paths listed in `protected`, only while an `APPROVED` arbitration of the head it
   names is on record too (`gate_for` resolves it), and never stands in for the review half. (7) The round
-  limit is counted by `rounds_disputed`, which restarts at an approving review or a human
-  Approve; `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
+  limit is counted by `rounds_disputed`, which restarts at an approving review or any human
+  decision (#227); `rounds_spent` and `next_round` still count every round. (8) The reviewed diff
   starts at the merge base (`at_own_change`), or a head that fell behind would show the base's
   newer changes reversed. A mock `git` that drives a window to completion must therefore
   answer `ls-remote origin refs/heads/...` and `merge-base`. (9) `update` refuses (1) without a
@@ -467,6 +483,37 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (10) A local Story ref with commits the pull request lacks, ahead or diverged, refuses the
   update (1) and moves neither ref: they may exist nowhere else. A ref that is only stale is
   moved. Every later update is refused too, until a person pushes those commits or moves them.
-- **A conflicting base parks the Story** (#168): `park_plan` with the base and the conflicted
-  paths, exit **23** (`EXIT_PARKED`). Nothing is pushed, no Attempt is recorded and the breaker
-  is not asked. It is fenced like the push.
+- **A conflicting base gets one attempt by the Implementation Agent, then parks the Story**
+  (#219, ADR-0011). `_resolve` in `ralph_review_update.py` decides and publishes;
+  `lib/ralph_review_conflict.py` prepares the merge in the Slot, launches the agent
+  (`prompts/conflict.v1.md`), gives the Slot back and judges the answer
+  (`schema/conflict.schema.json`, `verify`). The order is: pair already tried → limit
+  (`MAX_RESOLUTIONS`) → local ref publishable → begin the merge → fence → record the attempt →
+  launch → restore the Slot → judge. Any end without a resolution is `park_plan` with the paths,
+  what was tried and why it stopped, exit **23** (`EXIT_PARKED`): nothing pushed, no Attempt, and
+  the breaker is not asked. A failure *before* the attempt is recorded is retryable (12) instead.
+  GOTCHAS: (1) `ClaimLost` is a `ValueError`: re-raise it before a broad `except`, or a lost
+  Claim parks the Story. (2) A conflicting `git merge-tree` still prints a tree, Git's automatic
+  merge with its markers; `verify` compares the merge commit with that tree. (3) `verify` counts
+  marker lines against both sides, because a file may hold such lines legitimately. A marker is as
+  long as `conflict-marker-size` says, so `Slot.begin_merge` reads the length from the files git
+  wrote (`marker_sizes`, always including the default 7). (4) The
+  attempt (`ralph-conflict-attempt:v1`, keyed by head and base) is recorded before the launch,
+  and a resolution (`conflict` in its base-update record) before the **push**, the reverse of a
+  clean update. So a record may name a head that was never published: `resolutions_in` counts
+  only those the head contains. (5) `record_json` escapes backticks, because a record ends at the
+  first code fence and these hold a model's words. (6) The agent is launched with `no_publish`
+  (`ralph_agent.block_publication`): pushes to `origin`'s repository are rewritten to a transport
+  that does not exist, and `gh` has no credential. Only that repository is blocked, because the
+  gating the agent runs pushes to test remotes of its own. An agent that undoes the block is still
+  detected, and the parking notice names what it pushed; Ralph never force-pushes it away.
+- **What a resolution owes** (#219). `carried` carries neither the review nor the general approval
+  to it. `owed_resolution_review` gives it one round even when `max_rounds` is spent, and the
+  bundle shows `git show --remerge-diff` and the explanations in every later round too. A
+  resolution of a protected path stays in `unapproved_resolutions` until a human approves, also
+  on later heads and when the Story's own diff no longer shows the path. `head_when` dates an
+  approval: only one submitted *after* the resolution was public covers it. The base-update record
+  precedes the push, so it cannot date that; `ralph-resolution-published:v1`, posted after the push,
+  does, or failing that the first later review of another head. The same second counts as before. `hold_notice` shows only those paths. Known and accepted: if the push fails after the
+  record, that unpublished resolution still counts, so a human may be asked for one superfluous
+  approval. It fails safe.

@@ -81,7 +81,8 @@ def protected_for(pull_request, config, root):
 
 class Gate:
     def __init__(self, ok, errors, ci_green=False, review_ok=False,
-                 review_source=None, protected=(), held_for_human=False):
+                 review_source=None, protected=(), held_for_human=False,
+                 unapproved=(), resolutions=()):
         self.ok = ok
         self.errors = errors
         self.ci_green = ci_green
@@ -89,6 +90,10 @@ class Gate:
         self.review_source = review_source
         self.protected = list(protected)
         self.held_for_human = held_for_human
+        # What a human still has to approve: protected paths of the Story's own
+        # change, and resolved conflicts in protected paths (#219).
+        self.unapproved = list(unapproved)
+        self.resolutions = list(resolutions)
 
 
 def _rollup(pull_request):
@@ -155,6 +160,21 @@ def _required_errors(pull_request, required):
     return errors
 
 
+def deferred_errors(pull_request, deferred):
+    """What keeps a review round from starting on this head (#216).
+
+    Each `deferred` step (`ralph_config.deferred_steps`) ran nowhere but on
+    GitHub, so its check must have succeeded on this head before a model
+    invocation is spent on it. No deferred step, no wait.
+    """
+    if not deferred:
+        return []
+    return _required_errors(pull_request, deferred) + [
+        "checks/%s: %s" % (_name(entry), _verdict(entry))
+        for entry in _rollup(pull_request)
+        if _name(entry) in deferred and _verdict(entry) != "passing"]
+
+
 def gate_for(pull_request, comments, protected=(), required=None):
     """Is this head allowed to complete, and if not, why not.
 
@@ -175,7 +195,8 @@ def gate_for(pull_request, comments, protected=(), required=None):
     the mechanism approving changes to itself.  A base update may carry that
     human's approval of the protected part alone (#168): it lifts this hold for
     the paths it compared, only while the approval it names is itself on record,
-    and never stands in for the review half.
+    and never stands in for the review half.  A resolved conflict in a protected
+    path is owed an approval of its own (#219), whatever the head's diff shows.
     """
     head = (pull_request or {}).get("headRefOid")
     errors = []
@@ -210,19 +231,29 @@ def gate_for(pull_request, comments, protected=(), required=None):
     origin = update.get("protected_approval")
     approved = origin and ralph_review_human.approval_for(comments, origin)
     approved_paths = update.get("protected") or [] if approved else []
-    needs_human = not human_ok and not set(protected) <= set(approved_paths)
-    if needs_human:
+    unapproved = [] if human_ok else [path for path in protected
+                                      if path not in approved_paths]
+    if unapproved:
         errors.append(
             "control_plane: %s is protected, so this change needs a native "
             "human approval before it completes, whatever the Story's type"
             % ", ".join(protected))
+    resolutions = ralph_review.unapproved_resolutions(comments)
+    for record in resolutions:
+        errors.append(
+            "control_plane: the conflict in %s was resolved by a model in %s, "
+            "which needs a human approval of its own"
+            % (", ".join(record["conflict"]["protected"]),
+               record["conflict"]["merge"]))
+    needs_human = bool(unapproved or resolutions)
     ok = ci_green and review_ok and not needs_human
     # The notice is only worth posting once everything else is ready: asking a
     # human to approve work CI has not finished checking wastes their attention
     # on a head that may not survive.
     held = needs_human and ci_green and review_ok
     return Gate(ok, errors, ci_green=ci_green, review_ok=review_ok,
-                review_source=source, protected=protected, held_for_human=held)
+                review_source=source, protected=protected, held_for_human=held,
+                unapproved=unapproved, resolutions=resolutions)
 
 
 class Plan:
@@ -240,23 +271,66 @@ class Plan:
         self.cleanup = list(cleanup)
 
 
-def hold_notice(story, protected, handle=None):
+# What the resolutions may take of a GitHub comment (65536 characters).
+MAX_RESOLUTION_TEXT = 48000
+
+
+def _clipped(text, limit):
+    return (text if len(text) <= limit
+            else text[:limit] + "\n[truncated; see the merge commit]")
+
+
+def resolution_sections(resolutions, diffs):
+    """The resolved protected paths, and nothing else of the merge."""
+    lines = []
+    share = MAX_RESOLUTION_TEXT // (2 * max(1, len(resolutions)))
+    for record, diff in zip(resolutions, diffs):
+        conflict = record["conflict"]
+        said = "\n\n".join(
+            "%s\n  Story intended: %s\n  Base intended: %s\n  Result: %s"
+            % (entry["path"], entry["story_intent"], entry["base_intent"],
+               entry["result"])
+            for entry in conflict["resolutions"]
+            if entry["path"] in conflict["protected"])
+        lines += [
+            "### Conflict resolved in %s" % conflict["merge"], "",
+            "The base (at %s) conflicted with this pull request in:"
+            % record["base"], ""
+        ] + ["- `%s`" % path for path in conflict["protected"]] + [
+            "", "The Implementation Agent resolved it and explains:", "",
+            # Fenced: a model's words must not mention or format anything here.
+            ralph_review_context.fenced(_clipped(said, share), "text"), "",
+            "What it changed in Git's automatic merge of these paths:", "",
+            ralph_review_context.fenced(_clipped(diff, share), "diff"), ""]
+    return lines
+
+
+def hold_notice(story, protected, handle=None, resolutions=(), diffs=()):
     """Why this pull request is waiting on a person, in the pull request.
 
     Carries Ralph's notice marker, so a later read of the pull request can tell
     this from a person's own comment -- including the read that looks for the
     approval marker this notice has to quote in order to teach it.
+
+    *protected* is empty when an earlier approval still covers the Story's own
+    change; only the *resolutions* are then left to approve (#219).
     """
     return "\n".join([
         ralph_review.NOTICE_MARKER,
         "",
         "## This change needs a human approval",
         "",
+    ] + ([
         "Story #%s touches the repository's **protected control plane** — the "
         "parts that govern Ralph's own review gate:" % story.get("number", "?"),
         "",
-    ] + ["- `%s`" % path for path in protected] + [
+    ] + ["- `%s`" % path for path in protected] + [""] if protected else [])
+    + ([
+        "A model resolved a conflict with the base in the **protected control "
+        "plane** of Story #%s. No earlier approval covers that resolution."
+        % story.get("number", "?"),
         "",
+    ] + resolution_sections(resolutions, diffs) if resolutions else []) + [
         "Model review is satisfied and CI is green, but that is deliberately "
         "not enough here: a change to the review mechanism approved by the "
         "review mechanism is the mechanism approving changes to itself. This "
@@ -277,7 +351,7 @@ def hold_notice(story, protected, handle=None):
     ] if handle else []))
 
 
-def hold_plan(story, pull_request, protected, handle):
+def hold_plan(story, pull_request, protected, handle, resolutions=(), diffs=()):
     """Say why the change is held, and ask the configured human to look.
 
     The Story is *not* blocked and not closed: nothing has gone wrong, and the
@@ -288,7 +362,7 @@ def hold_plan(story, pull_request, protected, handle):
     if not ralph_review.is_managed_pr(pull_request):
         errors.append("pull_request: #%s is not Ralph-managed"
                       % (pull_request or {}).get("number", "?"))
-    if not protected:
+    if not protected and not resolutions:
         errors.append("control_plane: nothing protected was touched")
     if not handle:
         errors.append("notify/github: no handle to request a review from")
@@ -298,10 +372,12 @@ def hold_plan(story, pull_request, protected, handle):
     head = pull_request.get("headRefOid")
     return ralph_review_render.Plan(True, [], [
         ["gh", "pr", "comment", str(number), "--body",
-         hold_notice(story, protected, handle)],
+         hold_notice(story, protected, handle, resolutions, diffs)],
         ["gh", "pr", "edit", str(number), "--add-reviewer", handle],
         ["gh", "issue", "comment", str(story["number"]), "--body",
-         ralph_review.control_plane_hold_record(head, protected)],
+         ralph_review.control_plane_hold_record(head, dict.fromkeys(
+             list(protected) + [path for record in resolutions
+                                for path in record["conflict"]["protected"]]))],
     ], head=head)
 
 
@@ -440,10 +516,32 @@ def fetch_prd(story, root):
     return json.loads(proc.stdout)
 
 
-def hold(story, pull_request, config, root, protected):
+def _protected_diff(record, root):
+    conflict = record["conflict"]
+    try:
+        return ralph_review_context.remerge_diff(
+            root, conflict["merge"], conflict["protected"]) or "(nothing)"
+    except (OSError, RuntimeError) as exc:
+        # The person is asked anyway, and told what they cannot see here.
+        return "(could not be read here: %s)" % exc
+
+
+def hold(story, pull_request, config, root, protected, comments=None):
     """Post the control-plane notice and ask a human; return an exit code."""
     handle = ((config or {}).get("notify") or {}).get("github")
-    plan = hold_plan(story, pull_request, protected, handle)
+    if comments is None:
+        try:
+            comments = ralph_review_round.story_comments(story["number"], root)
+        except (OSError, ValueError, RuntimeError) as exc:
+            sys.stderr.write("ralph: could not read the Story's rounds: %s\n" % exc)
+            return 1
+    gate = gate_for(pull_request, comments, protected=protected,
+                    required=required_checks(config))
+    if gate.resolutions and not gate.unapproved:
+        protected = []
+    plan = hold_plan(story, pull_request, protected, handle, gate.resolutions,
+                     [_protected_diff(record, root)
+                      for record in gate.resolutions])
     if not plan.ok:
         sys.stderr.write("REFUSED: control-plane hold\n")
         for error in plan.errors:
@@ -455,7 +553,8 @@ def hold(story, pull_request, config, root, protected):
                          % (run.failed.returncode, " ".join(run.failed.args)))
         return 1
     print("OK: #%s touches the protected control plane (%s); @%s was asked to "
-          "approve PR #%s" % (story["number"], ", ".join(protected), handle,
+          "approve PR #%s" % (story["number"], ", ".join(
+              list(protected) or ["a resolved conflict"]), handle,
                               pull_request.get("number", "?")))
     return 0
 

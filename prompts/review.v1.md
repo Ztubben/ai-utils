@@ -23,6 +23,9 @@ the term HIL.
   `.ralph.yml`, by default `docs/evidence/{issue}/`) and check that they show what the
   criterion asks for. Committed files satisfy it; nothing needs attaching to the pull
   request.
+- If the bundle has a section "Resolved Conflicts with the Base", judge every resolution in
+  it **in full**, whatever round this is: nobody reviewed that code when it was made. A
+  resolution that loses what either side intended is a blocking `defect`.
 - The bundle's **Criteria Mapping** names the command, CI check or committed Evidence the
   author says verifies each acceptance criterion. Open what it names and check that it
   exercises the behavior the criterion asks for, rather than only running near it. When it

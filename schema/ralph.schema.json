@@ -13,7 +13,7 @@
       "minimum": 1
     },
     "gating": {
-      "description": "Ordered, named quality checks Ralph runs locally; a story is not green until all pass. CI must publish a check under each step's name on every Story pull request; completion refuses a head missing one.",
+      "description": "Ordered, named quality checks. Ralph runs the local ones itself, and a story is not green until all of those pass; a step with `runs: github` is deferred to its check on GitHub. CI must publish a check under each step's name on every Story pull request; completion refuses a head missing one.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -22,7 +22,13 @@
         "required": ["name", "run"],
         "properties": {
           "name": { "type": "string", "minLength": 1 },
-          "run": { "type": "string", "minLength": 1 }
+          "run": { "type": "string", "minLength": 1 },
+          "runs": {
+            "description": "Where the step runs. `local`: `ralph --run-gating` runs it. `github`: Ralph never runs it, and starts no review round on a pull-request head until the check of this step's name has succeeded there.",
+            "type": "string",
+            "enum": ["local", "github"],
+            "default": "local"
+          }
         }
       }
     },
@@ -183,7 +189,7 @@
           "default": 30
         },
         "max_rounds": {
-          "description": "Negotiation Rounds one Story gets before the disagreement goes to a human. Exhausting them moves that Story alone to state:blocked and requests a native review from notify.github; unrelated Stories keep running. Counted in reviews published, so a disputed round — judged at the same commit — still spends one. The last review escalates instead of being answered, so N rounds buy N - 1 Implementation Agent responses: the default of 3 buys two.",
+          "description": "Negotiation Rounds one Story gets before the disagreement goes to a human. Exhausting them moves that Story alone to state:blocked and requests a native review from notify.github; unrelated Stories keep running. Counted in reviews published, so a disputed round — judged at the same commit — still spends one. The last review escalates instead of being answered, so N rounds buy N - 1 Implementation Agent responses: the default of 3 buys two. Only reviews since the latest human Approve or Request changes (or approving review) count, so each human decision starts a fresh budget and the fix it asked for is reviewed; models that keep disagreeing never restart it.",
           "type": "integer",
           "minimum": 1,
           "default": 3

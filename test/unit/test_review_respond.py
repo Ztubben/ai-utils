@@ -338,6 +338,12 @@ class RespondPromptV1(unittest.TestCase):
         self.assertIn("failing test", low)
         self.assertIn("ralph --run-gating", low)
 
+    def test_it_leaves_a_deferred_step_to_github(self):
+        text = " ".join(self.text.split())
+        for directive in ("Run targeted tests", "`runs: github`",
+                          "Never run a deferred step's full command yourself"):
+            self.assertIn(directive, text)
+
     def test_a_dispute_must_be_verified_evidenced_and_code_free(self):
         low = self.text.lower()
         self.assertIn(ralph_review_respond.DISPUTED, low)

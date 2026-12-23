@@ -125,6 +125,28 @@ A dispute does not end the matter: Ralph sends the same commit back to a fresh
 Review Agent, which reads the evidence and either withdraws the finding or
 upholds it.
 
+## Resolving a conflict with the base: `ralph-conflict/v1`
+
+When an In Review Story conflicts with its base, the Implementation Agent gets one attempt at it
+([ADR-0011](adr/0011-in-review-stories-are-updated-with-their-base.md)) and answers with one
+object, validated whole against `schema/conflict.schema.json`:
+
+| Key | Meaning |
+|---|---|
+| `contract` | `ralph-conflict/v1` |
+| `outcome` | `resolved` or `stopped` |
+| `summary` | what was done, or what was tried |
+| `reason` | required when stopped: why, for the human who takes over |
+| `resolutions` | required when resolved: exactly one entry per conflicted path, with `path`, `story_intent`, `base_intent` and `result` |
+
+The words are not enough: Ralph also checks the merge commit itself. Its parents are the reviewed
+head and the base, it differs from Git's automatic merge only in the conflicted paths, and it adds
+no conflict markers. Otherwise nothing is published and the Story is parked on `needs-human`.
+
+A published resolution is code nobody reviewed, so it gets a review round of its own. The review
+bundle then has a section "Resolved Conflicts with the Base" with the explanations and
+`git show --remerge-diff` of the merge commit.
+
 ## Later rounds
 
 Round one is the full in-scope review. Every round after it **adjudicates** the

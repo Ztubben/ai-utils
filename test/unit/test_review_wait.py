@@ -117,6 +117,22 @@ class NextStep(unittest.TestCase):
                 max_rounds=2),
             ralph_review_wait.ESCALATE)
 
+    def test_a_resolved_conflict_gets_its_round_though_the_rounds_are_spent(self):
+        # Code nobody reviewed (#219), not one more turn of the old dispute.
+        earlier = [{"body": ralph_review.result_record(
+            {"head": "0" * 40, "round": n, "verdict": "request_changes",
+             "findings": []})} for n in (1, 2)]
+        for conflict, step in (({"merge": "d" * 40}, ralph_review_wait.REVIEW),
+                               (None, ralph_review_wait.ESCALATE)):
+            with self.subTest(conflict):
+                record = {"head": HEAD, "from": "0" * 40, "review": None}
+                if conflict:
+                    record["conflict"] = conflict
+                comments = earlier + [
+                    {"body": ralph_review.base_update_record(record)}]
+                self.assertEqual(ralph_review_wait.next_step(
+                    pull_request(), comments=comments, max_rounds=2), step)
+
     def test_a_dispute_in_the_last_round_goes_to_a_human_not_a_third_review(self):
         self.assertEqual(
             ralph_review_wait.next_step(
@@ -239,6 +255,63 @@ class NextStep(unittest.TestCase):
                                         required=("test",)),
             ralph_review_wait.WAIT)
 
+    def checked(self, *entries, head=HEAD):
+        return dict(pull_request(head=head), statusCheckRollup=list(entries))
+
+    def run_of(self, conclusion, status="COMPLETED", name="test"):
+        return {"name": name, "status": status, "conclusion": conclusion}
+
+    def test_a_deferred_check_that_is_not_green_holds_the_review_back(self):
+        # #216: the reviewer must not spend a round on a head CI may refuse.
+        for why, entries in (
+                ("missing", []),
+                ("another check", [self.run_of("SUCCESS", name="lint")]),
+                ("pending", [self.run_of(None, "IN_PROGRESS")]),
+                ("failing", [self.run_of("FAILURE")]),
+                ("skipped", [self.run_of("SKIPPED")]),
+                ("one of two runs", [self.run_of("SUCCESS"), self.run_of("FAILURE")])):
+            with self.subTest(why):
+                self.assertEqual(ralph_review_wait.next_step(
+                    self.checked(*entries), required=("test",),
+                    deferred=("test",)), ralph_review_wait.WAIT)
+
+    def test_every_deferred_check_green_starts_the_review(self):
+        green = [self.run_of("SUCCESS"), self.run_of("SUCCESS", name="sim")]
+        both = ("test", "sim")
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(*green), required=both, deferred=both),
+            ralph_review_wait.REVIEW)
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(green[0]), required=both, deferred=both),
+            ralph_review_wait.WAIT)
+
+    def test_local_steps_alone_never_hold_the_review_back(self):
+        for entries in ([], [self.run_of(None, "IN_PROGRESS")],
+                        [self.run_of("FAILURE")]):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(*entries), required=("test",)),
+                ralph_review_wait.REVIEW)
+
+    def test_a_dispute_and_a_resolved_conflict_wait_for_the_deferred_check_too(self):
+        disputed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            disputed, comments=[self.changes_requested(), self.answer()],
+            max_rounds=3, deferred=("test",)), ralph_review_wait.WAIT)
+        resolved = {"body": ralph_review.base_update_record(
+            {"head": HEAD, "from": "0" * 40, "review": None,
+             "conflict": {"merge": "d" * 40}})}
+        for conclusion, step in (("FAILURE", ralph_review_wait.WAIT),
+                                 ("SUCCESS", ralph_review_wait.REVIEW)):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(self.run_of(conclusion)), comments=[resolved],
+                deferred=("test",)), step)
+
+    def test_a_requested_change_is_answered_without_waiting_for_ci(self):
+        reviewed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            reviewed, comments=[self.changes_requested()], max_rounds=3,
+            deferred=("test",)), ralph_review_wait.RESPOND)
+
     def test_an_ordinary_human_comment_changes_nothing(self):
         # AC (#58): a comment is a comment; the negotiation carries on.
         reviewed = pull_request(reviews=[
@@ -314,6 +387,41 @@ class NextStep(unittest.TestCase):
                                   self.changes_requested(round_no=2), settled],
                         max_rounds=2),
                     ralph_review_wait.REVIEW)
+
+    def arbitration(self, decision="CHANGES_REQUESTED", ident="r-1"):
+        return {"body": ralph_review.arbitration_record(
+            {"review": ident, "decision": decision, "head": HEAD})}
+
+    def test_a_human_decision_starts_a_fresh_budget(self):
+        # #227: the fix a human asked for is judged by the Review Agent.
+        deadlock = [self.changes_requested(), self.answer(),
+                    self.changes_requested(round_no=2)]
+        for decision in ("CHANGES_REQUESTED", "APPROVED"):
+            with self.subTest(decision):
+                self.assertEqual(
+                    ralph_review_wait.next_step(
+                        pull_request(head="c" * 40),
+                        comments=deadlock + [self.arbitration(decision)],
+                        max_rounds=2),
+                    ralph_review_wait.REVIEW)
+
+    def test_only_reviews_after_the_latest_decision_are_counted(self):
+        comments = []
+        for ident in ("r-1", "r-2"):
+            comments += [self.changes_requested(), self.changes_requested()]
+            self.assertEqual(ralph_review.rounds_disputed(comments), 2)
+            comments.append(self.arbitration(ident=ident))
+            self.assertEqual(ralph_review.rounds_disputed(comments), 0)
+        # Only the count restarts: the record is what the next round reads.
+        self.assertEqual(ralph_review.rounds_spent(comments), 4)
+        self.assertEqual([f["id"] for f in ralph_review.previous_findings(comments)],
+                         ["F-1"])
+
+    def test_a_record_without_a_decision_restarts_nothing(self):
+        broken = {"body": "<!-- ralph-human-arbitration:v1 review=r-1 -->\n\n"
+                          "```json\n{not json\n```"}
+        self.assertEqual(ralph_review.rounds_disputed(
+            [self.changes_requested(), broken]), 1)
 
     def test_a_carried_review_is_not_repeated(self):
         for review, step in ((HEAD, ralph_review_wait.WAIT),

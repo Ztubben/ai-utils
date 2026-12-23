@@ -147,6 +147,22 @@ class ValidConfigTests(unittest.TestCase):
                          "docs/evidence/{issue}/")
         self.assertIn("evidence folder: docs/evidence/{issue}/", result.summary())
 
+    def test_a_gating_step_runs_locally_unless_it_says_github(self):
+        result = ralph_config.load_and_validate(os.path.join(
+            REPO_ROOT, "test", "fixtures", "gating", "deferred.yml"))
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual([s["runs"] for s in result.config["gating"]],
+                         ["github", "local"])
+        self.assertEqual(ralph_config.deferred_steps(result.config), ("hil-sim",))
+        self.assertIn("gating steps: hil-sim (github), lint", result.summary())
+        omitted = ralph_config.load_and_validate(valid("minimal.yml")).config
+        self.assertEqual({s["runs"] for s in omitted["gating"]}, {"local"})
+        self.assertEqual(ralph_config.deferred_steps(omitted), ())
+
+    def test_the_sample_config_shows_where_a_step_runs(self):
+        with open(SAMPLE) as fh:
+            self.assertRegex(fh.read(), r"(?m)^    runs: local\b.*github")
+
     def test_evidence_folder_can_be_configured(self):
         result = ralph_config.load_and_validate(valid("evidence-folder.yml"))
         self.assertTrue(result.ok, result.errors)
@@ -185,6 +201,9 @@ class InvalidConfigTests(unittest.TestCase):
 
     def test_a_non_boolean_pointer_drift_is_rejected(self):
         self._assert_invalid_mentioning("bad-pointer-drift.yml", "tooling/allow_pointer_drift")
+
+    def test_a_gating_step_running_anywhere_else_is_rejected(self):
+        self._assert_invalid_mentioning("bad-gating-runs.yml", "gating/0/runs: ")
 
     def test_bad_afk_merge_is_rejected(self):
         self._assert_invalid_mentioning("bad-afk-merge.yml", "afk_merge")

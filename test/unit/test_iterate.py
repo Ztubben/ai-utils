@@ -188,6 +188,24 @@ class RunGating(unittest.TestCase):
         res = ralph_iterate.run_gating([{"name": "x", "run": "echo oops >&2; exit 1"}])
         self.assertIn("oops", res.failed.output)
 
+    def test_a_deferred_step_is_named_and_never_run(self):
+        res = ralph_iterate.run_gating([
+            {"name": "ci", "run": "exit 9", "runs": "github"},
+            {"name": "lint", "run": "true", "runs": "local"},
+            {"name": "boom", "run": "exit 3"},
+            {"name": "never", "run": "true"},
+        ])
+        self.assertEqual(res.deferred, ["ci"])
+        self.assertEqual([s.name for s in res.steps], ["lint", "boom"])
+        self.assertEqual(res.failed.name, "boom")
+
+    def test_a_local_step_sharing_a_deferred_steps_name_still_runs(self):
+        res = ralph_iterate.run_gating([
+            {"name": "test", "run": "exit 9", "runs": "github"},
+            {"name": "test", "run": "true", "runs": "local"},
+        ])
+        self.assertEqual([s.name for s in res.steps], ["test"])
+
 
 class CliBranchName(unittest.TestCase):
     def _run(self, story, *extra):
@@ -311,6 +329,21 @@ class CliRunGating(unittest.TestCase):
         proc = self._run(os.path.join(FIXTURES, "config", "invalid", "missing-gating.yml"))
         self.assertEqual(proc.returncode, 2)
 
+    def test_a_deferred_step_is_reported_as_deferred_not_passed(self):
+        proc = self._run(os.path.join(GATING_FIX, "deferred.yml"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("SHOULD_NOT_RUN", proc.stdout + proc.stderr)
+        self.assertIn("✓ lint", proc.stdout)
+        self.assertNotIn("✓ hil-sim", proc.stdout)
+        self.assertIn("hil-sim: deferred to GitHub", proc.stdout)
+
+    def test_all_steps_deferred_exits_zero_and_claims_no_pass(self):
+        proc = self._run(os.path.join(GATING_FIX, "all-deferred.yml"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("test: deferred to GitHub", proc.stdout)
+        self.assertNotIn("passed", proc.stdout)
+        self.assertNotIn("✓", proc.stdout)
+
 
 class AgentPromptV1(unittest.TestCase):
     def setUp(self):
@@ -364,6 +397,20 @@ class AgentPromptV1(unittest.TestCase):
         ):
             with self.subTest(directive=directive):
                 self.assertIn(directive, self.gating)
+
+    def test_a_deferred_step_is_left_to_github(self):
+        for directive in (
+            "`runs: github`",
+            "still run the targeted tests",
+            "never run a deferred step's full command yourself",
+            "do not wait for its check",
+        ):
+            with self.subTest(directive=directive):
+                self.assertIn(directive, self.gating)
+        signal = " ".join(self.text.split("## 5. Signal done", 1)[1].split())
+        self.assertIn("your targeted tests pass", signal)
+        self.assertIn("every local gating step green", signal)
+        self.assertIn("a deferred step does not block it", signal)
 
     def test_gating_runs_serially_and_checks_only_failures_on_base(self):
         self.assertIn("never run two full gates at once", self.gating)

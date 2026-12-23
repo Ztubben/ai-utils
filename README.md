@@ -67,7 +67,7 @@ human must verify on the bench.
 | **Iteration** | A single fresh-context agent process inside a tick. Ralph **never compacts context** — when it fills, the iteration writes a *Handoff* and the next iteration resumes with clean context. |
 | **Handoff** | The checkpoint an iteration leaves so a story can resume: a summary as an issue comment + WIP commits on the story branch. |
 | **Story pull request** | The one Ralph-managed pull request a story owns, from its own branch into its own base. An Orphan story targets the base branch; a story belonging to a Feature targets that Feature's integration branch, which merges into the base branch as one piece when the Feature is complete ([ADR-0006](docs/adr/0006-per-feature-integration-branches.md)). A Feature's stories never share one, so the reviewed diff and the round budget are each story's own. |
-| **Gating steps** | The build/test/lint checks Ralph must pass before a story counts. You declare them in `.ralph.yml`. |
+| **Gating steps** | The build/test/lint checks that must pass before a story counts. You declare them in `.ralph.yml`. Ralph runs each one locally unless it says `runs: github`, which defers it to CI. |
 | **Learnings** | Durable, reusable knowledge Ralph records in nested `AGENTS.md` files in the superproject (there is no `progress.txt`). |
 
 ### The label scheme (source of truth)
@@ -111,7 +111,8 @@ scheduler (every ~5h)
         │                      its lock: polls durable state, backing off, and runs
         │                      ralph --review-round when the head has no review —
         │                      fresh Review Agent, read-only, no GitHub credential,
-        │                      concurrent with CI, prompts/review.v1.md)
+        │                      concurrent with CI unless a gating step has
+        │                      `runs: github`, prompts/review.v1.md)
         │                          │
         │                          ├── changes requested ─► ralph --respond-review
         │                          │   (fresh implementation round: append-only fix
@@ -344,6 +345,7 @@ gating:
     run: make build
   - name: test
     run: make test
+    runs: local        # local (default) | github: left to CI, see below
 
 # Ralph integrates into `base`; it never commits on `main` itself.
 branching:
@@ -383,7 +385,8 @@ review:
   wait_minutes: 60     # bounded negotiation window per tick (default: 60)
   poll_seconds: 30     # first poll; later polls back off, capped, in the window
   max_rounds: 3        # reviews before the disagreement goes to a human (default: 3,
-                       # which buys the Implementation Agent two responses)
+                       # which buys the Implementation Agent two responses);
+                       # each human decision starts a fresh budget
 
 # The protected control plane: the parts of this repository that govern Ralph's
 # own review gate. A Story touching one is never completed on a model review
@@ -411,6 +414,19 @@ on pull requests into the base branch *and* into Feature branches (`feature/**`
 by default), because that is where Story pull requests go. A Story completes only
 when each of those checks is present and successful on its head; a missing or
 skipped one is not green, so the Story waits In Review.
+
+A step runs on your machine by default (`runs: local`). With `runs: github` it is
+**deferred** to that CI check:
+
+- `ralph --run-gating` names the step as deferred and does not run it, and neither do the
+  agents or the Feature completion pass. Agents still run targeted tests for their change.
+- No review round starts on a pull-request head until every deferred step's check has
+  succeeded on that exact head. Waiting costs no model invocation, but it does use the
+  `review.wait_minutes` window, so allow for your CI's duration there.
+- A deferred check that **fails** is not repaired by Ralph yet: the Story waits In Review,
+  and the log names the check when the window closes.
+
+With only local steps, review starts without waiting for CI.
 
 `version`, `gating`, and `notify` are required; everything else has sensible
 defaults. See `.ralph.yml.sample` for the annotated original.
@@ -620,7 +636,7 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --lint-story PATH` | Validate a story issue (gh JSON shape; `-` for stdin) against the canonical format. |
 | `ralph --dry-run [PATH]` | Scan the backlog and print the next action (`resume #N` / `start #N` / `no-work` / `halt`), changing nothing. Reads a JSON backlog from `PATH`, or scans live via `gh`. |
 | `ralph --branch-name STORY [CONFIG] [PRD] [--base]` | Print the story's working branch from `branch_pattern` — every story has one, Orphan or Feature. With `--base`, print what that branch is cut from and what its pull request targets instead: the base branch for an Orphan Story, the Feature integration branch (`feature_pattern`, from the PRD issue) for a Feature story. |
-| `ralph --run-gating [CONFIG]` | Run the configured gating steps locally, in order, fail-fast. |
+| `ralph --run-gating [CONFIG]` | Run the gating steps locally, in order, fail-fast. A step with `runs: github` is named as deferred and not run; exits 0 when all are deferred. |
 | `ralph --resolve-models [CONFIG] [--implementation KEY] [--review KEY] [--allow-same-model]` | Resolve the implementation/review roles to exact model identities from the committed catalog; an override by profile key wins over the default. Refuses a same-model pair without the acknowledgement. |
 | `ralph --assign-models STORY [CONFIG] [--implementation KEY] [--review KEY] [--allow-same-model] [--fixed-roles]` | Record the story's implementation/review model identities as durable labels (`model:impl:<id>` / `model:review:<id>`, created on demand). Idempotent; an already-assigned story is never rewritten. An unassigned story takes its turn in the role alternation unless `--fixed-roles` (or `models.alternate: false`) holds the order. |
 | `ralph --launch-agent ROLE [CONFIG] [--story PATH] [--implementation KEY] [--review KEY] [--allow-same-model]` | Launch one role's agent in a fresh process through its provider adapter. With `--story`, the story's recorded assignment picks the model. Prompt on stdin, output on stdout; exit code is the outcome (0 normal, 10 session exhaustion, 12 infrastructure failure). |
@@ -630,8 +646,8 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --review-context STORY PR ROUND [ROOT]` | Print the diff-first evidence bundle for one fresh Review Agent round, bound to the pull request's exact head: base/head diff, acceptance criteria, the Criteria Mapping at that head, scoped `AGENTS.md`, `CONTEXT.md`/ADRs, CI status, durable PR discussion — no implementation session or Handoff. |
 | `ralph --validate-review PAYLOAD [DIFF]` | Validate a Review Agent's structured result (`-` for stdin) against the versioned contract in [`docs/review-contract.md`](docs/review-contract.md) before it is rendered as a GitHub review. Names the offending field paths on rejection; with the reviewed `DIFF`, also rejects a source location the diff never touched. |
 | `ralph --render-review REVIEW PR [DIFF]` | Render a validated review result onto its pull request: inline threads for located findings, review body for cross-cutting ones, and the one stable required check `ralph/model-review` carrying the verdict. Re-validates first; a result for a stale head posts nothing. |
-| `ralph --review-round STORY [CONFIG] [ROOT] [--pr PATH]` | Run one Negotiation Round for a Story In Review: find its marked pull request, skip a head that already carries its review, bring the Criteria Mapping in the pull request's body to that head, then launch the Story's assigned Review Agent once — fresh, read-only, holding no GitHub credential — validate what comes back, and publish it. Runs concurrently with CI and never waits for a check. |
-| `ralph --await-review STORY [CONFIG] [ROOT]` | Wait out one bounded review window inside the tick: poll durable GitHub state with backing-off intervals (`review.wait_minutes`, default 60), run whichever round the state calls for — a review of an unreviewed head, or an answer to one that requested changes — and otherwise just wait, with no context and no invocation. Exits 14 when the window closes, which is the tick's cue to write a Handoff, and 22 at once when only a human approval of a protected change is missing: the Story stays In Review and the tick goes on to other work. When the Story is ready but its pull request fell behind its base, or conflicts with it, the base is merged into the pull request's own branch (never a rebase or a force-push; needs git 2.38 or newer) and CI runs again; the review and a human approval carry over only when the Story's own change is identical ([ADR-0011](docs/adr/0011-in-review-stories-are-updated-with-their-base.md)). If that merge conflicts, nothing is pushed, the Story is parked on `needs-human` with the conflicted paths, and it exits 23. If the Story's pull request is already merged (a completion cut short after its merge, or a human's merge), the Story is finished without merging again and it exits 16. |
+| `ralph --review-round STORY [CONFIG] [ROOT] [--pr PATH]` | Run one Negotiation Round for a Story In Review: find its marked pull request, skip a head that already carries its review, bring the Criteria Mapping in the pull request's body to that head, then launch the Story's assigned Review Agent once — fresh, read-only, holding no GitHub credential — validate what comes back, and publish it. Runs concurrently with CI, except that it refuses (exit 2) a head on which the check of a `runs: github` gating step has not succeeded. |
+| `ralph --await-review STORY [CONFIG] [ROOT]` | Wait out one bounded review window inside the tick: poll durable GitHub state with backing-off intervals (`review.wait_minutes`, default 60), run whichever round the state calls for — a review of an unreviewed head, or an answer to one that requested changes — and otherwise just wait (also for the check of a `runs: github` gating step, before any review), with no context and no invocation. Exits 14 when the window closes, which is the tick's cue to write a Handoff, and 22 at once when only a human approval of a protected change is missing: the Story stays In Review and the tick goes on to other work. When the Story is ready but its pull request fell behind its base, or conflicts with it, the base is merged into the pull request's own branch (never a rebase or a force-push; needs git 2.38 or newer) and CI runs again; the review and a human approval carry over only when the Story's own change is identical ([ADR-0011](docs/adr/0011-in-review-stories-are-updated-with-their-base.md)). If that merge conflicts, the Story's Implementation Agent gets one attempt to resolve it; a verified resolution is pushed as a merge commit and always gets CI and a new review round, plus a human approval if a protected path conflicted. Without a resolution nothing is pushed, the Story is parked on `needs-human` with the conflicted paths and what was tried, and it exits 23. The same two commits are never tried twice, and after three resolved conflicts the next one parks the Story at once. If the Story's pull request is already merged (a completion cut short after its merge, or a human's merge), the Story is finished without merging again and it exits 16. |
 | `ralph --complete-story STORY [CONFIG] [ROOT] [--pr PATH] [--prd PATH]` | Complete a Story whose current head passed **both** halves of the gate: CI green (no failing check, and each `gating` step's check present and successful), and the one `ralph/model-review` context satisfied by an approving model review or by a human's Approve. An AFK Story merges its own pull request into its own base per `branching.afk_merge` (default squash — the base gets one clean commit, the pull request keeps the whole negotiation as its audit history) and closes as Passing: into the base branch for an Orphan Story, into the Feature integration branch for a Feature Story, whose code reaches the base branch when the Feature merges (ADR-0006). A HIL Feature Story merges the same way and then records a bench anchor at the exact reviewed head and moves to `state:awaiting-bench`, still open, so the Stories after it can build on it; a HIL Orphan Story is not merged at all before verification. The story branch is deleted from the remote by name once the Story is closed, as best-effort cleanup; its local branch is never touched, so a Story checked out in a worktree cannot stall completion. |
 | `ralph --arbitrate-review STORY [CONFIG] [ROOT] [--pr PATH]` | Act on the human's native GitHub review. **Approve** is authoritative: it releases the `ralph/model-review` check on the reviewed head even over unresolved model findings, clears any escalation (`state:blocked` → `state:in-review`), and records the override on the Story naming the reviewer and what it overrode. **Request changes** is authoritative feedback: the Story returns to `state:in-review` and the assigned implementation model is launched with the human's own words, append-only like any fix round. An ordinary comment changes no label, check, or state. Each native review is acted on exactly once. |
 | `ralph --blocked-stories [BACKLOG]` | Print the open `state:blocked` story numbers — the Stories a human may have arbitrated since the last tick. |
@@ -853,7 +869,7 @@ lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML), plus the r
   ralph_replay.py   Historical Stories replayed to compare model pairings.
 schema/          Shipped JSON-schemas (ralph.schema.json for .ralph.yml).
 replay/cases/    Replay Cases: ai-utils' own historical Stories, pinned and scored.
-prompts/         Checked-in agent prompts (iterate/handoff/failure/memory), drift-guarded by tests.
+prompts/         Checked-in agent prompts (iterate/handoff/failure/memory/review/respond/conflict), drift-guarded by tests.
 skills/          Authoring skills shipped with the tool (ralph-story + examples,
                  ralph-backlog-audit).
 scheduler/       Sample scheduler units (systemd ralph.service + ralph.timer, the ralph@.service + ralph@.timer
