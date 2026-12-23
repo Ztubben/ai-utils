@@ -218,7 +218,7 @@ Tick, the invariant, the records involved and the last calls.
 |---|---|
 | `one-result-per-round` | At most one Review Agent result per (head, Negotiation Round). |
 | `one-response-per-round` | At most one Implementation Agent response per (head, Negotiation Round), wherever it was recorded. |
-| `invocation-limit` | Model invocations per Story stay within `limits.max_attempts + 2 × review.max_rounds`, read from the world's config. |
+| `invocation-limit` | Model invocations per Story stay within `limits.max_attempts + 2 × review.max_rounds`, plus `2 × review.max_rounds` per distinct human arbitration recorded on the Story, read from the world's config. |
 | `branch-only-grows` | Every branch head descends from the head it had after the previous Tick. |
 | `empty-runs-never-count` | A run with no output or zero usage never backs a recorded result, a recorded response or a promotion into review. |
 | `prompt-contract` | Every prompt an agent received carries its phase's required instructions and none of its forbidden ones. |

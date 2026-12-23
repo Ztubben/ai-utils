@@ -315,6 +315,41 @@ class NextStep(unittest.TestCase):
                         max_rounds=2),
                     ralph_review_wait.REVIEW)
 
+    def arbitration(self, decision="CHANGES_REQUESTED", ident="r-1"):
+        return {"body": ralph_review.arbitration_record(
+            {"review": ident, "decision": decision, "head": HEAD})}
+
+    def test_a_human_decision_starts_a_fresh_budget(self):
+        # #227: the fix a human asked for is judged by the Review Agent.
+        deadlock = [self.changes_requested(), self.answer(),
+                    self.changes_requested(round_no=2)]
+        for decision in ("CHANGES_REQUESTED", "APPROVED"):
+            with self.subTest(decision):
+                self.assertEqual(
+                    ralph_review_wait.next_step(
+                        pull_request(head="c" * 40),
+                        comments=deadlock + [self.arbitration(decision)],
+                        max_rounds=2),
+                    ralph_review_wait.REVIEW)
+
+    def test_only_reviews_after_the_latest_decision_are_counted(self):
+        comments = []
+        for ident in ("r-1", "r-2"):
+            comments += [self.changes_requested(), self.changes_requested()]
+            self.assertEqual(ralph_review.rounds_disputed(comments), 2)
+            comments.append(self.arbitration(ident=ident))
+            self.assertEqual(ralph_review.rounds_disputed(comments), 0)
+        # Only the count restarts: the record is what the next round reads.
+        self.assertEqual(ralph_review.rounds_spent(comments), 4)
+        self.assertEqual([f["id"] for f in ralph_review.previous_findings(comments)],
+                         ["F-1"])
+
+    def test_a_record_without_a_decision_restarts_nothing(self):
+        broken = {"body": "<!-- ralph-human-arbitration:v1 review=r-1 -->\n\n"
+                          "```json\n{not json\n```"}
+        self.assertEqual(ralph_review.rounds_disputed(
+            [self.changes_requested(), broken]), 1)
+
     def test_a_carried_review_is_not_repeated(self):
         for review, step in ((HEAD, ralph_review_wait.WAIT),
                              (None, ralph_review_wait.REVIEW)):
