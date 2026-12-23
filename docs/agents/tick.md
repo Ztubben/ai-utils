@@ -402,7 +402,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   synced to `origin/<branch>` unless the local branch is origin plus unpushed commits (kept),
   else the local branch unless a merged pull request holds all of it (`story_branch_merged`, #186:
   a bench-failed Feature Story is reworked from the Feature tip; the same check first deletes a
-  merged branch that survived on origin, and parks the Story if origin refuses), else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
+  merged branch that survived on origin, and parks the Story if origin refuses while the tip is still the checked commit; a tip that moved ends the Tick and is judged again), else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
   branch does not exist). Only then does `freshness_merge` run, merging **`origin/<base>`**
   into the Story branch, and only when that branch does not already contain it. GOTCHAS:
   (1) the old `sync_branch`/`freshness_merge` acted on whatever `HEAD` the previous iteration

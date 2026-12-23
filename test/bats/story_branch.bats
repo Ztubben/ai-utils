@@ -48,6 +48,8 @@ if [[ "$1 $2" == "issue list" ]]; then
 elif [[ "$1 $2" == "issue view" ]]; then
   cat "$RALPH_GH_QUEUE_DIR/view-$3.json"
 elif [[ "$1 $2" == "pr list" && " $* " == *" --state merged "* ]]; then
+  # Lets a test change origin between the merged check and what follows it.
+  if [[ -x "$RALPH_GH_QUEUE_DIR/on-merged" ]]; then "$RALPH_GH_QUEUE_DIR/on-merged"; fi
   cat "$RALPH_GH_QUEUE_DIR/merged.json" 2>/dev/null || echo "[]"
 fi
 EOF
@@ -287,8 +289,29 @@ surviving_remote_world() {
   surviving_remote_world
   git -C "$ORIGIN" config receive.denyDeletes true
   run bash -c "cd '$SP' && '$RALPH_SH'"
-  ! grep -q '^claude ' "$RALPH_LOG"
+  [ "$(grep -c '^claude ' "$RALPH_LOG")" = 0 ]
   grep -q '^gh issue edit 7 --add-label needs-human' "$RALPH_LOG"
   grep -q "Delete the branch .$STORY_BRANCH. on origin" "$RALPH_LOG"
+  # The branch may move before the operator acts, so the checked commit is named.
+  grep -q "only if its tip is still $MERGED_HEAD" "$RALPH_LOG"
   [ "$(git -C "$ORIGIN" rev-parse "refs/heads/$STORY_BRANCH")" = "$MERGED_HEAD" ]
+}
+
+@test "a merged branch that moves before its deletion is never offered for deletion (#186)" {
+  surviving_remote_world
+  local moved
+  moved="$(git -C "$ORIGIN" commit-tree \
+    -p "$MERGED_HEAD" -m unmerged "$MERGED_HEAD^{tree}")"
+  printf '#!/bin/sh\ngit --git-dir "%s" update-ref "refs/heads/%s" %s\n' \
+    "$ORIGIN" "$STORY_BRANCH" "$moved" >"$GHQ/on-merged"
+  chmod +x "$GHQ/on-merged"
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  [[ "$output" == *"$STORY_BRANCH moved on origin"* ]]
+  [ "$(grep -c -e 'Delete the branch' -e '--add-label needs-human' -e '^claude ' "$RALPH_LOG")" = 0 ]
+  [ "$(git -C "$ORIGIN" rev-parse "refs/heads/$STORY_BRANCH")" = "$moved" ]
+  # The next Tick judges the new tip, and resumes the unmerged work.
+  rm "$GHQ/counter"
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
+  git -C "$SP" merge-base --is-ancestor "$moved" "$STORY_BRANCH"
 }

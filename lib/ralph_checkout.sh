@@ -36,7 +36,8 @@ for pr in json.load(sys.stdin):
 #     origin/<base> while a Feature branch does not exist yet.
 # Uncommitted changes to tracked files are discarded, as the hard sync always
 # did, but named first. Returns non-zero when the checkout could not be moved:
-# RC_MERGED_BRANCH_KEPT when origin would not delete a merged branch.
+# RC_MERGED_BRANCH_KEPT when origin would not delete a merged branch whose tip
+# is still the commit that was checked, which is what origin/<branch> names.
 # A caller that cuts from the branch itself (a review fix) only ever wants that
 # branch, so nothing is deleted for it.
 checkout_story_branch() {
@@ -53,8 +54,15 @@ checkout_story_branch() {
      && story_branch_merged "$branch" "$stale"; then
     log "origin still has $branch, which was already merged; deleting it"
     # The lease: only the commit just judged, never one pushed since.
-    git push -q --force-with-lease="refs/heads/$branch:$stale" origin ":refs/heads/$branch" \
-      || return "$RC_MERGED_BRANCH_KEPT"
+    if ! git push -q --force-with-lease="refs/heads/$branch:$stale" origin ":refs/heads/$branch"; then
+      # Only a tip that is still the commit just judged is known to be merged.
+      # One that moved, or cannot be read, is judged again by the next Tick.
+      if [[ "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" != "$stale" ]]; then
+        log "$branch moved on origin, or origin cannot be read; not deleting it"
+        return 1
+      fi
+      return "$RC_MERGED_BRANCH_KEPT"
+    fi
   fi
   if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
     if git rev-parse -q --verify "refs/heads/$branch" >/dev/null \
