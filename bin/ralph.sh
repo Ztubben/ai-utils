@@ -1539,9 +1539,7 @@ work_backlog() {
           # to do better, and ending this one would hold up the whole backlog.
           # The branch may still move before the operator acts, so the
           # instructions hold only for the commit that was checked.
-          local checked
-          checked="$(git rev-parse "refs/remotes/origin/$STORY_BRANCH")"
-          if ! park_story "$issue" "Delete the branch \`$STORY_BRANCH\` on origin by hand, but only if its tip is still $checked, then remove needs-human: that commit was already merged and the rework starts on a fresh branch, but origin refused the deletion. If the tip is another commit, it may hold unmerged work: keep the branch and just remove needs-human, and Ralph checks it again."; then
+          if ! park_story "$issue" "Delete the branch \`$STORY_BRANCH\` on origin by hand, but only if its tip is still $MERGED_BRANCH_HEAD, then remove needs-human: that commit was already merged and the rework starts on a fresh branch, but origin refused the deletion. If the tip is another commit, it may hold unmerged work: keep the branch and just remove needs-human, and Ralph checks it again."; then
             log "could not park #$issue; ending tick (next tick retries)"
             return 0
           fi

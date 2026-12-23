@@ -2,6 +2,9 @@
 
 # checkout_story_branch's exit code when origin keeps a merged leftover branch.
 RC_MERGED_BRANCH_KEPT=3
+# The commit it checked in that case. Slots share refs, so another Slot's fetch
+# may move origin/<branch> at any time: never read the commit back from there.
+MERGED_BRANCH_HEAD=""
 
 # Is every commit of ref $2 in a merged pull request from branch $1?
 # "No" whenever that cannot be told: unpushed work is never discarded on a guess.
@@ -37,11 +40,12 @@ for pr in json.load(sys.stdin):
 # Uncommitted changes to tracked files are discarded, as the hard sync always
 # did, but named first. Returns non-zero when the checkout could not be moved:
 # RC_MERGED_BRANCH_KEPT when origin would not delete a merged branch whose tip
-# is still the commit that was checked, which is what origin/<branch> names.
+# is still the commit that was checked, which MERGED_BRANCH_HEAD then names.
 # A caller that cuts from the branch itself (a review fix) only ever wants that
 # branch, so nothing is deleted for it.
 checkout_story_branch() {
   local branch="$1" cut_from="$2" base="$3" dirty from stale
+  MERGED_BRANCH_HEAD=""
   # --prune: a story branch another clone merged and deleted must not look alive.
   git fetch -q --prune origin || log "could not fetch origin; working from the local refs"
   dirty="$(git status --porcelain --untracked-files=no)"
@@ -61,6 +65,7 @@ checkout_story_branch() {
         log "$branch moved on origin, or origin cannot be read; not deleting it"
         return 1
       fi
+      MERGED_BRANCH_HEAD="$stale"
       return "$RC_MERGED_BRANCH_KEPT"
     fi
   fi

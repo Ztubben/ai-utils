@@ -315,3 +315,31 @@ surviving_remote_world() {
   grep -q "^claude issue=7 branch=$STORY_BRANCH\$" "$RALPH_LOG"
   git -C "$SP" merge-base --is-ancestor "$moved" "$STORY_BRANCH"
 }
+
+@test "the parking comment names the checked commit though another Slot fetched a newer one (#186)" {
+  surviving_remote_world
+  git -C "$ORIGIN" config receive.denyDeletes true
+  local moved real_git
+  real_git="$(command -v git)"
+  moved="$(git -C "$ORIGIN" commit-tree \
+    -p "$MERGED_HEAD" -m unmerged "$MERGED_HEAD^{tree}")"
+  # Slots share refs: right after the tip was confirmed, the branch moves and a
+  # fetch in another worktree of this repository updates origin/<branch>.
+  cat >"$MB/git" <<WRAPPER
+#!/usr/bin/env bash
+if [[ "\$*" == "ls-remote origin refs/heads/$STORY_BRANCH" ]]; then
+  "$real_git" "\$@"; rc=\$?
+  "$real_git" --git-dir "$ORIGIN" update-ref "refs/heads/$STORY_BRANCH" $moved
+  "$real_git" -C "$SP" fetch -q origin
+  exit \$rc
+fi
+exec "$real_git" "\$@"
+WRAPPER
+  chmod +x "$MB/git"
+  run bash -c "cd '$SP' && '$RALPH_SH'"
+  # The race really happened: the shared tracking ref names the unmerged commit.
+  [ "$(git -C "$SP" rev-parse "refs/remotes/origin/$STORY_BRANCH")" = "$moved" ]
+  grep -q '^gh issue edit 7 --add-label needs-human' "$RALPH_LOG"
+  grep -q "only if its tip is still $MERGED_HEAD" "$RALPH_LOG"
+  [ "$(grep -c "$moved" "$RALPH_LOG")" = 0 ]
+}
