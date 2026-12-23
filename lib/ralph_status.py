@@ -353,10 +353,11 @@ class Unavailable(Exception):
 
 def _run(args, cwd=None, **extra_env):
     """(stdout, None), or (None, why it failed)."""
-    # A GIT_DIR from the caller would answer for its own repository instead of
-    # the Loop's.
+    # A GIT_DIR or GH_REPO from the caller would answer for its own repository
+    # instead of the Loop's.
     env = {key: value for key, value in os.environ.items()
-           if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")}
+           if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                          "GH_REPO")}
     env.update(LC_ALL="C", SYSTEMD_COLORS="0", GIT_OPTIONAL_LOCKS="0",
                GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0", **extra_env)
     try:

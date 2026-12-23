@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -276,6 +277,9 @@ if tool == "systemctl":
 elif tool == "journalctl":
     print("fatal: loose object is corrupt")
 elif tool == "gh":
+    if os.environ.get("GH_REPO"):  # as the real gh: it wins over the cwd
+        print(json.dumps({"nameWithOwner": os.environ["GH_REPO"]}))
+        sys.exit()
     if os.getcwd() in world["gh_errors"]:
         sys.exit(world["gh_errors"][os.getcwd()])
     print(json.dumps({"nameWithOwner": "o/" + os.path.basename(os.getcwd())}))
@@ -410,6 +414,18 @@ class Command(unittest.TestCase):
         self.assertIn("does not exist", loops[gone]["error"])
         self.assertIn("not a git repository", loops[plain]["error"])
         self.assertEqual(loops[self.other]["slots"][0]["health"], "idle")
+
+    def test_a_callers_gh_repo_does_not_answer_for_a_loops_repository(self):
+        self.healthy()
+        self.world["gh_errors"] = {self.other: "gh: not logged in"}
+        with unittest.mock.patch.dict(os.environ, GH_REPO="owner/unrelated"):
+            done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        document = json.loads(done.stdout)
+        self.assertEqual({loop["repository"]: loop["name"] for loop in document["loops"]},
+                         {self.app: "o/app", self.other: None})
+        self.assertEqual([(item["kind"], item["loop"]) for item in document["attention"]],
+                         [("unreadable-repository", self.other)])
 
     def test_no_systemd_is_an_error_not_a_clean_bill_of_health(self):
         self.world["systemctl_error"] = "Failed to connect to bus"

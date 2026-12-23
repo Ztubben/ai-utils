@@ -39,3 +39,5 @@ for the code it touches. Add a new learning here, in the file that owns it.
   outside is stripped of control sequences in `render_text`; the document keeps it as read.
 - **Unreadable repository**: missing directory, not a git repository, or `gh repo view` failing
   (no origin, network or login). It is an error in that Loop's section; its Slots still show.
+  `_run` drops the caller's `GIT_DIR` and `GH_REPO`: `gh` prefers `GH_REPO` over its cwd, so every
+  Loop would get that one repository's answer.
