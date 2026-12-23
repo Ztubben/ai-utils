@@ -119,6 +119,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (`LONG_STOPPABLE`): it ends from its sleep at once, and otherwise when the step it is in
   (a review, a merge) is done. The other foreground children still delay the line until
   they exit: `gh`, and the arbitration and completion passes, an agent of theirs included.
+  GOTCHA: the handler waits in a loop until the child is gone, because under load bash 5.1
+  now and then ends that second `wait` with 143 while the child still runs (#199).
   Covered by `test_reclaim.py` (pure
   selection; the CLI on a real remote, a moved ref, an unreachable origin; real
   Ticks: SIGKILL then a new Tick, a Tick-only kill leaving the lock held, another
