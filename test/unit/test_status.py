@@ -78,7 +78,13 @@ class Discovery(unittest.TestCase):
     def test_a_loop_is_a_service_that_runs_a_tick_whatever_its_name(self):
         for command in ("/r/ai-utils/bin/ralph.sh", "/bin/bash /r/bin/ralph.sh --x",
                         "/bin/sh -c cd /r && ai-utils/bin/ralph.sh",
-                        "/r/ai-utils/bin/ralph --run"):
+                        "/r/ai-utils/bin/ralph --run",
+                        "/usr/bin/env -u X A=b /bin/bash -o pipefail /r/bin/ralph.sh",
+                        "/usr/bin/flock -n /tmp/lock /usr/bin/timeout -k 5 5h /r/bin/ralph.sh",
+                        "/usr/bin/nice -n 10 /r/bin/ralph --run",
+                        "/bin/bash -lc 'cd /r; exec ai-utils/bin/ralph.sh >> log 2>&1'",
+                        "/bin/sh -c if test -x bin/ralph.sh; then bin/ralph.sh; fi",
+                        "/bin/sh -c echo it's time; /r/bin/ralph.sh"):
             with self.subTest(command=command):
                 found = report([service("odd.service", command=command)],
                                [timer("odd.timer")])
@@ -88,6 +94,24 @@ class Discovery(unittest.TestCase):
         for command in ("/usr/bin/ralph-web", "/opt/bin/ralph.shim", "/x/bin/ralph --status"):
             with self.subTest(command=command):
                 self.assertEqual(report([service(command=command)], [])["loops"], [])
+
+    def test_a_command_that_only_mentions_a_tick_script_is_not_a_loop(self):
+        tick = "/code/app/ai-utils/bin/ralph.sh"
+        for command in ("/usr/bin/test -x " + tick, "/usr/bin/env test -x " + tick,
+                        "/usr/bin/timeout 5 cat " + tick, "/bin/bash /x/lint.sh " + tick,
+                        "/bin/sh -c cd /r && shellcheck " + tick,
+                        "/bin/sh -c 'test -x ${ROOT}/bin/ralph.sh'",
+                        "/usr/bin/echo ralph --run"):
+            with self.subTest(command=command):
+                found = report([service(command=command)], [])
+                self.assertEqual((found["loops"], found["attention"]), ([], []))
+
+    def test_a_tick_script_under_a_path_with_a_space_is_found(self):
+        # systemd joins argv unquoted; `path=` still holds the whole executable.
+        path = "/code/my app/ai-utils/bin/ralph.sh"
+        found = report([service(ExecStart="{ path=%s ; argv[]=%s ; ignore_errors=no ; "
+                                          "start_time=[n/a] }" % (path, path))], [timer()])
+        self.assertEqual(only_slot(found)["unit"], "ralph.service")
 
     def test_units_of_one_repository_are_one_loop_with_a_row_per_slot(self):
         found = report(

@@ -18,7 +18,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **Discovery** is by `ExecStart` (`TICK_RE`: `bin/ralph.sh`, or `ralph --run`), over loaded units,
   unit files, and the units timers start (`ralph@N`). A template with no instance is not a Slot and
   is not shown, so a burst that was ended leaves nothing behind. `RALPH_SLOT` is read from the
-  unit's `Environment=` only, not from an `EnvironmentFile=`.
+  unit's `Environment=` only, not from an `EnvironmentFile=`. The script must be the command that
+  runs, directly or through a `LAUNCHERS` entry (a shell, `env`, `flock`, ...): a path that is only
+  an argument (`test -x .../bin/ralph.sh`) is no Loop. A new wrapper needs an entry there.
 - **Health** GOTCHAs, all seen on a real systemd (249):
   (1) a oneshot Tick is `activating` while it runs, never `active`; `auto-restart` is the
   exception, a failed Tick waiting for its retry.

@@ -37,8 +37,18 @@ COMMAND_TIMEOUT = 30
 
 # A unit is a Loop's by what it runs, never by its name: the Tick script
 # itself, or the CLI's `--run`, which is the same Tick.
-TICK_RE = re.compile(r"(?:^|[\s/\"'])(?:bin/ralph\.sh|ralph\s+--run)(?=$|[\s;&|\"'])")
-ARGV_RE = re.compile(r"argv\[\]=(.*?) ; ignore_errors=")
+TICK_RE = re.compile(r"(?:^|/)bin/ralph\.sh$")
+EXEC_RE = re.compile(r"path=(.*?) ; argv\[\]=(.*?) ; ignore_errors=")
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
+SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+SHELL_KEYWORDS = ("if", "then", "elif", "else", "while", "until", "do", "!", "{")
+# Commands that run the command they are given: the options that take a value,
+# and how many operands come before that command.
+LAUNCHERS = dict({name: (("-o", "-O"), 0) for name in SHELLS}, **{
+    "env": (("-u", "-C"), 0), "exec": (("-a",), 0), "nohup": ((), 0),
+    "setsid": ((), 0), "nice": (("-n",), 0), "ionice": (("-c", "-n"), 0),
+    "timeout": (("-k", "-s"), 1), "flock": (("-w", "-E"), 1),
+    "systemd-cat": (("-t", "-p"), 0), "systemd-inhibit": ((), 0)})
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 
 SERVICE_PROPERTIES = (
@@ -56,10 +66,49 @@ SPAN_UNITS = {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600, "d": 86400,
 
 # --- the pure core ---------------------------------------------------------
 
+def _split(text):
+    try:
+        return shlex.split(text)
+    except ValueError:  # systemd joins argv unquoted, so a quote may be a lone one
+        return text.split()
+
+
+def _command_runs_tick(words):
+    """Whether a command line runs a Tick, itself or through a launcher. A
+    script path that is only an argument (`test -x`) is not run."""
+    words = list(words)
+    while words:
+        if ASSIGNMENT_RE.match(words[0]) or words[0] in SHELL_KEYWORDS:
+            words.pop(0)
+            continue
+        if TICK_RE.search(words[0]):
+            return True
+        name = os.path.basename(words.pop(0))
+        if name == "ralph":
+            return words[:1] == ["--run"]
+        if name not in LAUNCHERS:
+            return False
+        valued, operands = LAUNCHERS[name]
+        while words and words[0].startswith("-"):
+            option = words.pop(0)
+            short = not option.startswith("--")
+            if name in SHELLS and short and "c" in option:
+                return any(_command_runs_tick(_split(part))
+                           for part in re.split(r"[;&|()`\n]+", " ".join(words)))
+            if short and "-" + option[-1] in valued:
+                del words[:1]
+        del words[:operands]
+    return False
+
+
 def runs_tick(service):
     """Whether a service's ExecStart runs a Tick."""
-    return any(TICK_RE.search(command)
-               for command in ARGV_RE.findall(service.get("ExecStart", "")))
+    for path, argv in EXEC_RE.findall(service.get("ExecStart", "")):
+        # argv is joined by spaces; only `path` tells where a spaced one ends.
+        words = [path] + _split(argv[len(path):]) if argv.startswith(path) else _split(argv)
+        if _command_runs_tick(words):
+            return True
+    return False
 
 
 def repository_of(service):
