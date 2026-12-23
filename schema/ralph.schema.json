@@ -228,6 +228,24 @@
         }
       }
     },
+    "bench": {
+      "description": "Who verifies a HIL Story at state:awaiting-bench (ADR-0012).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verifier": {
+          "description": "human: a person runs the Bench Test Procedure and records the result. agent: a Tick launches a Bench Agent that runs it on hardware reachable from the Loop's machine, and a passing Bench Report closes the Story.",
+          "type": "string",
+          "enum": ["human", "agent"],
+          "default": "human"
+        },
+        "instructions": {
+          "description": "File on the Loop's machine that tells the Bench Agent how to reach the bench and what never to do there. Absolute or ~/-relative, read when a Bench Agent is launched, and may be untracked, so addresses and secrets need not be committed.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "notify": {
       "description": "Who to tag when the circuit breaker trips (needs-human).",
       "type": "object",

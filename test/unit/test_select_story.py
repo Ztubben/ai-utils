@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -544,6 +545,49 @@ class CliDryRun(unittest.TestCase):
         proc = self._run(os.path.join(BACKLOGS, "empty.json"))
         self.assertEqual(proc.returncode, 0, proc.stdout.decode())
         self.assertEqual(proc.stdout.decode().strip(), "no-work")
+
+
+class AgentBenchVerification(unittest.TestCase):
+    """#185: with `bench.verifier: agent` an awaiting-bench story is work."""
+
+    AWAITING = dict(state="awaiting-bench", type_="hil", bench=True)
+
+    def select(self, *stories, **kwargs):
+        action = ralph_select.next_action(list(stories), **kwargs)
+        return (action.kind, action.number)
+
+    def test_selected_after_a_resume_and_before_a_start(self):
+        waiting = story(5, prio=3, **self.AWAITING)
+        ready = story(1, "ready", "afk")
+        active = story(9, "in-progress", "afk", prio=9)
+        self.assertEqual(self.select(waiting, ready, bench=True), ("bench", 5))
+        self.assertEqual(self.select(waiting, ready, active, bench=True),
+                         ("resume", 9))
+
+    def test_a_human_verifier_leaves_selection_unchanged(self):
+        waiting = story(5, **self.AWAITING)
+        self.assertEqual(self.select(waiting), ("no-work", None))
+        self.assertEqual(self.select(waiting, story(6, "ready", "afk")), ("start", 6))
+
+    def test_parked_claimed_and_closed_stories_are_skipped(self):
+        for waiting, claimed in (
+                (story(5, needs_human=True, **self.AWAITING), ()),
+                (story(5, closed=True, **self.AWAITING), ()),
+                (story(5, **self.AWAITING), {5})):
+            self.assertEqual(self.select(waiting, claimed=claimed, bench=True),
+                             ("no-work", None))
+
+    def test_dry_run_reads_the_verifier_from_the_config(self):
+        for verifier, printed in (("agent", "bench #5"), ("human", "no-work")):
+            with tempfile.TemporaryDirectory() as tmp:
+                with open(os.path.join(tmp, ".ralph.yml"), "w") as fh:
+                    fh.write("bench:\n  verifier: %s\n" % verifier)
+                env = {k: v for k, v in os.environ.items() if k != "RALPH_CONFIG"}
+                proc = subprocess.run(
+                    [RALPH, "--dry-run", "-"], cwd=tmp, text=True, env=env,
+                    input=json.dumps([story(5, **self.AWAITING)]),
+                    capture_output=True)
+            self.assertEqual(proc.stdout.strip(), printed, proc.stderr)
 
 
 if __name__ == "__main__":
