@@ -1,0 +1,19 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Discovery -k test_a_template_instance -k test_an_unloaded_loop -k test_a_healthy_machine
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Health -k test_a_failed_slot_shows -k test_a_healthy_machine
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k TimerAttention -k Repositories -k test_attention_comes_before -k test_a_healthy_machine -k test_a_failed_slot_shows -k test_an_unloaded_loop
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_json_prints -k test_the_text_view_needs_only
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Repositories -k test_one_unreadable_repository -k test_a_callers_gh_repo
+  6:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_command_changes_nothing
+  7:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Discovery -k Health -k TimerAttention -k Repositories -k test_help_documents_it
+    evidence: docs/agents/status.md
+  8:
+    command: test/run.sh
+    ci: test
