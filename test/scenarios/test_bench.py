@@ -1,6 +1,7 @@
-"""Agent Bench Verification through the real Tick (#185, #186, ADR-0012)."""
+"""Agent Bench Verification through the real Tick (#185, #186, #187, ADR-0012)."""
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -93,6 +94,33 @@ class BenchAgent(unittest.TestCase):
         self.assertNotIn("needs-human", self.story["labels"])
         self.assertFalse([label for label in self.story["labels"] if "attempt" in label])
 
+    def test_a_continuing_run_waits_for_its_next_check_and_then_goes_on(self):
+        spec = world_spec(expect={"1": "awaiting-bench"}, ticks=3)
+        spec["agents"]["bench"] = "bench-soak"
+        spec["steps"] = [{"slot": "1", "action": "tick"}] * 3
+        result = self.run_world(spec)
+        # Two more Ticks ran after the one that started the soak.
+        self.assertEqual(len(self.bench_runs()), 1, "#1 was selected again before it was due")
+        first = self.bench_runs()[0]
+        self.assertNotIn("SOAK-RUN-1", first["prompt"])
+        (report,) = [c for c in self.story["comments"]
+                     if c["body"].startswith("<!-- ralph-bench-report:v1")]
+        self.assertNotIn("needs-human", self.story["labels"])
+        due = re.search(r'"next_check": "([^"]+)"', report["body"]).group(1)
+        self.assertIn("bench #1 is not due until %s" % due, result.outputs[-1])
+
+        # A week goes by: the recorded time is now in the past.
+        world = result.world
+        report["body"] = report["body"].replace(due, "2026-01-08T00:00:00Z")
+        with open(world.state_path, "w") as fh:
+            json.dump(self.state, fh)
+        tick = world.tick()
+        harness.check_calls(world, 4, tick.stdout)
+        runs = [c for c in world.calls() if c.get("phase") == "bench"]
+        self.assertEqual(len(runs), 2)
+        self.assertIn("SOAK-RUN-1", runs[-1]["prompt"])
+        self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
+
     def test_a_human_verified_project_launches_nothing(self):
         for bench in ({"verifier": "human"}, None):
             with self.subTest(bench):
@@ -166,7 +194,7 @@ class BenchAgent(unittest.TestCase):
             tick()
         # Parked on the first bench run, and left alone by every later pass.
         self.assertEqual(len(runs()), 1)
-        self.assertNotIn("\n## Earlier Bench Report\n", runs()[0]["prompt"])
+        self.assertIn("None: this is the first run", runs()[0]["prompt"])
         state = world.state()
         issue = state["issues"]["1"]
         self.assertIn("state:awaiting-bench", issue["labels"])

@@ -573,3 +573,6 @@ for the code it touches. Add a new learning here, in the file that owns it.
   The Story joins `skipped` first, so it runs at most once per Tick whatever the result; exit 12
   (no valid report) records nothing and the next Tick retries. Selection reads only
   `ralph_config.bench_verifier`, without jsonschema, because it runs before every pass.
+  The backlog scan has no comments, so `ralph_select.due_action` reads those of a Story only when
+  it would be the next action, and passes it over while its `continuing` run is not due (#187).
+  GOTCHA: `--dry-run` says so on **stderr**; its stdout is the action the Tick parses.

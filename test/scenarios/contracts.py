@@ -51,7 +51,7 @@ CONTRACTS = {
     "bench": {
         "required": ["# Ralph Bench Prompt", "Bench anchor:", "## Bench Instructions",
                      "\n## Bench Test Procedure\n", "You **verify; you never fix**",
-                     "ralph-bench/v1"],
+                     "ralph-bench/v1", "Current time:", "\n## Earlier Bench Reports\n"],
         "forbidden": NO_READ_ONLY + ["RALPH-STORY-COMPLETE", "## Append-only, always"],
     },
 }

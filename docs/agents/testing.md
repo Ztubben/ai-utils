@@ -250,6 +250,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
 - **The Bench Agent in scenarios** (#185): `fakes/agent` recognises the `bench` phase by its prompt
   and uses role `bench` for the profile. `bench_passing` reports the commit it finds checked out,
   so a Tick that forgot to detach at the anchor gets its report refused.
-  `test/scenarios/test_bench.py` covers Orphan, Feature, retry and `verifier: human`, and (#186)
-  Feature rework after a `fail` and a person's step. An agent call logs `checkout`, the commit the
-  Tick had checked out at launch, before the behaviour moves it.
+  `test/scenarios/test_bench.py` covers Orphan, Feature, retry and `verifier: human`, (#186)
+  Feature rework after a `fail` and a person's step, and with the `bench-soak` profile a
+  `continuing` run (#187): the test moves the recorded `next_check` into the past instead of
+  waiting. An agent call logs `checkout`, the commit the Tick had checked out at launch, before
+  the behaviour moves it.

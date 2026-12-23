@@ -11,6 +11,7 @@ It records what it was told -- argv and the full prompt -- in the call log
 included, so the adapters' unwrapping and the ledger normaliser run for real.
 """
 import base64
+import datetime
 import json
 import os
 import re
@@ -253,7 +254,7 @@ def respond_by_disputing(context):
         "evidence": "The Story's Acceptance Criteria list only 'the greeting exists'."})
 
 
-def bench_report(context, verdict, results, summary):
+def bench_report(context, verdict, results, summary, **extra):
     """A Bench Report about the commit that is really checked out."""
     report = {"contract": "ralph-bench/v1", "verdict": verdict,
               "anchor": run(["git", "rev-parse", "HEAD"]).strip(), "summary": summary,
@@ -261,6 +262,7 @@ def bench_report(context, verdict, results, summary):
                          "evidence": "Observed step %d. @someone" % n
                          if result == "passed" else "Step %d is %s here. @someone" % (n, result)}
                         for n, result in enumerate(results, 1)]}
+    report.update(extra)
     return "Bench run complete.\n```json\n%s\n```" % json.dumps(report, indent=1)
 
 
@@ -286,11 +288,22 @@ def bench_failing_until_reworked(context):
 
 def bench_needing_a_person_once(context):
     """The last step needs a person, until an earlier report says one was asked."""
-    if "\n## Earlier Bench Report\n" in context["prompt"]:
+    if '"verdict": "needs-human"' in context["prompt"]:
         return bench_passing(context)
     return bench_report(context, "needs-human",
                         ["passed"] * (bench_steps(context) - 1) + ["needs-human"],
                         "A person has to look at the board.")
+
+
+def bench_soaking(context):
+    """Start a week-long soak; pass once told of the report that started it (#187)."""
+    if "SOAK-RUN-1" in context["prompt"]:
+        return bench_passing(context)
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
+    return bench_report(context, "continuing",
+                        ["passed"] * (bench_steps(context) - 1) + ["skipped"],
+                        "The soak SOAK-RUN-1 has started.",
+                        next_check=due.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
 class Raw:
@@ -442,6 +455,7 @@ PROFILES = {
                     "bench": bench_passing},
     "bench-fails-first": {"bench": bench_failing_until_reworked},
     "bench-needs-person": {"bench": bench_needing_a_person_once},
+    "bench-soak": {"bench": bench_soaking},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},
