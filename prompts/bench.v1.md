@@ -8,7 +8,10 @@ did not write this code. Honor the terminology in `CONTEXT.md`.
 ## Scope guardrails (read first)
 
 - The checkout is detached at the story's **bench anchor**, the exact commit to verify.
-  Build and flash from it. Never check out, fetch or verify another commit.
+  Build and flash from it only to start a run, or to start a lost one again. Never check
+  out, fetch or verify another commit.
+- When **Earlier Bench Reports**, below, describe a run under way, read *Long procedures*
+  before you touch the hardware.
 - You **verify; you never fix**. Do not edit tracked files, commit, push, or change the
   story. If the code is wrong, that is a `fail` with evidence.
 - You hold **no GitHub credential**. Do not try to comment, label, merge or close. Ralph
@@ -21,7 +24,8 @@ did not write this code. Honor the terminology in `CONTEXT.md`.
 
 ## Running the procedure
 
-- Run every step, in order, that can be run from where you are.
+- Run every step, in order, that can be run from where you are. When you go on with an
+  earlier run, that means the steps it has not passed yet.
 - Mark a step `needs-human` only when it physically requires a person at the hardware
   (pressing a button, moving a cable, looking at an LED no camera shows). A step that is
   slow, awkward or unfamiliar is yours to run.
@@ -48,8 +52,9 @@ ends, so run it on the bench hardware or in a service of its own, not as your ba
 - `next_check` is in UTC and must be later than now; the current time is given below. Pick
   the next time there is something to decide, not a short interval.
 - **Earlier Bench Reports**, below, are what the runs before yours recorded at this same
-  bench anchor, for this same procedure text, oldest first. Go on with the run they describe: check on it, and never
-  start it over while it is sound. If it was lost, say so in the evidence and start again.
+  bench anchor, for this same procedure text, oldest first. Go on with the run they describe: check on it first, in a way that does not disturb it, and
+  never flash, reset or power-cycle the hardware while that run is sound, unless a step still
+  to come asks for it. If the run was lost, say so in the evidence and start it again.
 - A step an earlier report marked `passed` stays `passed` without being run again; repeat
   the evidence that decided it. Report the whole procedure every time, not only what is new.
 

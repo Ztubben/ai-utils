@@ -292,6 +292,15 @@ class WhatTheBenchAgentIsTold(unittest.TestCase):
         self.assertIn("None: this is the first run",
                       ralph_bench.bench_prompt(story(), ANCHOR))
 
+    def test_a_resumed_run_is_not_flashed_over(self):
+        prompt = " ".join(ralph_bench.bench_prompt(
+            story(), ANCHOR, earlier=[dict(continuing(PAST), model="m")], now=NOW).split())
+        self.assertNotIn("Build and flash from it.", prompt)
+        self.assertIn("Build and flash from it only to start a run, or to start a lost one "
+                      "again", prompt)
+        self.assertIn("never flash, reset or power-cycle the hardware while that run is sound",
+                      prompt)
+
 
 class OnlyAnAgentVerifiedAwaitingStoryIsRun(unittest.TestCase):
     AGENT = {"bench": {"verifier": "agent"}}
