@@ -21,6 +21,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   unit's `Environment=` only, not from an `EnvironmentFile=`. The script must be the command that
   runs, directly or through a `LAUNCHERS` entry (a shell, `env`, `flock`, ...): a path that is only
   an argument (`test -x .../bin/ralph.sh`) is no Loop. A new wrapper needs an entry there.
+  Neither is a launcher told not to run it (`bash -n`, `-o noexec`, `--help`): `INERT_OPTIONS` and
+  `INERT_SHELL_FLAGS`.
 - **Health** GOTCHAs, all seen on a real systemd (249):
   (1) a oneshot Tick is `activating` while it runs, never `active`; `auto-restart` is the
   exception, a failed Tick waiting for its retry.

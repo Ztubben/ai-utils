@@ -85,7 +85,9 @@ class Discovery(unittest.TestCase):
                         "/usr/bin/nice -n 10 /r/bin/ralph --run",
                         "/bin/bash -lc 'cd /r; exec ai-utils/bin/ralph.sh >> log 2>&1'",
                         "/bin/sh -c if test -x bin/ralph.sh; then bin/ralph.sh; fi",
-                        "/bin/sh -c echo it's time; /r/bin/ralph.sh"):
+                        "/bin/sh -c echo it's time; /r/bin/ralph.sh",
+                        "/bin/bash --norc -eu -o pipefail -c /r/bin/ralph.sh",
+                        "/usr/bin/flock -n /tmp/lock /bin/bash /r/bin/ralph.sh -n"):
             with self.subTest(command=command):
                 found = report([service("odd.service", command=command)],
                                [timer("odd.timer")])
@@ -102,7 +104,16 @@ class Discovery(unittest.TestCase):
                         "/usr/bin/timeout 5 cat " + tick, "/bin/bash /x/lint.sh " + tick,
                         "/bin/sh -c cd /r && shellcheck " + tick,
                         "/bin/sh -c 'test -x ${ROOT}/bin/ralph.sh'",
-                        "/usr/bin/echo ralph --run"):
+                        "/usr/bin/echo ralph --run",
+                        # A shell that only reads the script, or never opens it.
+                        "/bin/bash -n " + tick, "/bin/bash -en " + tick,
+                        "/bin/bash -o noexec " + tick, "/bin/bash -eo noexec " + tick,
+                        "/bin/bash -D " + tick, "/bin/bash --dump-strings " + tick,
+                        "/bin/bash -s " + tick,
+                        "/bin/sh -nc " + tick, "/bin/sh -n -c " + tick,
+                        "/bin/sh -c -n " + tick, "/bin/sh -c 'bash -n %s'" % tick,
+                        "/usr/bin/env bash -n " + tick, "/bin/bash --version " + tick,
+                        "/usr/bin/timeout --help 5 " + tick):
             with self.subTest(command=command):
                 found = report([service(command=command)], [])
                 self.assertEqual((found["loops"], found["attention"]), ([], []))

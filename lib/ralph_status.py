@@ -49,6 +49,10 @@ LAUNCHERS = dict({name: (("-o", "-O"), 0) for name in SHELLS}, **{
     "setsid": ((), 0), "nice": (("-n",), 0), "ionice": (("-c", "-n"), 0),
     "timeout": (("-k", "-s"), 1), "flock": (("-w", "-E"), 1),
     "systemd-cat": (("-t", "-p"), 0), "systemd-inhibit": ((), 0)})
+# Options that leave the command unrun: any launcher's help, and a shell that
+# only reads its script (-n, -D) or takes it from stdin (-s).
+INERT_OPTIONS = ("--help", "--version", "--dump-strings", "--dump-po-strings")
+INERT_SHELL_FLAGS = set("nDs")
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 
 SERVICE_PROPERTIES = (
@@ -89,14 +93,20 @@ def _command_runs_tick(words):
         if name not in LAUNCHERS:
             return False
         valued, operands = LAUNCHERS[name]
+        inline = False
         while words and words[0].startswith("-"):
             option = words.pop(0)
-            short = not option.startswith("--")
-            if name in SHELLS and short and "c" in option:
-                return any(_command_runs_tick(_split(part))
-                           for part in re.split(r"[;&|()`\n]+", " ".join(words)))
-            if short and "-" + option[-1] in valued:
-                del words[:1]
+            flags = "" if option.startswith("--") else option[1:]
+            value = words.pop(0) if words and "-" + flags[-1:] in valued else None
+            if option in INERT_OPTIONS:
+                return False
+            if name in SHELLS:
+                if INERT_SHELL_FLAGS & set(flags) or value == "noexec":
+                    return False
+                inline = inline or "c" in flags
+        if inline:
+            return any(_command_runs_tick(_split(part))
+                       for part in re.split(r"[;&|()`\n]+", " ".join(words)))
         del words[:operands]
     return False
 
