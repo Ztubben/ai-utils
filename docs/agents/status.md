@@ -9,8 +9,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `render_text(report)` and `render_html(report)` read only that document. `--json` prints it. Put a new rule in
   `build_report`, a new question in `collect`, and never collect in a renderer. The document
   is the contract: times are ISO 8601 in UTC, and only the text view converts to local time.
-- **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd could not
-  be asked (never a clean report) or the `--html` file not written, 1 is left to a crash.
+- **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd or the
+  crontab could not be asked (never a clean report) or the `--html` file not written, 1 is left to
+  a crash. With PATHs a missing systemd is only noted (`systemd_error`): Loops run by cron or by hand
+  are what they are for.
 - **Strictly read-only.** No Tick lock, ref write, push or GitHub write, so it is safe while Ticks run
   and is not in `RALPH_FENCED`. Do not call `ralph_slot.clone_id` here: it creates a file; `read_clone_id` does not.
   `test_the_command_changes_nothing` compares both repositories and their origins before and
@@ -70,8 +72,34 @@ for the code it touches. Add a new learning here, in the file that owns it.
   picks the Story, and before a branch is checked out the one that is not the other's parent.
   The agent is the process *nearest* the unit's `MainPID` that runs a provider's CLI, since an agent's
   own children may run one too. A provider binary set in the unit's `Environment=` is honoured.
-- **HTML view** (#201). Wording shared with the text view (`_slot_cells`, `_work_facts`, `_claim_cells`,
+- **HTML view** (#201). Wording shared with the text view (`_slot_name`, `_slot_cells`, `_work_facts`, `_claim_cells`,
   `_decision`, `_backlog_groups`) sits above both renderers; change it there. Every text reaches the
   page through `_element` or `_escape`; never format one into markup. The page names no outside URL, so
   a pull request is `PR #N`, not a link, and a Content-Security-Policy lets it load nothing.
   `--html FILE` is the only thing the command writes, and it is written where the caller says.
+- **Outside systemd** (#200). `collect(given)` adds `lock_slots`: Slots and whether their Tick lock
+  is held: the Slots that units and crontab entries name and, for given PATHs, also the
+  `<repo>.ralph-slot-N` worktrees and any Slot whose lock is held. PATHs read the crontab too, because
+  only an entry's `RALPH_LOCK_DIR` says where its lock is; `_one_each` merges the sources. A Slot that also has a unit is the unit's row only, and
+  a held lock turns an idle unit `running`: a Tick started by hand uses the same Slot (seen live).
+  A row without a unit has `unit: null` and never a `timer` item or a last result, because nothing records
+  one: `failed` cannot be seen there.
+- **One repository, one Loop.** `_locate` maps any path into a clone (a Slot, a symlink, a
+  subdirectory) to its main worktree, and each unit's `WorkingDirectory` is rewritten to that, so
+  every source and every key of `repositories` agrees. For a submodule git names the git directory
+  as the main worktree; the toplevel is reported instead, while Slots still sit beside the former.
+- **Lock state** is read from `/proc/PID/fd` and `fdinfo`, never by trying the lock: a `flock -n`,
+  even shared, would make a Tick starting at that moment exit. `/proc/locks` will not do: it hides
+  a lock taken by an exited `flock` inside a container, and names another device on btrfs. Another
+  user's Tick is not visible and reads idle. The tests trap `fcntl.flock` and `flock` (`lock_trap`).
+- **Crontab.** `crontab_ticks` follows `cd`, `env -C`, assignments and variable lines to the
+  directory and environment the Tick starts with (`RALPH_SLOT`, `RALPH_LOCK_DIR`); it shares
+  `_command_ticks` with the `ExecStart` rule. It is an approximation of a shell: a Tick inside a
+  wrapper script is not found, so name its repository as a PATH.
+- **Work and Claims outside systemd.** A `lock_slots` entry carries the same `path`, `branch`,
+  `branch_issue` and `clone` as a unit's `slots` entry (`_read_slot`), so its row shows its Story, and
+  a held lock keeps its Claims from being called orphaned. Locks are read again after the Claims
+  (`active`), as units are. The clone id lives in the *lock directory*, so read it from the entry's own
+  `RALPH_LOCK_DIR`. An idle unit's row that a held lock turns `running` shows the work of the
+  `lock_slots` entry, not the unit's own `slots` entry: that Tick may use other directories.
+  The agent is `unknown` when no unit runs the Tick: there is no `MainPID` to search from, so such an agent is never `stalled`.

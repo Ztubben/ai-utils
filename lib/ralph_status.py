@@ -1,18 +1,22 @@
 """`ralph --status`: every Loop on this machine, its health, its running work, the
-Claims on its origin and its backlog (#197, #198, #199, #201, PRD #196).
+Claims on its origin and its backlog (#197, #198, #199, #200, #201, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
-collected (systemd's own unit properties, processes, journal tails, repository
-and Claim reads) into the versioned report document, which is the contract -- `--json` prints it, and
-`render_text` and `render_html` read nothing else. The collection below it only asks: no Tick
-lock, no ref written, no push, no GitHub write.
+collected (systemd's own unit properties, the crontab, Tick lock state, processes,
+journal tails, repository and Claim reads) into the versioned report document,
+which is the contract -- `--json` prints it, and `render_text` and `render_html`
+read nothing else. The collection below it only asks: no Tick lock, no ref
+written, no push, no GitHub write.
 
-  ralph_status.py [--json | --html FILE] [--stall-after DURATION]
+  ralph_status.py [--json | --html FILE] [--stall-after DURATION] [PATH...]
       exit 0: nothing needs attention, 3: something does,
-      2: bad usage, systemd could not be asked, or FILE could not be written
+      2: bad usage, systemd or the crontab could not be asked, or FILE could
+      not be written
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import functools
+import glob
 import html
 import json
 import os
@@ -85,6 +89,11 @@ LAUNCHERS = dict({name: (("-o", "-O"), 0) for name in SHELLS}, **{
 # only reads its script (-n, -D) or takes it from stdin (-s).
 INERT_OPTIONS = ("--help", "--version", "--dump-strings", "--dump-po-strings")
 INERT_SHELL_FLAGS = set("nDs")
+PUNCTUATION = "();<>|&`\n"
+VARIABLE_RE = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
+CRON_VARIABLE_RE = re.compile(r"""^(["']?)([A-Za-z_]\w*)\1\s*=\s*(.*)$""")
+CRON_ENTRY_RE = re.compile(r"^(?:@\w+|\S+(?:\s+\S+){4})\s+(.+)$")
+LOCK_RE = re.compile(re.escape(ralph_slot.LOCK_NAME).replace("%s", "(.+)") + "$")
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 
 SERVICE_PROPERTIES = (
@@ -109,21 +118,80 @@ def _split(text):
         return text.split()
 
 
-def _command_runs_tick(words):
-    """Whether a command line runs a Tick, itself or through a launcher. A
-    script path that is only an argument (`test -x`) is not run."""
-    words = list(words)
+def _commands(text):
+    """The simple commands of a shell script, each a list of words, without
+    their redirections. An approximation: no expansion, no nesting."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    try:
+        tokens = list(lexer)
+    except ValueError:  # a lone quote
+        return [_split(part) for part in re.split(r"[;&|()`\n]+", text)]
+    found, redirected, comment = [[]], False, False
+    for token in tokens:
+        if token and set(token) <= set(PUNCTUATION):
+            comment = comment and "\n" not in token
+            redirected = bool(set(token) & set("<>"))
+            if not redirected and not comment:
+                found.append([])
+        elif redirected:
+            redirected = False
+        elif comment or token.startswith("#"):
+            comment = True
+        else:
+            found[-1].append(token)
+    return found
+
+
+def _expand(word, env):
+    """A word with `~` and the variables in *env* filled in."""
+    if word == "~" or word.startswith("~/"):
+        word = "$HOME" + word[1:]
+    return VARIABLE_RE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), word)
+
+
+def _assign(words, env):
+    for word in words:
+        if ASSIGNMENT_RE.match(word):
+            key, value = word.split("=", 1)
+            env[key] = _expand(value, env)
+
+
+def _script_ticks(text, cwd, env):
+    """The (directory, environment) of each Tick a shell script launches."""
+    env = dict(env)
+    for words in _commands(text):
+        while words and words[0] in SHELL_KEYWORDS:
+            words.pop(0)
+        if words[:1] == ["cd"]:
+            to = [word for word in words[1:] if word not in ("--", "-L", "-P")] or ["~"]
+            cwd = os.path.join(cwd, _expand(to[0], env))
+        elif words[:1] == ["export"] or all(map(ASSIGNMENT_RE.match, words)):
+            _assign(words, env)
+        else:
+            yield from _command_ticks(words, cwd, env)
+
+
+def _command_ticks(words, cwd="", env=()):
+    """The (directory, environment) of each Tick a command line launches, itself
+    or through a launcher. A script path that is only an argument (`test -x`) is
+    not run."""
+    words, env = list(words), dict(env)
     while words:
-        if ASSIGNMENT_RE.match(words[0]) or words[0] in SHELL_KEYWORDS:
+        if ASSIGNMENT_RE.match(words[0]):
+            _assign([words.pop(0)], env)
+            continue
+        if words[0] in SHELL_KEYWORDS:
             words.pop(0)
             continue
         if TICK_RE.search(words[0]):
-            return True
+            yield cwd, env
+            return
         name = os.path.basename(words.pop(0))
-        if name == "ralph":
-            return words[:1] == ["--run"]
+        if name == "ralph" and words[:1] == ["--run"]:
+            yield cwd, env
         if name not in LAUNCHERS:
-            return False
+            return
         valued, operands = LAUNCHERS[name]
         inline = False
         while words and words[0].startswith("-"):
@@ -131,16 +199,19 @@ def _command_runs_tick(words):
             flags = "" if option.startswith("--") else option[1:]
             value = words.pop(0) if words and "-" + flags[-1:] in valued else None
             if option in INERT_OPTIONS:
-                return False
+                return
+            if name == "env" and option == "-C" and value:
+                cwd = os.path.join(cwd, _expand(value, env))
             if name in SHELLS:
                 if INERT_SHELL_FLAGS & set(flags) or value == "noexec":
-                    return False
+                    return
                 inline = inline or "c" in flags
-        if inline:
-            return any(_command_runs_tick(_split(part))
-                       for part in re.split(r"[;&|()`\n]+", " ".join(words)))
         del words[:operands]
-    return False
+        if name == "flock" and words[:1] in (["-c"], ["--command"]):
+            words, inline = words[1:], True
+        if inline:
+            yield from _script_ticks(" ".join(words), cwd, env)
+            return
 
 
 def runs_tick(service):
@@ -148,9 +219,31 @@ def runs_tick(service):
     for path, argv in EXEC_RE.findall(service.get("ExecStart", "")):
         # argv is joined by spaces; only `path` tells where a spaced one ends.
         words = [path] + _split(argv[len(path):]) if argv.startswith(path) else _split(argv)
-        if _command_runs_tick(words):
+        if any(True for _ in _command_ticks(words)):
             return True
     return False
+
+
+def crontab_ticks(text, home):
+    """The (directory, environment) of each Tick a user's crontab launches. An
+    entry runs in *home*, under the variables set on the lines above it."""
+    found, env = [], {"HOME": home}
+    for line in text.splitlines():
+        line = line.strip()
+        variable, entry = CRON_VARIABLE_RE.match(line), CRON_ENTRY_RE.match(line)
+        if line.startswith("#"):
+            continue
+        if variable:
+            value = variable.group(3)
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            env[variable.group(2)] = value
+        elif entry:
+            # An unescaped `%` ends the command; what follows is its input.
+            command = re.split(r"(?<!\\)%", entry.group(1))[0].replace("\\%", "%")
+            found += [(os.path.normpath(cwd), ran) for cwd, ran
+                      in _script_ticks(command, env["HOME"], env)]
+    return found
 
 
 def repository_of(service):
@@ -312,10 +405,10 @@ def branch_issue(branch, pattern):
     return int(match.group(1)) if match and match.groups() else None
 
 
-def held_by(claim, host, service, slot):
+def held_by(claim, host, number, slot):
     """Whether a Slot of this machine holds this Claim. A host and Slot number
     do not say which clone it is; the lease does, unless old tooling wrote it."""
-    return claim["holder"] == "%s:%s" % (host, slot_of(service)) \
+    return claim["holder"] == "%s:%s" % (host, number) \
         and claim["clone"] in (None, slot.get("clone"))
 
 
@@ -341,10 +434,14 @@ def story_of(held, slot, issues):
 def _claim_rows(claims, path, observations, now):
     """The Claims on one Loop's origin, and their (kind, reason) attention items."""
     host, slots = observations["host"], observations.get("slots") or {}
-    services = observations["services"]
-    clones = {slot.get("clone") for slot in slots.values()} - {None}
-    running = [service for service in services if health_of(service) == RUNNING
+    lock_slots = observations.get("lock_slots") or ()
+    clones = {slot.get("clone") for slot in list(slots.values()) + list(lock_slots)} - {None}
+    # (repository, Slot number, Slot): by its unit, or by its Tick lock.
+    running = [(repository_of(service), slot_of(service), slots.get(service["Id"], {}))
+               for service in observations["services"] if health_of(service) == RUNNING
                or service["Id"] in (observations.get("active") or ())]
+    running += [(slot["repository"], slot["slot"], slot) for slot in lock_slots
+                if slot["running"] or slot.get("active")]
     common = (observations["repositories"].get(path) or {}).get("common")
     heartbeats = (observations.get("processes") or {}).get("heartbeats") or []
     rows, attention = [], []
@@ -365,9 +462,9 @@ def _claim_rows(claims, path, observations, now):
             claim["holder"].rsplit(":", 1)[0] == host
             and (claim["clone"] is None or claim["clone"] in clones)
             and not any(renews(heartbeat, claim, common) for heartbeat in heartbeats)
-            and not any(held_by(claim, host, service, slots.get(service["Id"], {}))
-                        for service in running
-                        if claim["clone"] or repository_of(service) == path))
+            and not any(held_by(claim, host, number, slot)
+                        for repository, number, slot in running
+                        if claim["clone"] or repository == path))
         what = "Claim on #%s held by %s" % (claim["issue"], claim["holder"])
         gone = "that Slot is not running on this machine"
         if row["expired"]:
@@ -378,14 +475,16 @@ def _claim_rows(claims, path, observations, now):
     return rows, attention
 
 
-def _running_work(service, claims, issues, observations, stall_after):
-    """What a running Slot is doing, for its row, and its attention items."""
-    slot = (observations.get("slots") or {}).get(service["Id"], {})
+def _running_work(number, slot, service, claims, issues, observations, stall_after):
+    """What a running Slot is doing, for its row, and its attention items.
+    *service* is the unit that runs its Tick, None when only the lock shows one:
+    an agent is found from its unit's main process, so it is then unknown."""
     held = [claim["issue"] for claim in claims or []
-            if not claim["error"] and held_by(claim, observations["host"], service, slot)]
-    number = story_of(held, slot, issues)
+            if not claim["error"] and held_by(claim, observations["host"], number, slot)]
+    story = story_of(held, slot, issues)
     processes = observations.get("processes") or {}
-    agent = agent_of(service, processes.get("list") or [])
+    agent = agent_of(service, processes.get("list") or []) if service else None
+    agent_error = processes.get("error") if service else "no systemd unit runs this Tick"
     attention = []
     if agent:
         agent["stalled"] = agent["running_seconds"] > stall_after
@@ -393,10 +492,10 @@ def _running_work(service, claims, issues, observations, stall_after):
             attention.append((STALLED, "agent %s (pid %d) has run for %s, longer than %s" % (
                 agent["provider"], agent["pid"], _span(agent["running_seconds"]),
                 _span(stall_after))))
-    return {"story": number and {"number": number,
-                                 "title": (issues.get(number) or {}).get("title")},
+    return {"story": story and {"number": story,
+                                "title": (issues.get(story) or {}).get("title")},
             "worktree": slot.get("path"), "branch": slot.get("branch"),
-            "agent": agent, "agent_error": processes.get("error")}, attention
+            "agent": agent, "agent_error": agent_error}, attention
 
 
 def _iso(when):
@@ -413,9 +512,13 @@ def _failure(service):
     return "last Tick failed (%s)" % detail
 
 
-def _slot_row(service, timers, journal, now, monotonic):
-    """One Slot of the report, and its (kind, reason) attention items."""
+def _slot_row(service, timers, journal, now, monotonic, held):
+    """One Slot of the report, and its (kind, reason) attention items. *held*:
+    its Tick lock is held, so a Tick runs there even if the unit did not start it."""
     unit, health = service["Id"], health_of(service)
+    by_hand = held and health == IDLE
+    if by_hand:
+        health = RUNNING
     running = health == RUNNING
     found = []
     for timer in timers:
@@ -443,7 +546,8 @@ def _slot_row(service, timers, journal, now, monotonic):
     journal = journal if health == FAILED and journal else {}
     row = {
         "slot": slot_of(service), "unit": unit, "health": health,
-        "last_start": _iso(started),
+        # The unit's last start is not the start of a Tick it did not launch.
+        "last_start": None if by_hand else _iso(started),
         "last_result": service.get("Result") if known and not running else None,
         "timer": timer["Id"] if timer else None,
         "next_fire": _iso(when),
@@ -456,10 +560,21 @@ def _slot_row(service, timers, journal, now, monotonic):
     return row, attention
 
 
+def _lock_row(slot):
+    """A Slot no systemd unit runs. Only its Tick lock speaks for it: whether a
+    Tick runs now, never how the last one ended or when the next one starts."""
+    return {"slot": slot["slot"], "unit": None,
+            "health": RUNNING if slot["running"] else IDLE,
+            "last_start": None, "last_result": None, "timer": None, "next_fire": None,
+            "journal": [], "journal_error": None,
+            "story": None, "worktree": None, "branch": None,
+            "agent": None, "agent_error": None}
+
+
 def _slot_order(row):
-    number = row["slot"]
-    return (0, int(number), "", row["unit"]) if re.match(r"^[0-9]+$", number) \
-        else (1, 0, number, row["unit"])
+    number, unit = row["slot"], row["unit"] or ""
+    return (0, int(number), "", unit) if re.match(r"^[0-9]+$", number) \
+        else (1, 0, number, unit)
 
 
 def _entry(issue, **more):
@@ -521,13 +636,22 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
     `list`, an `error` and the Claim `heartbeats`, each with the `issues` it
     renews and its `slot`, `clone` and `common`, None when unknown;
     `active`, the units seen running at any moment of the collection.
+    Optional: `lock_slots`, Slots with or without a unit, each its `repository`,
+    `slot`, whether its Tick lock is held (`running`) or was at a later moment of
+    the collection (`active`), and what `slots` says of a unit's; `paths`,
+    repositories to report even with no Slot; `systemd_error`, why systemd gave
+    no units.
     An agent that has run longer than *stall_after* seconds is stalled.
     """
     timers = {}
     for timer in observations["timers"]:
         if timer.get("LoadState") != "not-found":
             timers.setdefault(timer.get("Unit"), []).append(timer)
-    grouped = {}
+    grouped = {path: [] for path in observations.get("paths") or ()}
+    locks = {}
+    for slot in observations.get("lock_slots") or ():
+        grouped.setdefault(slot["repository"], [])
+        locks.setdefault(slot["repository"], []).append(slot)
     for service in observations["services"]:
         if runs_tick(service):
             grouped.setdefault(repository_of(service), []).append(service)
@@ -543,15 +667,30 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
             attention.append({"kind": kind, "loop": path, "reason": reason,
                               "slot": row and row["slot"], "unit": row and row["unit"]})
 
+        # The Slots whose Tick lock is held, by number.
+        ticking = {slot["slot"]: slot for slot in locks.get(path, []) if slot["running"]}
         rows = [_slot_row(service, timers.get(service["Id"], []),
                           observations["journals"].get(service["Id"]),
-                          now, observations["monotonic"])
+                          now, observations["monotonic"], slot_of(service) in ticking)
                 for service in grouped[path]]
         claims, held_issues = read.get("claims"), read.get("held_issues") or {}
+        # Each row's Slot, and its unit when that is what runs the Tick. A Tick
+        # the unit did not start may have directories of its own.
+        working = []
         for service, (row, items) in zip(grouped[path], rows):
+            own = (observations.get("slots") or {}).get(service["Id"], {})
+            working.append((row, items, own, service) if health_of(service) == RUNNING
+                           else (row, items, ticking.get(row["slot"], own), None))
+        # A Slot with a unit is that unit's row, never a second one.
+        named = {row["slot"] for row, _ in rows}
+        for slot in locks.get(path, []):
+            if slot["slot"] not in named:
+                rows.append((_lock_row(slot), []))
+                working.append(rows[-1] + (slot, None))
+        for row, items, slot, service in working:
             if row["health"] == RUNNING:
-                work, more = _running_work(service, claims, held_issues, observations,
-                                           stall_after)
+                work, more = _running_work(row["slot"], slot, service, claims, held_issues,
+                                           observations, stall_after)
                 row.update(work)
                 items += more
         rows.sort(key=lambda item: _slot_order(item[0]))
@@ -573,7 +712,9 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
                       "claims": None if claims is None else claim_rows,
                       "backlog": backlog})
     return {"version": VERSION, "generated_at": _iso(now), "stall_after": stall_after,
-            "host": observations["host"], "loops": loops, "attention": attention}
+            "host": observations["host"],
+            "systemd_error": observations.get("systemd_error"),
+            "loops": loops, "attention": attention}
 
 
 # --- what both views say, in the same words --------------------------------
@@ -595,7 +736,7 @@ def _result(row):
         return row["last_result"]
     if row["health"] == RUNNING:
         return "-"
-    return "unknown" if row["last_start"] else "never run"
+    return "unknown" if row["last_start"] or not row["unit"] else "never run"
 
 
 def _place(item):
@@ -610,8 +751,13 @@ SLOT_COLUMNS = ("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")
 
 
 def _slot_cells(row):
-    return (row["slot"], row["unit"], row["health"], _local(row["last_start"]),
+    return (row["slot"], row["unit"] or "-", row["health"], _local(row["last_start"]),
             _result(row), _local(row["next_fire"]))
+
+
+def _slot_name(word, row):
+    """A Slot by number, and by unit when one runs it."""
+    return "%s %s" % (word, row["slot"]) + (" (%s)" % row["unit"] if row["unit"] else "")
 
 
 def _story_name(story):
@@ -676,7 +822,9 @@ def _backlog_groups(backlog, pull_request):
 
 
 NOTHING = "Nothing needs attention."
-NO_LOOPS = "No systemd user service on this machine runs a Ralph Loop tick."
+NO_LOOPS = "No systemd user service or crontab entry of yours runs a Ralph Loop tick."
+NO_SYSTEMD = "Without systemd units and timers: %s"
+NO_SLOTS = "no Slot yet: no Tick has run here"
 
 
 # --- the text view: reads the report and nothing else ----------------------
@@ -697,8 +845,7 @@ def _table(rows, indent="  "):
 
 def _work_lines(row):
     """What a running Slot is doing."""
-    out = ["  slot %s (%s) is working on %s" % (row["slot"], row["unit"],
-                                                _story_name(row["story"]))]
+    out = ["  %s is working on %s" % (_slot_name("slot", row), _story_name(row["story"]))]
     return out + ["    %-9s %s" % (name + ":", value) for name, value in _work_facts(row)]
 
 
@@ -716,6 +863,8 @@ def render_text(report):
         out += ["  ! %s: %s" % (_place(item), item["reason"]) for item in report["attention"]]
     else:
         out.append(NOTHING)
+    if report["systemd_error"]:
+        out.append(NO_SYSTEMD % report["systemd_error"])
     if not report["loops"]:
         out += ["", NO_LOOPS]
     for loop in report["loops"]:
@@ -725,7 +874,10 @@ def render_text(report):
         out += ["", title]
         if loop["error"]:
             out.append("  error: %s" % loop["error"])
-        out += _table([SLOT_COLUMNS] + [_slot_cells(row) for row in loop["slots"]])
+        if loop["slots"]:
+            out += _table([SLOT_COLUMNS] + [_slot_cells(row) for row in loop["slots"]])
+        elif not loop["error"]:
+            out.append("  " + NO_SLOTS)
         for row in loop["slots"]:
             if row["health"] == RUNNING:
                 out += _work_lines(row)
@@ -818,7 +970,7 @@ def _html_list(lines):
 
 def _html_slot(row):
     """What a Slot has to show besides its line in the table."""
-    out, name = [], "Slot %s (%s)" % (row["slot"], row["unit"])
+    out, name = [], _slot_name("Slot", row)
     if row["health"] == RUNNING:
         out.append(_element("h3", "%s is working on %s" % (name, _story_name(row["story"]))))
         out.append(_element("dl", [_element("dt", fact) + _element("dd", value)
@@ -840,8 +992,11 @@ def _html_loop(loop):
     out = [_element("h2", title)]
     if loop["error"]:
         out.append(_element("p", "error: %s" % loop["error"], "error"))
-    out.append(_html_table(SLOT_COLUMNS, [(_slot_cells(row), {2: row["health"]})
-                                          for row in loop["slots"]]))
+    if loop["slots"]:
+        out.append(_html_table(SLOT_COLUMNS, [(_slot_cells(row), {2: row["health"]})
+                                              for row in loop["slots"]]))
+    elif not loop["error"]:
+        out.append(_element("p", NO_SLOTS, "quiet"))
     for row in loop["slots"]:
         out += _html_slot(row)
     out.append(_element("h3", "Claims on origin"))
@@ -876,6 +1031,8 @@ def render_html(report):
                        for item in report["attention"])], "attention"))
     else:
         out.append(_element("section", [_element("p", NOTHING)]))
+    if report["systemd_error"]:
+        out.append(_element("p", NO_SYSTEMD % report["systemd_error"], "quiet"))
     if not report["loops"]:
         out.append(_element("section", [_element("p", NO_LOOPS)]))
     out += [_html_loop(loop) for loop in report["loops"]]
@@ -885,7 +1042,7 @@ def render_html(report):
 # --- collection: asks, never changes anything ------------------------------
 
 class Unavailable(Exception):
-    """systemd could not be asked, so there is no report to give."""
+    """A source of Loops could not be asked, so there is no report to give."""
 
 
 def _run(args, cwd=None, **extra_env):
@@ -916,7 +1073,7 @@ def _systemctl(*args):
     # can parse reliably. `--timestamp=utc` skips a timer's next elapse.
     out, error = _run(["systemctl", "--user", "--no-pager"] + list(args), TZ="UTC")
     if error:
-        raise Unavailable(error)
+        raise Unavailable("cannot ask systemd: %s" % error)
     return out
 
 
@@ -1051,10 +1208,13 @@ def _read_backlog(path):
     return listings, None
 
 
-def _read_repository(path):
+def _read_repository(path, error=None):
     """What git and GitHub say of the repository: its name, git directory,
-    worktrees, Claims and backlog, and why any of it is out of reach."""
+    worktrees, Claims and backlog, and why any of it is out of reach. With an
+    *error* already known, nothing is asked."""
     found = {"name": None, "claims": None, "common": None, "worktrees": [], "error": None}
+    if error:
+        return dict(found, error=error)
     if not os.path.isdir(path):
         return dict(found, error="%s does not exist" % path)
     found["common"], error = _common_dir(path)
@@ -1084,16 +1244,17 @@ def _read_repository(path):
     return dict(found, error="; ".join(filter(None, errors)) or None)
 
 
-def _read_slot(service, repository):
-    """A Slot's clone and, once provisioned, its worktree and branch."""
-    env, worktrees = environment_of(service), repository["worktrees"]
+def _read_slot(main, number, env, repository):
+    """The clone of Slot *number* of the repository at *main* and, once
+    provisioned, its worktree and branch. *env*: what its Tick runs with."""
+    worktrees = repository["worktrees"]
     lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or repository["common"]
     slot = {"path": None, "branch": None, "branch_issue": None,
             "clone": lock_dir and ralph_slot.read_clone_id(lock_dir)}
     if not worktrees:
         return slot
-    path = os.path.join(repository_of(service), env.get(ralph_slot.SLOT_DIR_ENV)
-                        or ralph_slot.slot_dir(worktrees[0]["path"], slot_of(service)))
+    path = os.path.join(main, env.get(ralph_slot.SLOT_DIR_ENV)
+                        or ralph_slot.slot_dir(worktrees[0]["path"], number))
     for tree in worktrees[1:]:
         if os.path.realpath(tree["path"]) == os.path.realpath(path):
             slot.update(tree)
@@ -1122,39 +1283,196 @@ def _read_issue(wanted):
     return issue if isinstance(issue, dict) else None
 
 
-def collect():
-    """What this machine says about its Loops, for `build_report`."""
+def _read_units():
+    """The units that run a Tick, and every timer."""
     names = _unit_names()
     services = {name for name in names if name.endswith(".service")}
     timers = _show({name for name in names if name.endswith(".timer")}, TIMER_PROPERTIES)
     # A timer names the unit it starts even when nothing has loaded that unit.
     services |= {timer["Unit"] for timer in timers
                  if timer.get("Unit", "").endswith(".service")}
-    ticks = [unit for unit in _show(services, SERVICE_PROPERTIES) if runs_tick(unit)]
+    return [unit for unit in _show(services, SERVICE_PROPERTIES) if runs_tick(unit)], timers
+
+
+def _read_crontab():
+    out, error = _run(["crontab", "-l"])
+    # No crontab, or no cron at all, schedules nothing.
+    if error and "no crontab for" not in error and "No such file" not in error:
+        raise Unavailable("cannot read the crontab: %s" % error)
+    return crontab_ticks(out or "", os.path.expanduser("~"))
+
+
+@functools.lru_cache(maxsize=None)
+def _locate(path):
+    """The clone *path* lies in: its `repository` (the main worktree), its other
+    worktrees, its Slots' path without a number, and its git directory. Or its
+    `error`. A Slot, a symlink and a subdirectory all name the same repository."""
+    if not os.path.isdir(path):
+        return {"repository": path, "error": "%s does not exist" % path}
+    out, error = _run(["git", "rev-parse", "--git-common-dir"], cwd=path)
+    listing, unlisted = _run(["git", "worktree", "list", "--porcelain"], cwd=path)
+    if error or unlisted:
+        return {"repository": path, "error": error or unlisted}
+    trees = [line[len("worktree "):] for line in listing.splitlines()
+             if line.startswith("worktree ")]
+    main = trees[0]
+    if not os.path.exists(os.path.join(main, ".git")):
+        # git names a submodule's git directory here, where no one works.
+        top, _ = _run(["git", "rev-parse", "--show-toplevel"], cwd=path)
+        main = (top or "").rstrip("\n") or main
+    return {"repository": main, "error": None, "worktrees": trees[1:],
+            "slot_prefix": ralph_slot.slot_dir(trees[0], ""),
+            "common": os.path.join(path, out.rstrip("\n"))}
+
+
+def _held_locks():
+    """The (device, inode) of every Tick lock held on this machine, as far as this
+    user may see. Read from the open descriptors in /proc: trying the lock would
+    take it, and a Tick starting at that moment would exit."""
+    if not os.path.isdir("/proc/self/fdinfo"):
+        raise Unavailable("cannot read Tick locks: this system has no /proc/PID/fdinfo")
+    held = set()
+    for descriptor in glob.iglob("/proc/[0-9]*/fd/*"):
+        try:
+            if not LOCK_RE.search(os.readlink(descriptor)):
+                continue
+            with open(descriptor.replace("/fd/", "/fdinfo/")) as fh:
+                if re.search(r"^lock:.*\bFLOCK\b", fh.read(), re.MULTILINE):
+                    found = os.stat(descriptor)
+                    held.add((found.st_dev, found.st_ino))
+        except OSError:  # it ended meanwhile, or is another user's
+            continue
+    return held
+
+
+def _is_held(lock, held):
+    try:
+        found = os.stat(lock)
+    except (OSError, TypeError):  # no such file, or no lock is known
+        return False
+    return (found.st_dev, found.st_ino) in held
+
+
+def _worktree_slots(place, held):
+    """A clone's Slots: its worktrees by the conventional name, and any other
+    whose Tick lock is held (RALPH_SLOT_DIR puts a worktree elsewhere)."""
+    prefix = place["slot_prefix"]
+    numbers = {tree[len(prefix):] for tree in place["worktrees"]
+               if tree.startswith(prefix) and os.path.isdir(tree)}
+    for lock in glob.glob(os.path.join(glob.escape(place["common"]),
+                                       ralph_slot.LOCK_NAME % "*")):
+        if _is_held(lock, held):
+            numbers.add(LOCK_RE.search(lock).group(1))
+    return {number: _is_held(ralph_slot.lock_file(place["common"], number), held)
+            for number in numbers}
+
+
+def _given(paths, held):
+    """The given repositories: {path: why it cannot be read, or None}, and their Slots."""
+    errors, slots = {}, []
+    for path in paths:
+        place = _locate(os.path.abspath(path))
+        repository, error = place["repository"], place["error"]
+        found = {} if error else _worktree_slots(place, held)
+        # The operator's checkout may be parked on a branch without the config;
+        # a repository that has Slots is a Target Repository all the same.
+        if not error and not found \
+                and not os.path.exists(os.path.join(repository, ".ralph.yml")):
+            error = "%s has no .ralph.yml, so it is not a Target Repository" % repository
+        if repository not in errors:
+            errors[repository] = error
+            slots += [{"repository": repository, "slot": number, "running": running,
+                       "lock": ralph_slot.lock_file(place["common"], number), "env": {}}
+                      for number, running in found.items()]
+    return errors, slots
+
+
+def _scheduled(launches, held):
+    """The Slots that units or crontab entries, each a (directory, environment),
+    run their Ticks in."""
+    found = []
+    for cwd, env in launches:
+        place = _locate(cwd)
+        number = env.get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
+        own = {key: os.path.join(cwd, env[key]) for key
+               in (ralph_slot.LOCK_DIR_ENV, ralph_slot.SLOT_DIR_ENV) if env.get(key)}
+        lock_dir = own.get(ralph_slot.LOCK_DIR_ENV) or place.get("common")
+        lock = lock_dir and ralph_slot.lock_file(lock_dir, number)
+        found.append({"repository": place["repository"], "slot": number,
+                      "running": _is_held(lock, held), "lock": lock, "env": own})
+    return found
+
+
+def _one_each(slots):
+    """One per repository and Slot: the source that saw its lock held, else the
+    one that sets directories of its own. Only the entry that sets RALPH_LOCK_DIR
+    knows where that lock is."""
+    found = {}
+    for slot in slots:
+        key = slot["repository"], slot["slot"]
+        if key not in found or (slot["running"], len(slot["env"])) \
+                > (found[key]["running"], len(found[key]["env"])):
+            found[key] = slot
+    return list(found.values())
+
+
+def collect(given=()):
+    """What this machine says about its Loops, for `build_report`: every one it
+    can discover, or exactly the *given* repositories."""
+    systemd_error, errors = None, {}
+    try:
+        ticks, timers = _read_units()
+    except Unavailable as exc:
+        if not given:
+            raise
+        ticks, timers, systemd_error = [], [], str(exc)
+    for unit in ticks:
+        # Filed under its main worktree, the name every source agrees on.
+        if repository_of(unit):
+            unit["WorkingDirectory"] = _locate(repository_of(unit))["repository"]
+    held = _held_locks()
+    lock_slots = _scheduled(_read_crontab() + [
+        (repository_of(unit), environment_of(unit))
+        for unit in ticks if repository_of(unit)], held)
+    if given:
+        errors, found = _given(given, held)
+        ticks = [unit for unit in ticks if repository_of(unit) in errors]
+        lock_slots = found + [slot for slot in lock_slots if slot["repository"] in errors]
+    lock_slots = _one_each(lock_slots)
     failed = [unit for unit in ticks if health_of(unit) == FAILED]
     running = [unit for unit in ticks if health_of(unit) == RUNNING]
     host = socket.gethostname()
-    paths = sorted({repository_of(unit) for unit in ticks} - {None})
+    paths = sorted(({repository_of(unit) for unit in ticks} - {None})
+                   | {slot["repository"] for slot in lock_slots} | set(errors))
     with ThreadPoolExecutor(max_workers=8) as pool:
         journals = pool.map(_read_journal, failed)
         processes = pool.submit(_read_processes)
-        repositories = dict(zip(paths, pool.map(_read_repository, paths)))
-        slots = {unit["Id"]: _read_slot(unit, repositories[repository_of(unit)])
+        repositories = dict(zip(paths, pool.map(
+            lambda path: _read_repository(path, errors.get(path)), paths)))
+        slots = {unit["Id"]: _read_slot(repository_of(unit), slot_of(unit),
+                                        environment_of(unit), repositories[repository_of(unit)])
                  for unit in ticks if repository_of(unit)}
+        for slot in lock_slots:
+            slot.update(_read_slot(slot["repository"], slot["slot"], slot.pop("env"),
+                                   repositories[slot["repository"]]))
         wanted = set()
-        for unit in running:
-            path, slot = repository_of(unit), slots.get(unit["Id"])
-            if slot:
-                wanted |= {(path, claim["issue"])
-                           for claim in repositories[path]["claims"] or []
-                           if held_by(claim, host, unit, slot)}
-                wanted |= {(path, slot["branch_issue"])} if slot["branch_issue"] else set()
+        for path, number, slot in [
+                (repository_of(unit), slot_of(unit), slots[unit["Id"]])
+                for unit in running if repository_of(unit)] + [
+                (slot["repository"], slot["slot"], slot)
+                for slot in lock_slots if slot["running"]]:
+            wanted |= {(path, claim["issue"]) for claim in repositories[path]["claims"] or []
+                       if held_by(claim, host, number, slot)}
+            wanted |= {(path, slot["branch_issue"])} if slot["branch_issue"] else set()
         wanted = sorted(wanted)
         for (path, number), issue in zip(wanted, pool.map(_read_issue, wanted)):
             repositories[path].setdefault("held_issues", {})[number] = issue
-        # A Tick may have started, and claimed, since systemd was first asked.
-        # Its Claim is not an orphan.
+        # A Tick may have started, and claimed, since systemd and the locks were
+        # first read. Its Claim is not an orphan.
         again = _show({unit["Id"] for unit in ticks}, SERVICE_PROPERTIES)
+        held = _held_locks()
+        for slot in lock_slots:
+            slot["active"] = _is_held(slot.pop("lock"), held)
         return {
             "host": host, "monotonic": time.monotonic(),
             "services": ticks, "timers": timers,
@@ -1163,17 +1481,20 @@ def collect():
             "processes": processes.result(),
             "active": sorted({unit["Id"] for unit in running + again
                               if health_of(unit) == RUNNING}),
+            "paths": list(errors), "lock_slots": lock_slots,
+            "systemd_error": systemd_error,
         }
 
 
-USAGE = "usage: ralph --status [--json | --html FILE] [--stall-after DURATION]\n"
+USAGE = "usage: ralph --status [--json | --html FILE] [--stall-after DURATION] [PATH...]\n"
 
 
 def _options(argv):
-    """(as JSON, HTML file, stall threshold in seconds), or None on bad usage."""
-    argv, as_json, page, stall_after = list(argv), False, None, DEFAULT_STALL_AFTER
+    """(as JSON, HTML file, stall threshold in seconds, paths), or None on bad usage."""
+    argv, as_json, page, stall_after, paths = list(argv), False, None, DEFAULT_STALL_AFTER, []
     while argv:
-        option, equals, value = argv.pop(0).partition("=")
+        word = argv.pop(0)
+        option, equals, value = word.partition("=")
         if option == "--json" and not equals:
             as_json = True
         elif option == "--html" and (equals or argv):
@@ -1185,9 +1506,12 @@ def _options(argv):
             if stall_after is None:
                 sys.stderr.write("--stall-after: expected a duration such as 4h, 90m or 1h30m\n")
                 return None
-        else:
+        # An empty path is an unset variable, not the current directory.
+        elif not word or word.startswith("-"):
             return None
-    return None if as_json and page else (as_json, page, stall_after)
+        else:
+            paths.append(word)
+    return None if as_json and page else (as_json, page, stall_after, paths)
 
 
 def main(argv):
@@ -1195,11 +1519,11 @@ def main(argv):
     if options is None:
         sys.stderr.write(USAGE)
         return 2
-    as_json, page, stall_after = options
+    as_json, page, stall_after, paths = options
     try:
-        observations = collect()
+        observations = collect(paths)
     except Unavailable as exc:
-        sys.stderr.write("ralph --status: cannot ask systemd: %s\n" % exc)
+        sys.stderr.write("ralph --status: %s\n" % exc)
         return 2
     report = build_report(observations, datetime.now(timezone.utc), stall_after)
     if as_json:
