@@ -16,8 +16,8 @@ import os
 import re
 import subprocess
 import sys
-import time
 import tempfile
+import time
 
 import yaml
 
@@ -478,12 +478,17 @@ def main(argv):
     entry['slot'] = os.environ.get('RALPH_SLOT')
     entry['started'] = time.time()
     gate = os.environ.get('SCENARIO_PAUSE')
-    if gate and phase == os.environ.get('SCENARIO_PAUSE_PHASE') and not os.path.exists(gate + '.paused'):
+    pause_phase = os.environ.get('SCENARIO_PAUSE_PHASE', 'iteration')
+    if gate and phase == pause_phase and not os.path.exists(gate + '.paused'):
         with open(gate + '.tmp', 'w') as fh:
             json.dump({'story': context['story']}, fh)
         os.replace(gate + '.tmp', gate + '.paused')
         support.wait_until(lambda: os.path.exists(gate + '.resume'),
                            gate + '.resume')
+    # Outside a scenario world the checkout and its origin are real ones, and
+    # this agent would commit to them and push (#188).
+    if not os.environ.get("SCENARIO_LOG"):
+        sys.exit("scripted agent: no SCENARIO_LOG, so this is not a scenario world")
     rc = 0
     try:
         behaviour = PROFILES[profile][phase]
