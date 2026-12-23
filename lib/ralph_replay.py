@@ -125,13 +125,14 @@ def isolated_env(env, gitconfig):
     """*env* without anything that reaches live state.
 
     The provider's own login stays: it lives under HOME, and without it nothing
-    could be launched.
+    could be launched. PYTHONOPTIMIZE goes because it strips the assertions the
+    checks score with, so a wrong solution would pass.
     """
     kept = {name: value for name, value in env.items()
             if not name.startswith(("RALPH_", "GIT_"))
             and name not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
                              "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK",
-                             "DBUS_SESSION_BUS_ADDRESS")}
+                             "DBUS_SESSION_BUS_ADDRESS", "PYTHONOPTIMIZE")}
     kept.update(GH_CONFIG_DIR=ralph_agent.credential_free_config_dir(),
                 GIT_CONFIG_GLOBAL=gitconfig, GIT_CONFIG_NOSYSTEM="1",
                 GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")

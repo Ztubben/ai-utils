@@ -429,6 +429,18 @@ class Scoring(ReplayFixture):
         self.assertEqual((result["met"], result["exit"]), (False, None))
         self.assertIn("stopped after", result["output"])
 
+    def test_an_ambient_python_optimization_does_not_disable_a_checks_assertions(self):
+        self.write_case(checks=[{
+            "name": "asserted",
+            "run": "python3 -c \"assert open('answer.txt').read() == 'right\\n'\""}])
+        with mock.patch.dict(os.environ, PYTHONOPTIMIZE="1"):
+            self.assertIn("OK", self.ralph("--replay", self.case, "--check-cases"))
+            self.replay("--pairing", "sol:opus")
+
+        checks = self.record()["runs"][0]["checks"]
+        self.assertEqual([c["met"] for c in checks["before_review"]], [False])
+        self.assertEqual([c["met"] for c in checks["after_review"]], [True])
+
     def test_a_pinned_commit_this_clone_lacks_is_fetched_without_a_ref(self):
         clone = os.path.join(self.tmp, "clone")
         self.git("clone", "-q", "--no-local", "--single-branch", "--branch", "main",

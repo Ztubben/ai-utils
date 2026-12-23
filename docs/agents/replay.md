@@ -14,7 +14,8 @@ here, in the file that owns it.
   pinned commit from the local clone, so the solution is not in its history and there is no
   remote. The child environment drops `RALPH_*`, `GIT_*`, the GitHub tokens and the SSH agent,
   and allows only the `file` git protocol. HOME stays, because the provider's login lives there;
-  an agent can therefore still read the operator's disk. Checks run in the same environment.
+  an agent can therefore still read the operator's disk. Checks run in the same environment, which
+  also drops `PYTHONOPTIMIZE`: it would strip the `assert`s that shipped checks score with.
 - `replay.json` is the record. Every planned run is written as `not-started` first, set to
   `interrupted` before it launches, and settled afterwards; a usage event is recorded as
   unavailable before each launch. A SIGKILL therefore leaves an honest record (and its
