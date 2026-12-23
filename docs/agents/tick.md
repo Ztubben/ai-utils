@@ -576,3 +576,16 @@ for the code it touches. Add a new learning here, in the file that owns it.
   The backlog scan has no comments, so `ralph_select.due_action` reads those of a Story only when
   it would be the next action, and passes it over while its `continuing` run is not due (#187).
   GOTCHA: `--dry-run` says so on **stderr**; its stdout is the action the Tick parses.
+- **The Bench Claim** (#188, ADR-0008, ADR-0012). `ralph_claim.BENCH` (`refs/ralph/claims/bench`)
+  is one project-wide Claim named in place of an issue number, wherever the Claim commands take
+  one. Only the `bench)` branch of `work_backlog` takes it (`take_unit_claims N --bench`,
+  `BENCH_CLAIM_OID`): last, after the Story's and its PRD's Claims, renewed by the unit's one
+  heartbeat and released by `release_story_claim`. `bench -` (exit 3) means it is held elsewhere.
+  Selection gets `bench` in the claimed set and returns no bench action; everything else is
+  selected as usual. A Bench Claim that cannot be released is logged and does not end the Tick.
+  `ralph_bench` asks for it again (`fence_bench`) right before the launch, since a machine can
+  sleep during the anchor checkout, and after the run: lost means exit 12, and no launch or no
+  verdict, not exit 21, because the Story's own Claim is still held.
+  GOTCHA: Claim names are now `int` or `"bench"`; sort them with `_by_name`.
+  Covered by `test_claim.py`, `test_reclaim.py`, `test_select_story.py`, the world
+  `two_slots_one_bench` and `OneBenchClaim` in `test/scenarios/test_bench.py`.

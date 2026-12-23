@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -518,17 +519,23 @@ def main(argv):
     entry = {"tool": provider, "role": role, "phase": phase, "profile": profile,
              "argv": argv, "model": context["model"], "prompt": prompt,
              "story": context["story"], "head": context["head"],
-             "round": context["round"],
-             # What the Tick had checked out, before the behaviour moves it.
-             "checkout": run(["git", "rev-parse", "HEAD"]).strip()}
+             "round": context["round"]}
     entry['slot'] = os.environ.get('RALPH_SLOT')
+    entry['started'] = time.time()
     gate = os.environ.get('SCENARIO_PAUSE')
-    if gate and phase == 'iteration' and not os.path.exists(gate + '.paused'):
+    pause_phase = os.environ.get('SCENARIO_PAUSE_PHASE', 'iteration')
+    if gate and phase == pause_phase and not os.path.exists(gate + '.paused'):
         with open(gate + '.tmp', 'w') as fh:
             json.dump({'story': context['story']}, fh)
         os.replace(gate + '.tmp', gate + '.paused')
         support.wait_until(lambda: os.path.exists(gate + '.resume'),
                            gate + '.resume')
+    # Outside a scenario world the checkout and its origin are real ones, and
+    # this agent would commit to them and push (#188).
+    if not os.environ.get("SCENARIO_LOG"):
+        sys.exit("scripted agent: no SCENARIO_LOG, so this is not a scenario world")
+    # What the Tick had checked out, before the behaviour moves it.
+    entry["checkout"] = run(["git", "rev-parse", "HEAD"]).strip()
     rc = 0
     try:
         behaviour = PROFILES[profile][phase]
@@ -547,6 +554,7 @@ def main(argv):
         sys.stderr.write("scripted agent failed: %s\n" % entry["error"])
         rc = 70
     entry["rc"] = rc
+    entry["ended"] = time.time()
     support.log(entry)
     return rc
 

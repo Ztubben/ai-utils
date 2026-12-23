@@ -69,7 +69,7 @@ usage: ralph --init [CONFIG]
        ralph --slot-ensure PATH [COMMITISH]
        ralph --slot-ceiling [CONFIG]
        ralph --claim ISSUE [CONFIG]
-       ralph --claim-unit ISSUE [CONFIG]
+       ralph --claim-unit ISSUE [CONFIG] [--bench]
        ralph --renew-claims CONFIG ISSUE OID [ISSUE OID]...
        ralph --heartbeat-claims CONFIG ISSUE OID [ISSUE OID]...
        ralph --release-claim ISSUE OID [ISSUE OID]...
@@ -155,14 +155,17 @@ usage: ralph --init [CONFIG]
                           the offending fields) otherwise.
   --claim ISSUE [CONFIG]  Acquire a Story Claim on origin (taking over one whose
                           lease has expired); print its object id.
-  --claim-unit ISSUE [CONFIG]
+  --claim-unit ISSUE [CONFIG] [--bench]
                           Take every Claim a unit of work on ISSUE holds -- its
-                          own and, for a Feature Story, its PRD's -- printing
-                          "ISSUE OID" for each. ISSUE is read with gh issue
+                          own, for a Feature Story its PRD's and, with --bench,
+                          the project's Bench Claim (named "bench" in place of
+                          an issue here and below) -- printing "ISSUE OID" for
+                          each. ISSUE is read with gh issue
                           view once its own Claim is held. Exits 2 having
                           claimed nothing, or 3 when ISSUE cannot be read or
-                          its PRD is held elsewhere (printing "PRD -"); ISSUE's
-                          own Claim is then held, for the caller to release.
+                          its PRD or the bench is held elsewhere (printing
+                          "PRD -" or "bench -"); the Claims printed with an OID
+                          are then held, for the caller to release.
   --renew-claims CONFIG ISSUE OID [ISSUE OID]...
                           Advance each lease from its last-seen object id, in
                           order, printing "ISSUE OID" as each lands; stops at
@@ -190,7 +193,8 @@ usage: ralph --init [CONFIG]
                           is never fenced itself. The tick calls it before the
                           writes it makes with `gh` directly, which no
                           dispatcher fence can see (ADR-0008).
-  --claimed-issues        Print issues held by other machines or Slots.
+  --claimed-issues        Print issues held by other machines or Slots, and
+                          "bench" when one of them holds the Bench Claim.
   --reclaim-claims [LOCK_FD]
                           Delete this Slot's own live Claims on origin, each by
                           compare-and-swap from the id observed (#178). Takes
@@ -199,7 +203,8 @@ usage: ralph --init [CONFIG]
                           passes the descriptor it holds the lock on.
 
   --dry-run [PATH]        Scan the backlog and print the next action
-                          (--claimed-issues NUMBERS supplies issues to skip;
+                          (--claimed-issues NUMBERS supplies issues to skip,
+                          and "bench" to skip bench work;
                           --remote-claims also skips those other Slots hold).
                           (resume #N / bench #N / start #N / no-work / halt) without
                           changing anything. Reads a JSON backlog from PATH

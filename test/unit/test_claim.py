@@ -367,6 +367,44 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(bindir, "calls")))
         self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/10"), "")
 
+    def test_a_bench_unit_takes_the_bench_claim_last_and_releases_it(self):
+        # #188: one project-wide Claim beside the Story's and its PRD's.
+        config = os.path.join(self.world.checkout, ".ralph.yml")
+        bindir = self.fake_gh(feature_story(11, 10))
+        got = self.cli_with_gh(bindir, "--claim-unit", "11", config, "--bench")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        taken = self.pairs(got.stdout)
+        self.assertEqual([n for n, _ in taken], ["11", "10", "bench"])
+        self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.split(),
+                         ["10", "11", "bench"])
+        self.assertEqual(self.cli("--claimed-issues").stdout.split(), [])
+        renewed = self.cli("--renew-claims", config, *sum(taken, []))
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        released = self.cli("--release-claim", *sum(self.pairs(renewed.stdout), []))
+        self.assertEqual(released.stdout.split(), ["11", "10", "bench"])
+        self.assertEqual(self.world.git("ls-remote", "origin", "refs/ralph/claims/*"), "")
+
+    def test_a_held_bench_is_refused_until_its_claim_expires(self):
+        config = self.config(600)
+        first = self.cli_with_gh(self.fake_gh(ready_story(20)),
+                                 "--claim-unit", "20", config, "--bench", slot="2")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        bindir = self.fake_gh(ready_story(21))
+        got = self.cli_with_gh(bindir, "--claim-unit", "21", config, "--bench")
+        self.assertEqual(got.returncode, ralph_claim.EXIT_FEATURE_HELD, got.stderr)
+        self.assertIn("the Bench Claim held by %s:2" % HOST, got.stderr)
+        (own, oid), bench = self.pairs(got.stdout)
+        self.assertEqual((own, bench), ("21", ["bench", "-"]))
+        self.assertEqual(self.cli("--release-claim", "21", oid).returncode, 0)
+        # Its holder's Tick died: the ordinary expiry frees the bench.
+        self.expire("bench")
+        self.assertEqual(self.cli("--claimed-issues").stdout.split(), ["20"])
+        got = self.cli_with_gh(bindir, "--claim-unit", "21", config, "--bench")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual([n for n, _ in self.pairs(got.stdout)], ["21", "bench"])
+        self.assertEqual(self.cli("--claimed-issues", slot="2").stdout.split(),
+                         ["21", "bench"])
+
     def test_one_release_of_several_that_fails_does_not_strand_the_rest(self):
         # Slot 2 holds #20, so a release from a stale id is refused -- and
         # its own #21 is released all the same.

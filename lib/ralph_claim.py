@@ -25,6 +25,9 @@ import ralph_slot
 import ralph_story
 
 PREFIX = "refs/ralph/claims/"
+# The Bench Claim (#188): one per project, named in place of an issue number. A
+# project has one bench, so a unit of work holds this to launch a Bench Agent.
+BENCH = "bench"
 OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 # A lease is renewed at a fifth of its length (ADR-0008: ten minutes, every
 # two), so four renewals may be lost before a Claim lapses.
@@ -141,7 +144,24 @@ def feature_claim(issue, exclusive):
     return fields.get("parent")
 
 
+def _label(issue):
+    """How a message names a Claim."""
+    return "the Bench Claim" if issue == BENCH else "claim #%s" % issue
+
+
+def _key(name):
+    """A Claim's name as a ref or an argument spells it, as `_listing` keys it."""
+    return BENCH if name == BENCH else int(name)
+
+
+def _by_name(name):
+    """Sort key over Claim names: issues ascending, then the Bench Claim."""
+    return (name == BENCH, 0 if name == BENCH else name)
+
+
 def claim_ref(issue):
+    if issue == BENCH:
+        return PREFIX + BENCH
     if isinstance(issue, bool) or not re.fullmatch(r"[1-9][0-9]*", str(issue)):
         raise ValueError("claim/issue: expected a positive issue number")
     return PREFIX + str(issue)
@@ -171,7 +191,7 @@ def claim_plan(issue, oid, observed=None, observed_oid=None, now=None):
     value observed, so a holder that renewed in the meantime keeps its Claim."""
     if observed is not None:
         if not expired(observed, time.time() if now is None else now):
-            return Plan(False, ["claim #%s held by %s" % (issue, observed.holder)])
+            return Plan(False, ["%s held by %s" % (_label(issue), observed.holder)])
         if not observed_oid:
             return Plan(False, ["claim/observed: a takeover requires the "
                                 "object id the expired Claim was seen at"])
@@ -211,7 +231,8 @@ def reclaimable(who, clone, observed, now):
     another Slot's, on this host or any other. An expired one of our own is
     left to the ordinary takeover.
     """
-    return [(issue, oid) for issue, (oid, lease) in sorted(observed.items())
+    return [(issue, oid) for issue, (oid, lease)
+            in sorted(observed.items(), key=lambda item: _by_name(item[0]))
             if lease.holder == who and clone and lease.clone == clone
             and not expired(lease, now)]
 
@@ -245,12 +266,12 @@ def fence_decision(issue, who, lease, claimed=None, ttl=None, now=None):
     """
     if lease is None:
         if claimed is not None and str(claimed) == str(issue):
-            return Fenced(False, error="claim #%s is no longer held by %s (it "
+            return Fenced(False, error="%s is no longer held by %s (it "
                                        "was taken over and released)"
-                                       % (issue, who))
+                                       % (_label(issue), who))
         return Fenced(True)
     if lease.holder != who:
-        return Fenced(False, error="claim #%s held by %s" % (issue, lease.holder))
+        return Fenced(False, error="%s held by %s" % (_label(issue), lease.holder))
     if ttl is not None and fresh(lease, ttl, time.time() if now is None else now):
         return Fenced(True)
     return Fenced(True, renew=True)
@@ -285,7 +306,7 @@ def _listing(value):
             raise ValueError("claim/oid: invalid remote object id")
         if ref.startswith(PREFIX):
             claim_ref(ref[len(PREFIX):])
-            refs[int(ref[len(PREFIX):])] = oid
+            refs[_key(ref[len(PREFIX):])] = oid
     return refs
 
 
@@ -331,20 +352,21 @@ def _lease(oid, cwd):
 
 
 def claimed_issues(who, cwd, now=None):
-    """Issues whose unexpired Claim another holder has, read with one
-    `ls-remote` and one batched lease read. An expired Claim holds nothing
-    back: whoever selects the issue next takes it over, so it is not another
-    Slot's."""
+    """Issues whose unexpired Claim another holder has, and `BENCH` last if
+    another holder has the Bench Claim (#188), read with one `ls-remote` and
+    one batched lease read. An expired Claim holds nothing back: whoever
+    selects the issue next takes it over, so it is not another Slot's."""
     refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
     leases = _leases(refs.values(), cwd)
     now = time.time() if now is None else now
-    return sorted(number for number, oid in refs.items()
-                  if leases[oid].holder != who and not expired(leases[oid], now))
+    return sorted((name for name, oid in refs.items()
+                   if leases[oid].holder != who and not expired(leases[oid], now)),
+                  key=_by_name)
 
 
 def observe(issue, cwd):
     listing = run_plan(verify_plan(issue), cwd)[0]
-    oid = _listing(listing).get(int(issue))
+    oid = _listing(listing).get(_key(issue))
     return (oid, _lease(oid, cwd)) if oid else (None, None)
 
 
@@ -461,6 +483,13 @@ def fence_mutation(issue, cwd, ttl=None, env=None):
     return None
 
 
+def fence_bench(cwd):
+    """`fence_mutation` for the Bench Claim (#188). Only a Tick's unit of work
+    takes one, so only there does an absent Bench Claim read as a lost one."""
+    claimed = BENCH if os.environ.get(CLAIMED_ENV) else None
+    fence_mutation(BENCH, cwd, env=dict(os.environ, **{CLAIMED_ENV: claimed or ""}))
+
+
 def _alive(pid):
     """Whether a process we do not own as a child is still around."""
     try:
@@ -512,7 +541,7 @@ def heartbeat_claims(claims, who, ttl, cwd, out, tick=None):
                 claim[1] = renew(claim[0], who, ttl, claim[1], cwd)
             except (ValueError, OSError) as exc:
                 held.remove(claim)
-                sys.stderr.write("REFUSED: claim #%s: %s\n" % (claim[0], exc))
+                sys.stderr.write("REFUSED: %s: %s\n" % (_label(claim[0]), exc))
                 if not held:
                     raise
                 continue
@@ -531,23 +560,23 @@ def _refusal(issue, cwd, detail):
     try:
         _, lease = observe(issue, cwd)
         if lease:
-            return "claim #%s held by %s (%s)" % (issue, lease.holder, detail)
+            return "%s held by %s (%s)" % (_label(issue), lease.holder, detail)
     except (ValueError, OSError):
         pass
-    return "claim #%s: %s" % (issue, detail)
+    return "%s: %s" % (_label(issue), detail)
 
 
 COMMANDS = ("claim", "claim-unit", "renew-many", "heartbeat-many", "release",
             "verify", "list", "fence", "holder", "reclaim")
-USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE [CONFIG]"
+USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE [CONFIG] [--bench]"
          "|renew-many CONFIG ISSUE OID [ISSUE OID]..."
          "|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
          "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
          "|fence ISSUE [CONFIG]|holder ISSUE"
          "|reclaim [LOCK_FD]}\n")
-# `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
-# elsewhere. Distinct from 2 (nothing was claimed) because the Tick then holds
-# one Claim it has to release.
+# `claim-unit` took the issue's Claim but not every other: its PRD's or the
+# Bench Claim is held elsewhere. Distinct from 2 (nothing was claimed) because
+# the Tick then holds Claims it has to release.
 EXIT_FEATURE_HELD = 3
 
 
@@ -618,19 +647,39 @@ def read_issue(issue, cwd):
         return None
 
 
-def claim_unit(issue, who, concurrency, cwd, out):
+def claim_unit(issue, who, concurrency, cwd, out, bench=False):
     """Every Claim a unit of work on `issue` holds, in one process (#181): the
-    issue's own and, for a Feature Story, its PRD's (#141). Prints `ISSUE OID`
-    for each Claim taken. The issue is read only once its own Claim is held,
-    as #140's reconciliation expects, so a Slot that loses the race reads
-    nothing. An issue that cannot be read, or a PRD held
+    issue's own, for a Feature Story its PRD's (#141) and, with `bench`, the
+    Bench Claim (#188). Prints `ISSUE OID` for each Claim taken. The issue is
+    read only once its own Claim is held, as #140's reconciliation expects, so
+    a Slot that loses the race reads nothing. An issue that cannot be read, or a PRD held
     elsewhere (`PRD -`), returns `EXIT_FEATURE_HELD` with the issue's Claim
-    still held -- the caller releases it on its usual path."""
+    still held -- the caller releases it on its usual path. So does a held
+    bench (`bench -`), which is asked for last."""
     ttl = concurrency["claim_ttl"]
     out.write("%s %s\n" % (issue, take(issue, who, ttl, cwd)))
     out.flush()
-    if not concurrency["feature_exclusive"]:
-        return 0
+    if concurrency["feature_exclusive"]:
+        rc = _claim_feature(issue, who, ttl, cwd, out)
+        if rc:
+            return rc
+    return _take_other(BENCH, who, ttl, cwd, out) if bench else 0
+
+
+def _take_other(name, who, ttl, cwd, out):
+    """Take a Claim beside the issue's own, printing `NAME -` when it is held."""
+    try:
+        oid = take(name, who, ttl, cwd)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write("REFUSED: %s\n" % _refusal(name, cwd, str(exc)))
+        out.write("%s -\n" % name)
+        return EXIT_FEATURE_HELD
+    out.write("%s %s\n" % (name, oid))
+    out.flush()
+    return 0
+
+
+def _claim_feature(issue, who, ttl, cwd, out):
     story = read_issue(issue, cwd)
     try:
         prd = feature_claim(story, True) if story is not None else None
@@ -639,16 +688,7 @@ def claim_unit(issue, who, concurrency, cwd, out):
     if story is None:
         sys.stderr.write("REFUSED: cannot tell which Feature #%s belongs to\n" % issue)
         return EXIT_FEATURE_HELD
-    if prd is None:
-        return 0
-    try:
-        oid = take(prd, who, ttl, cwd)
-    except (ValueError, OSError) as exc:
-        sys.stderr.write("REFUSED: %s\n" % _refusal(prd, cwd, str(exc)))
-        out.write("%s -\n" % prd)
-        return EXIT_FEATURE_HELD
-    out.write("%s %s\n" % (prd, oid))
-    return 0
+    return 0 if prd is None else _take_other(prd, who, ttl, cwd, out)
 
 
 def _hold_slot(cwd, fd=None):
@@ -684,17 +724,18 @@ def _reclaim(who, cwd, out, err):
         try:
             observed[number] = (oid, _lease(oid, cwd))
         except ValueError as exc:
-            err.write("claim #%s left alone, its lease is unreadable: %s\n"
-                      % (number, exc))
+            err.write("%s left alone, its lease is unreadable: %s\n"
+                      % (_label(number), exc))
     for number, oid in reclaimable(who, _clone(cwd), observed, time.time()):
         try:
             run_plan(release_plan(number, oid), cwd)
         except ValueError as exc:
-            err.write("REFUSED: could not reclaim claim #%s: %s\n" % (number, exc))
+            err.write("REFUSED: could not reclaim %s: %s\n" % (_label(number), exc))
             failed = True
             continue
-        out.write("reclaimed Claim for #%s (held by %s, left by an earlier Tick)\n"
-                  % (number, who))
+        out.write("reclaimed %s (held by %s, left by an earlier Tick)\n"
+                  % ("the Bench Claim" if number == BENCH else "Claim for #%s" % number,
+                     who))
         out.flush()
     return 2 if failed else 0
 
@@ -778,11 +819,14 @@ def main(argv):
             print(lease.holder)
             return 0
         # claim and claim-unit: the commands that take a Claim.
+        bench = command == "claim-unit" and "--bench" in args
+        if bench:
+            args.remove("--bench")
         if len(args) > 2:
             raise ValueError("%s requires ISSUE [CONFIG]" % command)
         concurrency = _concurrency(args[1] if len(args) > 1 else None)
         if command == "claim-unit":
-            return claim_unit(issue, who, concurrency, cwd, sys.stdout)
+            return claim_unit(issue, who, concurrency, cwd, sys.stdout, bench)
         print(take(issue, who, concurrency["claim_ttl"], cwd))
         return 0
     except ClaimLost as exc:

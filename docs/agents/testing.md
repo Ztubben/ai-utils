@@ -12,7 +12,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   not the code. A test that needs a Slot sets `RALPH_SLOT` in its own child env.
 
 - Multi-Slot scenarios (#138) declare `slots` and interleave explicit `steps`
-  (`tick`, `tick` with `pause: after-claim`, `resume`, `expire`); the default stays
+  (`tick`, `tick` with `pause: after-claim`, `bench-checkout` or `bench-run`, `resume`, `expire`); the default stays
   Slot 1. All Slots share the real bare remote and locked fake GitHub state.
   The after-claim barrier is in the scripted agent, before any work, and the
   harness suspends the entire Tick process group, including its heartbeat.
@@ -32,6 +32,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   with `tool: git` is a push, never an agent invocation; agent readers must
   exclude both `gh` and `git`. See `docs/scenario-harness.md` for the vocabulary
   and `test_multislot.py` / `test_invariants.py` for deliberate violations.
+  `one-bench-agent` (#188) compares the `started`/`ended` times the scripted agent logs. A lost
+  Bench Claim makes two runs overlap by design, so that test steps its world by hand.
+  GOTCHA: `fakes/agent` runs real git. A test that called it in the gate's own checkout, with a
+  barrier that no longer held, committed there and pushed to the real origin; it now refuses to
+  work without `SCENARIO_LOG`. Run it only inside a `World` or an empty directory.
   A harness reusing the stateful fake (`SelfHostedWorld.use_fake_gh`) must also
   supply `SCENARIO_GIT`, `SCENARIO_LIB` and `SCENARIO_BRANCHING`.
   The cooperative #64 replay exposes the existing Feature completion pass

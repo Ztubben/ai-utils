@@ -208,6 +208,18 @@ class ReclaimOnGit(TickOnGit):
         self.assertNotIn("#8", got.stdout)
         self.assertNotIn("#9", got.stdout)
 
+    def test_a_bench_claim_an_aborted_tick_left_is_reclaimed_by_its_slot(self):
+        # #188: like any Claim, by the Slot that took it and no other.
+        self.assertEqual(self.cli("--claim", "bench").returncode, 0)
+        self.assertEqual(self.cli("--claim", "7").returncode, 0)
+        other = self.cli("--reclaim-claims", slot="2")
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(sorted(self.claims()), ["7", "bench"])
+        got = self.cli("--reclaim-claims")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(self.claims(), {})
+        self.assertIn("reclaimed the Bench Claim", got.stdout)
+
     def test_a_ref_that_moved_since_it_was_observed_is_not_deleted(self):
         self.assertEqual(self.cli("--claim", "7").returncode, 0)
         self.assertEqual(self.cli("--claim", "8").returncode, 0)

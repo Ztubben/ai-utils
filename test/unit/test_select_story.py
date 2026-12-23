@@ -578,6 +578,19 @@ class AgentBenchVerification(unittest.TestCase):
             self.assertEqual(self.select(waiting, claimed=claimed, bench=True),
                              ("no-work", None))
 
+    def test_a_held_bench_claim_leaves_the_rest_of_the_backlog(self):
+        """#188: another Slot drives the bench, so only bench work waits."""
+        waiting = story(5, prio=1, **self.AWAITING)
+        ready = story(6, "ready", "afk")
+        active = story(9, "in-progress", "afk", prio=9)
+        held = {ralph_select.BENCH}
+        self.assertEqual(self.select(waiting, claimed=held, bench=True),
+                         ("no-work", None))
+        self.assertEqual(self.select(waiting, ready, claimed=held, bench=True),
+                         ("start", 6))
+        self.assertEqual(self.select(waiting, ready, active, claimed=held, bench=True),
+                         ("resume", 9))
+
     def test_a_story_whose_next_check_is_ahead_is_passed_over(self):
         early, late = story(5, **self.AWAITING), story(6, **self.AWAITING)
         ready = story(7, "ready", "afk")
