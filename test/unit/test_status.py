@@ -1,11 +1,12 @@
 """`ralph --status`: a read-only report of every Loop on this machine (#197, PRD #196).
 
 The health and attention rules are tested on the pure `build_report`. The rest
-runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`, `gh`
-and `git` on `PATH`: what it discovers, what it prints, its exit code, and that
-it changes nothing.
+runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`,
+`crontab`, `gh` and `git` on `PATH`: what it discovers, what it prints, its exit
+code, and that it changes nothing.
 """
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 import subprocess
@@ -136,6 +137,88 @@ class Discovery(unittest.TestCase):
                           for loop in found["loops"]],
                          [("/code/app", ["1", "2", "10"]), ("/code/other", ["1"])])
         self.assertEqual(found["attention"], [])
+
+
+class Crontab(unittest.TestCase):
+    def ticks(self, text):
+        return [(path, env.get("RALPH_SLOT")) for path, env
+                in ralph_status.crontab_ticks(text, "/home/me")]
+
+    def test_an_entry_that_runs_a_tick_names_its_repository(self):
+        for command in (
+                "cd /r && ai-utils/bin/ralph.sh >> .ralph.log 2>&1",
+                "cd /r; exec ai-utils/bin/ralph --run",
+                "cd '/r' && /usr/bin/flock -n /tmp/l /bin/bash ai-utils/bin/ralph.sh",
+                "/bin/bash -lc 'cd /r && ai-utils/bin/ralph.sh > /dev/null'",
+                "flock -n /tmp/l -c 'cd /r && ai-utils/bin/ralph.sh'",
+                "env -C /r /x/bin/ralph.sh", "(cd /r && bin/ralph.sh)",
+                ". ~/.profile; [ -d /r ] && cd /r && bin/ralph.sh",
+                "if cd /r; then bin/ralph.sh; fi", "R=/r; cd $R && bin/ralph.sh",
+                "cd / && cd r && bin/ralph.sh", "cd /r && bin/ralph.sh # nightly"):
+            with self.subTest(command=command):
+                self.assertEqual(self.ticks("0 */5 * * * %s\n" % command), [("/r", None)])
+
+    def test_the_home_directory_is_where_an_entry_starts(self):
+        self.assertEqual(self.ticks(
+            "@hourly cd ~/a && bin/ralph.sh\n@daily cd $HOME/b && bin/ralph.sh\n"
+            "@reboot cd c && bin/ralph.sh\nHOME=/srv\n@daily cd d && bin/ralph.sh\n"),
+            [("/home/me/a", None), ("/home/me/b", None), ("/home/me/c", None),
+             ("/srv/d", None)])
+
+    def test_the_slot_comes_from_the_entry_or_a_variable_above_it(self):
+        self.assertEqual(self.ticks(
+            "0 1 * * * cd /r && bin/ralph.sh\n"
+            "0 1 * * * cd /r && RALPH_SLOT=2 bin/ralph.sh\n"
+            "0 1 * * * cd /r && env RALPH_SLOT=3 bin/ralph.sh\n"
+            'RALPH_SLOT = "4"\n'
+            "0 1 * * * cd /r && bin/ralph.sh\n"
+            "0 1 * * * export RALPH_SLOT=5; cd /r && bin/ralph.sh\n"
+            "0 1 * * * cd /r && bin/ralph.sh\n"),
+            [("/r", None), ("/r", "2"), ("/r", "3"), ("/r", "4"), ("/r", "5"), ("/r", "4")])
+
+    def test_what_runs_no_tick_is_no_loop(self):
+        self.assertEqual(self.ticks(
+            "# 0 1 * * * cd /r && bin/ralph.sh\n\nPATH=/r/bin/ralph.sh\n"
+            "0 1 * * * test -x /r/bin/ralph.sh\n0 1 * * * echo 'cd /r; bin/ralph.sh'\n"
+            "0 1 * * * bash -n /r/bin/ralph.sh\n0 1 * * * cat%cd /r; bin/ralph.sh\n"
+            "0 1 * * * true # ; bin/ralph.sh\nnonsense\n"), [])
+
+
+class LockSlots(unittest.TestCase):
+    """Slots with no unit, known by their Tick lock alone."""
+
+    def report(self, *slots, **more):
+        return ralph_status.build_report(dict({
+            "host": "box", "monotonic": 0.0, "services": [], "timers": [],
+            "repositories": {}, "journals": {},
+            "lock_slots": [dict(zip(("repository", "slot", "running"), slot))
+                           for slot in slots]}, **more), NOW)
+
+    def test_health_is_the_lock_and_no_timer_is_missed(self):
+        found = self.report(("/r", "2", False), ("/r", "1", True))
+        self.assertEqual([(row["slot"], row["unit"], row["health"])
+                          for row in found["loops"][0]["slots"]],
+                         [("1", None, "running"), ("2", None, "idle")])
+        self.assertEqual(found["attention"], [])
+        self.assertIn("unknown", ralph_status.render_text(found))
+
+    def test_a_slot_with_a_unit_is_one_row_the_units(self):
+        found = self.report(("/code/app", "1", False), ("/code/app", "2", False),
+                            services=[failed()], timers=[timer()])
+        self.assertEqual([(row["slot"], row["unit"]) for row in found["loops"][0]["slots"]],
+                         [("1", "ralph.service"), ("2", None)])
+        self.assertEqual(kinds(found), ["failed-tick"])
+
+    def test_a_tick_started_by_hand_in_an_idle_units_slot_is_running(self):
+        found = self.report(("/code/app", "1", True), services=[service()], timers=[timer()])
+        self.assertEqual([(row["unit"], row["health"], row["last_start"], row["last_result"])
+                          for row in found["loops"][0]["slots"]],
+                         [("ralph.service", "running", None, None)])
+
+    def test_a_failed_unit_stays_failed_while_its_slot_runs(self):
+        found = self.report(("/code/app", "1", True), services=[failed()], timers=[timer()])
+        self.assertEqual(only_slot(found)["health"], "failed")
+        self.assertEqual(kinds(found), ["failed-tick"])
 
 
 class Health(unittest.TestCase):
@@ -285,6 +368,14 @@ if tool == "systemctl":
         print("\n\n".join(blocks))
     else:
         sys.exit("unexpected systemctl %s" % args)
+elif tool == "crontab":
+    if args != ["-l"]:
+        sys.exit("unexpected crontab %s" % args)
+    if world.get("crontab_error"):
+        sys.exit(world["crontab_error"])
+    if world["crontab"] is None:
+        sys.exit("no crontab for me")
+    print(world["crontab"])
 elif tool == "journalctl":
     print("fatal: loose object is corrupt")
 elif tool == "gh":
@@ -305,15 +396,17 @@ class Command(unittest.TestCase):
         self.bin = os.path.join(self.tmp, "bin")
         os.mkdir(self.bin)
         self.log = os.path.join(self.tmp, "calls.log")
+        self.locks_taken = os.path.join(self.tmp, "locks.log")
         git = subprocess.run(["bash", "-c", "command -v git"], check=True, text=True,
                              stdout=subprocess.PIPE).stdout.strip()
-        for tool in ("systemctl", "journalctl", "gh", "git"):
+        for tool in ("systemctl", "journalctl", "crontab", "gh", "git"):
             path = os.path.join(self.bin, tool)
             with open(path, "w") as fh:
                 fh.write(FAKE)
             os.chmod(path, 0o755)
         self.app, self.other = self.repo("app"), self.repo("other")
-        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {}}
+        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {},
+                      "crontab": None}
 
     def repo(self, name):
         path = os.path.join(self.tmp, name)
@@ -340,8 +433,54 @@ class Command(unittest.TestCase):
             env.pop(adapter.binary_env, None)
         # As inside a Tick: a read-only subcommand is never fenced.
         env["RALPH_SLOT"] = "3"
+        env["PYTHONPATH"] = self.lock_trap()
         return subprocess.run([RALPH, "--status"] + list(args), cwd=self.tmp, env=env,
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def lock_trap(self):
+        """A `sitecustomize` that logs every lock a Python process asks for, and
+        a `flock` that does the same for a shell."""
+        folder = os.path.join(self.tmp, "trap")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "sitecustomize.py"), "w") as fh:
+            fh.write("import fcntl, os\n"
+                     "def trap(*args):\n"
+                     "    with open(%r, 'a') as fh:\n"
+                     "        fh.write('python\\n')\n"
+                     "    raise OSError('a lock was asked for')\n"
+                     "fcntl.flock = fcntl.lockf = trap\n" % self.locks_taken)
+        path = os.path.join(self.bin, "flock")
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\necho flock >> '%s'\nexit 1\n" % self.locks_taken)
+        os.chmod(path, 0o755)
+        return folder
+
+    def assert_no_lock_taken(self):
+        self.assertFalse(os.path.exists(self.locks_taken), "a lock was asked for")
+
+    def slot(self, repo, number="1"):
+        """A provisioned Slot, idle: its worktree and its lock file."""
+        if not os.path.exists(os.path.join(repo, ".ralph.yml")):
+            open(os.path.join(repo, ".ralph.yml"), "w").close()
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                            "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach",
+                        "%s.ralph-slot-%s" % (repo, number)], check=True)
+        lock = os.path.join(repo, ".git", "ralph-tick-slot-%s.lock" % number)
+        open(lock, "w").close()
+        return lock
+
+    def hold(self, lock):
+        """Hold a Tick lock as `bin/ralph.sh` does: an open descriptor."""
+        held = open(lock, "w")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return held
+
+    def rows(self, done):
+        return {loop["repository"]: [(row["slot"], row["unit"], row["health"])
+                                     for row in loop["slots"]]
+                for loop in json.loads(done.stdout)["loops"]}
 
     def calls(self):
         with open(self.log) as fh:
@@ -445,18 +584,166 @@ class Command(unittest.TestCase):
         self.assertIn("Failed to connect to bus", done.stderr)
 
     def test_an_unknown_argument_is_refused(self):
-        self.assertEqual(self.status("--nope").returncode, 2)
+        for args in (["--nope"], [""], [self.app, "--nope"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.status(*args).returncode, 2)
+
+    def test_paths_report_exactly_those_repositories(self):
+        self.healthy()
+        self.world["crontab"] = "@daily cd %s && bin/ralph.sh" % self.other
+        third = self.repo("third")
+        self.hold(self.slot(third, "2"))
+        self.slot(third, "10")
+        done = self.status("--json", third)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual(self.rows(done),
+                         {third: [("2", None, "running"), ("10", None, "idle")]})
+        self.assertEqual(json.loads(done.stdout)["loops"][0]["name"], "o/third")
+        self.assert_no_lock_taken()
+
+    def test_a_given_repository_keeps_its_units(self):
+        self.units(failed("ralph.service", self.app), timer(),
+                   service("other.service", self.other), timer("other.timer"))
+        self.slot(self.app)
+        self.slot(self.app, "2")
+        done = self.status(self.app, "--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertEqual(self.rows(done), {self.app: [("1", "ralph.service", "failed"),
+                                                      ("2", None, "idle")]})
+
+    def test_every_path_into_a_repository_is_that_repository(self):
+        self.slot(self.app)
+        link, folder = os.path.join(self.tmp, "link"), os.path.join(self.app, "docs")
+        os.symlink(self.app, link)
+        os.mkdir(folder)
+        done = self.status("--json", "app", link, folder, self.app + ".ralph-slot-1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.rows(done), {self.app: [("1", None, "idle")]})
+
+    def test_a_running_slot_without_a_worktree_is_shown(self):
+        # RALPH_SLOT_DIR may put the worktree anywhere; the lock still says it runs.
+        self.slot(self.app)
+        self.hold(os.path.join(self.app, ".git", "ralph-tick-slot-4.lock"))
+        open(os.path.join(self.app, ".git", "ralph-tick-slot-5.lock"), "w").close()
+        self.assertEqual(self.rows(self.status("--json", self.app)),
+                         {self.app: [("1", None, "idle"), ("4", None, "running")]})
+
+    def test_a_hand_started_tick_shows_in_the_units_row(self):
+        self.units(service("ralph.service", self.app), timer())
+        self.hold(self.slot(self.app))
+        for args in ((), (self.app,)):
+            with self.subTest(args=args):
+                self.assertEqual(self.rows(self.status("--json", *args)),
+                                 {self.app: [("1", "ralph.service", "running")]})
+
+    def test_a_lock_that_was_let_go_is_idle_again(self):
+        held = self.hold(self.slot(self.app))
+        self.assertEqual(self.rows(self.status("--json", self.app)),
+                         {self.app: [("1", None, "running")]})
+        held.close()
+        self.assertEqual(self.rows(self.status("--json", self.app)),
+                         {self.app: [("1", None, "idle")]})
+
+    def test_a_path_that_is_no_target_repository_is_unreadable(self):
+        self.slot(self.app)
+        gone, plain = os.path.join(self.tmp, "gone"), os.path.join(self.tmp, "plain")
+        os.mkdir(plain)
+        done = self.status("--json", self.app, gone, plain, self.other)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        document = json.loads(done.stdout)
+        self.assertEqual({(item["kind"], item["loop"]) for item in document["attention"]},
+                         {("unreadable-repository", path) for path in (gone, plain, self.other)})
+        errors = {loop["repository"]: loop["error"] for loop in document["loops"]}
+        self.assertIsNone(errors[self.app])
+        self.assertIn("does not exist", errors[gone])
+        self.assertIn("not a git repository", errors[plain])
+        self.assertIn(".ralph.yml", errors[self.other])
+        text = self.status(gone)
+        self.assertLess(text.stdout.index("Needs attention"), text.stdout.index("does not exist"))
+
+    def test_paths_need_no_systemd_but_the_report_says_it_is_missing(self):
+        self.world["systemctl_error"] = "Failed to connect to bus"
+        self.slot(self.app)
+        done = self.status(self.app)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Failed to connect to bus", done.stdout)
+        self.assertIn("idle", done.stdout)
+
+    def test_a_crontab_loop_is_found_beside_the_systemd_ones(self):
+        self.units(service("ralph.service", self.app), timer())
+        self.world["crontab"] = (
+            "PATH=/usr/bin:/bin\n"
+            "0 */5 * * *   cd %s && ai-utils/bin/ralph.sh >> .ralph.log 2>&1\n"
+            "0 */5 * * *   cd %s && RALPH_SLOT=2 ai-utils/bin/ralph.sh\n"
+            "0 3 * * *     /usr/bin/backup" % (self.other, self.other))
+        self.slot(self.other)
+        self.hold(self.slot(self.other, "2"))
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.rows(done), {
+            self.app: [("1", "ralph.service", "idle")],
+            self.other: [("1", None, "idle"), ("2", None, "running")]})
+        self.assert_no_lock_taken()
+
+    def test_a_repository_found_both_ways_is_listed_once(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.app, link)
+        self.units(service("ralph.service", self.app), timer())
+        self.world["crontab"] = "@daily cd %s/ && bin/ralph.sh" % link
+        done = self.status("--json")
+        self.assertEqual(self.rows(done), {self.app: [("1", "ralph.service", "idle")]})
+        self.units(service("ralph.service", link), timer())
+        self.world["crontab"] = "@daily cd %s && bin/ralph.sh" % self.app
+        done = self.status("--json")
+        self.assertEqual(self.rows(done), {self.app: [("1", "ralph.service", "idle")]})
+
+    def test_a_crontab_entrys_own_lock_directory_is_read(self):
+        locks = os.path.join(self.tmp, "locks")
+        os.mkdir(locks)
+        self.hold(os.path.join(locks, "ralph-tick-slot-1.lock"))
+        self.world["crontab"] = "@daily cd %s && RALPH_LOCK_DIR=%s bin/ralph.sh" % (
+            self.app, locks)
+        self.assertEqual(self.rows(self.status("--json")),
+                         {self.app: [("1", None, "running")]})
+
+    def test_a_crontab_loop_whose_repository_is_gone_is_unreadable(self):
+        gone = os.path.join(self.tmp, "gone")
+        self.world["crontab"] = "@daily cd %s && bin/ralph.sh" % gone
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertEqual([(item["kind"], item["loop"])
+                          for item in json.loads(done.stdout)["attention"]],
+                         [("unreadable-repository", gone)])
+
+    def test_a_crontab_that_cannot_be_read_is_an_error(self):
+        self.healthy()
+        self.world["crontab_error"] = "crontab: permission denied"
+        done = self.status()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("cannot read the crontab: crontab: permission denied", done.stderr)
+
+    def test_the_lock_trap_catches_a_lock(self):
+        # What assert_no_lock_taken rests on.
+        env = dict(os.environ, PYTHONPATH=self.lock_trap())
+        subprocess.run([sys.executable, "-c", "import fcntl; fcntl.flock(0, 2)"], env=env,
+                       stderr=subprocess.DEVNULL)
+        self.assertRaises(AssertionError, self.assert_no_lock_taken)
 
     def test_the_command_changes_nothing(self):
         self.units(failed("ralph.service", self.app), timer(),
                    service("other.service", self.other, ActiveState="activating"),
                    timer("other.timer"))
+        self.slot(self.app)
+        self.hold(self.slot(self.app, "2"))
+        self.world["crontab"] = "@daily cd %s && RALPH_SLOT=2 bin/ralph.sh" % self.app
         before = self.snapshot()
         self.assertEqual(self.status().returncode, 3)
+        self.assertEqual(self.status(self.app).returncode, 3)
         # No lock file, ref, FETCH_HEAD, index refresh or clone id anywhere.
         self.assertEqual(self.snapshot(), before)
-        reads = {"systemctl": ("list-units", "list-unit-files", "show"),
-                 "gh": ("repo view",), "git": ("rev-parse",)}
+        self.assert_no_lock_taken()
+        reads = {"systemctl": ("list-units", "list-unit-files", "show"), "crontab": ("",),
+                 "gh": ("repo view",), "git": ("rev-parse", "worktree list")}
         tools = set()
         for call in self.calls():
             tools.add(call[0])
@@ -466,11 +753,11 @@ class Command(unittest.TestCase):
                 continue
             words = " ".join(arg for arg in call[1:] if not arg.startswith("-"))
             self.assertTrue(words.startswith(reads[call[0]]), call)
-        self.assertEqual(tools, {"systemctl", "journalctl", "gh", "git"})
+        self.assertEqual(tools, {"systemctl", "journalctl", "crontab", "gh", "git"})
 
     def test_help_documents_it(self):
         done = subprocess.run([RALPH, "--help"], text=True, stdout=subprocess.PIPE)
-        self.assertIn("ralph --status [--json]", done.stdout)
+        self.assertIn("ralph --status [--json] [PATH...]", done.stdout)
 
 
 if __name__ == "__main__":

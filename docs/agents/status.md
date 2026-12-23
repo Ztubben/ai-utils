@@ -9,8 +9,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `render_text(report)` reads only that document. `--json` prints it. Put a new rule in
   `build_report`, a new question in `collect`, and never collect in a renderer. The document
   is the contract: times are ISO 8601 in UTC, and only the text view converts to local time.
-- **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd could not
-  be asked (never a clean report), 1 is left to a crash.
+- **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd or the
+  crontab could not be asked (never a clean report), 1 is left to a crash. With PATHs a missing
+  systemd is only noted (`systemd_error`): Loops run by cron or by hand are what they are for.
 - **Strictly read-only.** No Tick lock, fetch, push or GitHub write, so it is safe while Ticks run
   and is not in `RALPH_FENCED`. Do not call `ralph_slot.clone_id` here: it creates a file.
   `test_the_command_changes_nothing` compares both repositories and their origins before and
@@ -43,3 +44,21 @@ for the code it touches. Add a new learning here, in the file that owns it.
   (no origin, network or login). It is an error in that Loop's section; its Slots still show.
   `_run` drops the caller's `GIT_DIR` and `GH_REPO`: `gh` prefers `GH_REPO` over its cwd, so every
   Loop would get that one repository's answer.
+- **Outside systemd** (#200). `collect(given)` adds `lock_slots`: Slots and whether their Tick lock
+  is held. For given PATHs these are the `<repo>.ralph-slot-N` worktrees plus any Slot whose lock is held; for
+  the crontab, the Slots its entries name. A Slot that also has a unit is the unit's row only, and
+  a held lock turns an idle unit `running`: a Tick started by hand uses the same Slot (seen live).
+  A row without a unit has `unit: null` and never a `timer` item or a last result, because nothing records
+  one: `failed` cannot be seen there.
+- **One repository, one Loop.** `_locate` maps any path into a clone (a Slot, a symlink, a
+  subdirectory) to its main worktree, and each unit's `WorkingDirectory` is rewritten to that, so
+  every source and every key of `repositories` agrees. For a submodule git names the git directory
+  as the main worktree; the toplevel is reported instead, while Slots still sit beside the former.
+- **Lock state** is read from `/proc/PID/fd` and `fdinfo`, never by trying the lock: a `flock -n`,
+  even shared, would make a Tick starting at that moment exit. `/proc/locks` will not do: it hides
+  a lock taken by an exited `flock` inside a container, and names another device on btrfs. Another
+  user's Tick is not visible and reads idle. The tests trap `fcntl.flock` and `flock` (`lock_trap`).
+- **Crontab.** `crontab_ticks` follows `cd`, `env -C`, assignments and variable lines to the
+  directory and environment the Tick starts with (`RALPH_SLOT`, `RALPH_LOCK_DIR`); it shares
+  `_command_ticks` with the `ExecStart` rule. It is an approximation of a shell: a Tick inside a
+  wrapper script is not found, so name its repository as a PATH.

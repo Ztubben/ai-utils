@@ -1,16 +1,19 @@
 """`ralph --status`: every Loop on this machine and its health (#197, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
-collected (systemd's own unit properties, journal tails, repository reads) into
-the versioned report document, which is the contract -- `--json` prints it, and
-`render_text` reads nothing else. The collection below it only asks: no Tick
-lock, no fetch, no push, no GitHub write.
+collected (systemd's own unit properties, the crontab, Tick lock state, journal
+tails, repository reads) into the versioned report document, which is the
+contract -- `--json` prints it, and `render_text` reads nothing else. The
+collection below it only asks: no Tick lock, no fetch, no push, no GitHub write.
 
-  ralph_status.py [--json]   exit 0: nothing needs attention, 3: something does,
-                             2: bad usage, or systemd could not be asked
+  ralph_status.py [--json] [PATH...]
+      exit 0: nothing needs attention, 3: something does,
+      2: bad usage, or systemd or the crontab could not be asked
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import functools
+import glob
 import json
 import os
 import re
@@ -53,6 +56,11 @@ LAUNCHERS = dict({name: (("-o", "-O"), 0) for name in SHELLS}, **{
 # only reads its script (-n, -D) or takes it from stdin (-s).
 INERT_OPTIONS = ("--help", "--version", "--dump-strings", "--dump-po-strings")
 INERT_SHELL_FLAGS = set("nDs")
+PUNCTUATION = "();<>|&`\n"
+VARIABLE_RE = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
+CRON_VARIABLE_RE = re.compile(r"""^(["']?)([A-Za-z_]\w*)\1\s*=\s*(.*)$""")
+CRON_ENTRY_RE = re.compile(r"^(?:@\w+|\S+(?:\s+\S+){4})\s+(.+)$")
+LOCK_RE = re.compile(re.escape(ralph_slot.LOCK_NAME).replace("%s", "(.+)") + "$")
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 
 SERVICE_PROPERTIES = (
@@ -77,21 +85,80 @@ def _split(text):
         return text.split()
 
 
-def _command_runs_tick(words):
-    """Whether a command line runs a Tick, itself or through a launcher. A
-    script path that is only an argument (`test -x`) is not run."""
-    words = list(words)
+def _commands(text):
+    """The simple commands of a shell script, each a list of words, without
+    their redirections. An approximation: no expansion, no nesting."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    try:
+        tokens = list(lexer)
+    except ValueError:  # a lone quote
+        return [_split(part) for part in re.split(r"[;&|()`\n]+", text)]
+    found, redirected, comment = [[]], False, False
+    for token in tokens:
+        if token and set(token) <= set(PUNCTUATION):
+            comment = comment and "\n" not in token
+            redirected = bool(set(token) & set("<>"))
+            if not redirected and not comment:
+                found.append([])
+        elif redirected:
+            redirected = False
+        elif comment or token.startswith("#"):
+            comment = True
+        else:
+            found[-1].append(token)
+    return found
+
+
+def _expand(word, env):
+    """A word with `~` and the variables in *env* filled in."""
+    if word == "~" or word.startswith("~/"):
+        word = "$HOME" + word[1:]
+    return VARIABLE_RE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), word)
+
+
+def _assign(words, env):
+    for word in words:
+        if ASSIGNMENT_RE.match(word):
+            key, value = word.split("=", 1)
+            env[key] = _expand(value, env)
+
+
+def _script_ticks(text, cwd, env):
+    """The (directory, environment) of each Tick a shell script launches."""
+    env = dict(env)
+    for words in _commands(text):
+        while words and words[0] in SHELL_KEYWORDS:
+            words.pop(0)
+        if words[:1] == ["cd"]:
+            to = [word for word in words[1:] if word not in ("--", "-L", "-P")] or ["~"]
+            cwd = os.path.join(cwd, _expand(to[0], env))
+        elif words[:1] == ["export"] or all(map(ASSIGNMENT_RE.match, words)):
+            _assign(words, env)
+        else:
+            yield from _command_ticks(words, cwd, env)
+
+
+def _command_ticks(words, cwd="", env=()):
+    """The (directory, environment) of each Tick a command line launches, itself
+    or through a launcher. A script path that is only an argument (`test -x`) is
+    not run."""
+    words, env = list(words), dict(env)
     while words:
-        if ASSIGNMENT_RE.match(words[0]) or words[0] in SHELL_KEYWORDS:
+        if ASSIGNMENT_RE.match(words[0]):
+            _assign([words.pop(0)], env)
+            continue
+        if words[0] in SHELL_KEYWORDS:
             words.pop(0)
             continue
         if TICK_RE.search(words[0]):
-            return True
+            yield cwd, env
+            return
         name = os.path.basename(words.pop(0))
-        if name == "ralph":
-            return words[:1] == ["--run"]
+        if name == "ralph" and words[:1] == ["--run"]:
+            yield cwd, env
         if name not in LAUNCHERS:
-            return False
+            return
         valued, operands = LAUNCHERS[name]
         inline = False
         while words and words[0].startswith("-"):
@@ -99,16 +166,19 @@ def _command_runs_tick(words):
             flags = "" if option.startswith("--") else option[1:]
             value = words.pop(0) if words and "-" + flags[-1:] in valued else None
             if option in INERT_OPTIONS:
-                return False
+                return
+            if name == "env" and option == "-C" and value:
+                cwd = os.path.join(cwd, _expand(value, env))
             if name in SHELLS:
                 if INERT_SHELL_FLAGS & set(flags) or value == "noexec":
-                    return False
+                    return
                 inline = inline or "c" in flags
-        if inline:
-            return any(_command_runs_tick(_split(part))
-                       for part in re.split(r"[;&|()`\n]+", " ".join(words)))
         del words[:operands]
-    return False
+        if name == "flock" and words[:1] in (["-c"], ["--command"]):
+            words, inline = words[1:], True
+        if inline:
+            yield from _script_ticks(" ".join(words), cwd, env)
+            return
 
 
 def runs_tick(service):
@@ -116,9 +186,31 @@ def runs_tick(service):
     for path, argv in EXEC_RE.findall(service.get("ExecStart", "")):
         # argv is joined by spaces; only `path` tells where a spaced one ends.
         words = [path] + _split(argv[len(path):]) if argv.startswith(path) else _split(argv)
-        if _command_runs_tick(words):
+        if any(True for _ in _command_ticks(words)):
             return True
     return False
+
+
+def crontab_ticks(text, home):
+    """The (directory, environment) of each Tick a user's crontab launches. An
+    entry runs in *home*, under the variables set on the lines above it."""
+    found, env = [], {"HOME": home}
+    for line in text.splitlines():
+        line = line.strip()
+        variable, entry = CRON_VARIABLE_RE.match(line), CRON_ENTRY_RE.match(line)
+        if line.startswith("#"):
+            continue
+        if variable:
+            value = variable.group(3)
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            env[variable.group(2)] = value
+        elif entry:
+            # An unescaped `%` ends the command; what follows is its input.
+            command = re.split(r"(?<!\\)%", entry.group(1))[0].replace("\\%", "%")
+            found += [(os.path.normpath(cwd), ran) for cwd, ran
+                      in _script_ticks(command, env["HOME"], env)]
+    return found
 
 
 def repository_of(service):
@@ -128,15 +220,19 @@ def repository_of(service):
     return os.path.normpath(path) if path else None
 
 
-def slot_of(service):
-    """The Slot a Tick unit runs in: RALPH_SLOT in its environment, default 1."""
+def environment_of(service):
+    """The variables a unit sets with `Environment=`."""
     text = service.get("Environment", "")
     try:
         words = shlex.split(text)
     except ValueError:
         words = text.split()
-    env = dict(word.split("=", 1) for word in words if "=" in word)
-    return env.get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
+    return dict(word.split("=", 1) for word in words if "=" in word)
+
+
+def slot_of(service):
+    """The Slot a Tick unit runs in: RALPH_SLOT in its environment, default 1."""
+    return environment_of(service).get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
 
 
 def health_of(service):
@@ -207,9 +303,13 @@ def _failure(service):
     return "last Tick failed (%s)" % detail
 
 
-def _slot_row(service, timers, journal, now, monotonic):
-    """One Slot of the report, and its (kind, reason) attention items."""
+def _slot_row(service, timers, journal, now, monotonic, held):
+    """One Slot of the report, and its (kind, reason) attention items. *held*:
+    its Tick lock is held, so a Tick runs there even if the unit did not start it."""
     unit, health = service["Id"], health_of(service)
+    by_hand = held and health == IDLE
+    if by_hand:
+        health = RUNNING
     running = health == RUNNING
     found = []
     for timer in timers:
@@ -237,7 +337,8 @@ def _slot_row(service, timers, journal, now, monotonic):
     journal = journal if health == FAILED and journal else {}
     row = {
         "slot": slot_of(service), "unit": unit, "health": health,
-        "last_start": _iso(started),
+        # The unit's last start is not the start of a Tick it did not launch.
+        "last_start": None if by_hand else _iso(started),
         "last_result": service.get("Result") if known and not running else None,
         "timer": timer["Id"] if timer else None,
         "next_fire": _iso(when),
@@ -248,10 +349,19 @@ def _slot_row(service, timers, journal, now, monotonic):
     return row, attention
 
 
+def _lock_row(slot):
+    """A Slot no systemd unit runs. Only its Tick lock speaks for it: whether a
+    Tick runs now, never how the last one ended or when the next one starts."""
+    return {"slot": slot["slot"], "unit": None,
+            "health": RUNNING if slot["running"] else IDLE,
+            "last_start": None, "last_result": None, "timer": None, "next_fire": None,
+            "journal": [], "journal_error": None}
+
+
 def _slot_order(row):
-    number = row["slot"]
-    return (0, int(number), "", row["unit"]) if re.match(r"^[0-9]+$", number) \
-        else (1, 0, number, row["unit"])
+    number, unit = row["slot"], row["unit"] or ""
+    return (0, int(number), "", unit) if re.match(r"^[0-9]+$", number) \
+        else (1, 0, number, unit)
 
 
 def build_report(observations, now):
@@ -259,13 +369,20 @@ def build_report(observations, now):
 
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
-    UTC; `journals`, by unit; `repositories`, by path.
+    UTC; `journals`, by unit; `repositories`, by path. Optional:
+    `lock_slots`, Slots with or without a unit, each its `repository`, `slot`
+    and whether its Tick lock is held (`running`); `paths`, repositories to
+    report even with no Slot; `systemd_error`, why systemd gave no units.
     """
     timers = {}
     for timer in observations["timers"]:
         if timer.get("LoadState") != "not-found":
             timers.setdefault(timer.get("Unit"), []).append(timer)
-    grouped = {}
+    grouped = {path: [] for path in observations.get("paths") or ()}
+    locks = {}
+    for slot in observations.get("lock_slots") or ():
+        grouped.setdefault(slot["repository"], [])
+        locks.setdefault(slot["repository"], []).append(slot)
     for service in observations["services"]:
         if runs_tick(service):
             grouped.setdefault(repository_of(service), []).append(service)
@@ -283,8 +400,14 @@ def build_report(observations, now):
 
         rows = [_slot_row(service, timers.get(service["Id"], []),
                           observations["journals"].get(service["Id"]),
-                          now, observations["monotonic"])
+                          now, observations["monotonic"], any(
+                              slot["running"] for slot in locks.get(path, [])
+                              if slot["slot"] == slot_of(service)))
                 for service in grouped[path]]
+        # A Slot with a unit is that unit's row, never a second one.
+        named = {row["slot"] for row, _ in rows}
+        rows += [(_lock_row(slot), []) for slot in locks.get(path, [])
+                 if slot["slot"] not in named]
         rows.sort(key=lambda item: _slot_order(item[0]))
         for row, items in rows:
             for kind, reason in items:
@@ -294,7 +417,8 @@ def build_report(observations, now):
         loops.append({"repository": path, "name": read.get("name"), "error": error,
                       "slots": [row for row, _ in rows]})
     return {"version": VERSION, "generated_at": _iso(now),
-            "host": observations["host"], "loops": loops, "attention": attention}
+            "host": observations["host"],
+            "systemd_error": observations.get("systemd_error"), "loops": loops, "attention": attention}
 
 
 # --- the text view: reads the report and nothing else ----------------------
@@ -316,7 +440,7 @@ def _result(row):
         return row["last_result"]
     if row["health"] == RUNNING:
         return "-"
-    return "unknown" if row["last_start"] else "never run"
+    return "unknown" if row["last_start"] or not row["unit"] else "never run"
 
 
 def render_text(report):
@@ -330,8 +454,10 @@ def render_text(report):
             out.append("  ! %s: %s" % (where, item["reason"]))
     else:
         out.append("Nothing needs attention.")
+    if report["systemd_error"]:
+        out.append("Without systemd units and timers: %s" % report["systemd_error"])
     if not report["loops"]:
-        out += ["", "No systemd user service on this machine runs a Ralph Loop tick."]
+        out += ["", "No systemd user service or crontab entry of yours runs a Ralph Loop tick."]
     for loop in report["loops"]:
         title = loop["repository"] or "(no repository)"
         if loop["name"]:
@@ -339,8 +465,12 @@ def render_text(report):
         out += ["", title]
         if loop["error"]:
             out.append("  error: %s" % loop["error"])
+        if not loop["slots"]:
+            if not loop["error"]:
+                out.append("  no Slot yet: no Tick has run here")
+            continue
         table = [("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")]
-        table += [(row["slot"], row["unit"], row["health"], _local(row["last_start"]),
+        table += [(row["slot"], row["unit"] or "-", row["health"], _local(row["last_start"]),
                    _result(row), _local(row["next_fire"])) for row in loop["slots"]]
         widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
         out += ["  " + "  ".join(cell.ljust(width) for cell, width
@@ -358,7 +488,7 @@ def render_text(report):
 # --- collection: asks, never changes anything ------------------------------
 
 class Unavailable(Exception):
-    """systemd could not be asked, so there is no report to give."""
+    """A source of Loops could not be asked, so there is no report to give."""
 
 
 def _run(args, cwd=None, **extra_env):
@@ -389,7 +519,7 @@ def _systemctl(*args):
     # can parse reliably. `--timestamp=utc` skips a timer's next elapse.
     out, error = _run(["systemctl", "--user", "--no-pager"] + list(args), TZ="UTC")
     if error:
-        raise Unavailable(error)
+        raise Unavailable("cannot ask systemd: %s" % error)
     return out
 
 
@@ -453,39 +583,178 @@ def _read_repository(path):
         return {"name": None, "error": "gh gave no repository name"}
 
 
-def collect():
-    """What this machine says about its Loops, for `build_report`."""
+def _read_units():
+    """The units that run a Tick, and every timer."""
     names = _unit_names()
     services = {name for name in names if name.endswith(".service")}
     timers = _show({name for name in names if name.endswith(".timer")}, TIMER_PROPERTIES)
     # A timer names the unit it starts even when nothing has loaded that unit.
     services |= {timer["Unit"] for timer in timers
                  if timer.get("Unit", "").endswith(".service")}
-    ticks = [unit for unit in _show(services, SERVICE_PROPERTIES) if runs_tick(unit)]
+    return [unit for unit in _show(services, SERVICE_PROPERTIES) if runs_tick(unit)], timers
+
+
+def _read_crontab():
+    out, error = _run(["crontab", "-l"])
+    # No crontab, or no cron at all, schedules nothing.
+    if error and "no crontab for" not in error and "No such file" not in error:
+        raise Unavailable("cannot read the crontab: %s" % error)
+    return crontab_ticks(out or "", os.path.expanduser("~"))
+
+
+@functools.lru_cache(maxsize=None)
+def _locate(path):
+    """The clone *path* lies in: its `repository` (the main worktree), its other
+    worktrees, its Slots' path without a number, and its git directory. Or its
+    `error`. A Slot, a symlink and a subdirectory all name the same repository."""
+    if not os.path.isdir(path):
+        return {"repository": path, "error": "%s does not exist" % path}
+    out, error = _run(["git", "rev-parse", "--git-common-dir"], cwd=path)
+    listing, unlisted = _run(["git", "worktree", "list", "--porcelain"], cwd=path)
+    if error or unlisted:
+        return {"repository": path, "error": error or unlisted}
+    trees = [line[len("worktree "):] for line in listing.splitlines()
+             if line.startswith("worktree ")]
+    main = trees[0]
+    if not os.path.exists(os.path.join(main, ".git")):
+        # git names a submodule's git directory here, where no one works.
+        top, _ = _run(["git", "rev-parse", "--show-toplevel"], cwd=path)
+        main = (top or "").rstrip("\n") or main
+    return {"repository": main, "error": None, "worktrees": trees[1:],
+            "slot_prefix": ralph_slot.slot_dir(trees[0], ""),
+            "common": os.path.join(path, out.rstrip("\n"))}
+
+
+def _held_locks():
+    """The (device, inode) of every Tick lock held on this machine, as far as this
+    user may see. Read from the open descriptors in /proc: trying the lock would
+    take it, and a Tick starting at that moment would exit."""
+    if not os.path.isdir("/proc/self/fdinfo"):
+        raise Unavailable("cannot read Tick locks: this system has no /proc/PID/fdinfo")
+    held = set()
+    for descriptor in glob.iglob("/proc/[0-9]*/fd/*"):
+        try:
+            if not LOCK_RE.search(os.readlink(descriptor)):
+                continue
+            with open(descriptor.replace("/fd/", "/fdinfo/")) as fh:
+                if re.search(r"^lock:.*\bFLOCK\b", fh.read(), re.MULTILINE):
+                    found = os.stat(descriptor)
+                    held.add((found.st_dev, found.st_ino))
+        except OSError:  # it ended meanwhile, or is another user's
+            continue
+    return held
+
+
+def _is_held(lock, held):
+    try:
+        found = os.stat(lock)
+    except OSError:
+        return False
+    return (found.st_dev, found.st_ino) in held
+
+
+def _worktree_slots(place, held):
+    """A clone's Slots: its worktrees by the conventional name, and any other
+    whose Tick lock is held (RALPH_SLOT_DIR puts a worktree elsewhere)."""
+    prefix = place["slot_prefix"]
+    numbers = {tree[len(prefix):] for tree in place["worktrees"]
+               if tree.startswith(prefix) and os.path.isdir(tree)}
+    for lock in glob.glob(os.path.join(glob.escape(place["common"]),
+                                       ralph_slot.LOCK_NAME % "*")):
+        if _is_held(lock, held):
+            numbers.add(LOCK_RE.search(lock).group(1))
+    return {number: _is_held(ralph_slot.lock_file(place["common"], number), held)
+            for number in numbers}
+
+
+def _given(paths, held):
+    """The given repositories: {path: why it cannot be read, or None}, and their Slots."""
+    errors, slots = {}, []
+    for path in paths:
+        place = _locate(os.path.abspath(path))
+        repository, error = place["repository"], place["error"]
+        found = {} if error else _worktree_slots(place, held)
+        # The operator's checkout may be parked on a branch without the config;
+        # a repository that has Slots is a Target Repository all the same.
+        if not error and not found \
+                and not os.path.exists(os.path.join(repository, ".ralph.yml")):
+            error = "%s has no .ralph.yml, so it is not a Target Repository" % repository
+        if repository not in errors:
+            errors[repository] = error
+            slots += [{"repository": repository, "slot": number, "running": running}
+                      for number, running in found.items()]
+    return errors, slots
+
+
+def _scheduled(launches, held):
+    """The Slots that units or crontab entries, each a (directory, environment),
+    run their Ticks in: one per repository and Slot."""
+    found = {}
+    for cwd, env in launches:
+        place = _locate(cwd)
+        number = env.get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
+        lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or place.get("common")
+        running = bool(lock_dir) and _is_held(
+            os.path.join(cwd, ralph_slot.lock_file(lock_dir, number)), held)
+        key = place["repository"], number
+        found[key] = found.get(key, False) or running
+    return [{"repository": repository, "slot": number, "running": running}
+            for (repository, number), running in found.items()]
+
+
+def collect(given=()):
+    """What this machine says about its Loops, for `build_report`: every one it
+    can discover, or exactly the *given* repositories."""
+    systemd_error, errors = None, {}
+    try:
+        ticks, timers = _read_units()
+    except Unavailable as exc:
+        if not given:
+            raise
+        ticks, timers, systemd_error = [], [], str(exc)
+    for unit in ticks:
+        # Filed under its main worktree, the name every source agrees on.
+        if repository_of(unit):
+            unit["WorkingDirectory"] = _locate(repository_of(unit))["repository"]
+    held = _held_locks()
+    if given:
+        errors, lock_slots = _given(given, held)
+        ticks = [unit for unit in ticks if repository_of(unit) in errors]
+    else:
+        lock_slots = _scheduled(_read_crontab(), held)
+    lock_slots += _scheduled([(repository_of(unit), environment_of(unit))
+                              for unit in ticks if repository_of(unit)], held)
     failed = [unit for unit in ticks if health_of(unit) == FAILED]
-    paths = sorted({repository_of(unit) for unit in ticks} - {None})
+    paths = sorted(({repository_of(unit) for unit in ticks} - {None})
+                   | {slot["repository"] for slot in lock_slots} | set(errors))
     with ThreadPoolExecutor(max_workers=8) as pool:
         journals = pool.map(_read_journal, failed)
-        repositories = pool.map(_read_repository, paths)
+        repositories = pool.map(
+            lambda path: {"name": None, "error": errors[path]} if errors.get(path)
+            else _read_repository(path), paths)
         return {
             "host": socket.gethostname(), "monotonic": time.monotonic(),
             "services": ticks, "timers": timers,
             "journals": dict(zip([unit["Id"] for unit in failed], journals)),
             "repositories": dict(zip(paths, repositories)),
+            "paths": list(errors), "lock_slots": lock_slots,
+            "systemd_error": systemd_error,
         }
 
 
 def main(argv):
-    if argv not in ([], ["--json"]):
-        sys.stderr.write("usage: ralph --status [--json]\n")
+    paths = [arg for arg in argv if arg != "--json"]
+    # An empty path is an unset variable, not the current directory.
+    if any(not path or path.startswith("-") for path in paths):
+        sys.stderr.write("usage: ralph --status [--json] [PATH...]\n")
         return 2
     try:
-        observations = collect()
+        observations = collect(paths)
     except Unavailable as exc:
-        sys.stderr.write("ralph --status: cannot ask systemd: %s\n" % exc)
+        sys.stderr.write("ralph --status: %s\n" % exc)
         return 2
     report = build_report(observations, datetime.now(timezone.utc))
-    if argv:
+    if "--json" in argv:
         print(json.dumps(report, indent=2))
     else:
         sys.stdout.write(render_text(report))
