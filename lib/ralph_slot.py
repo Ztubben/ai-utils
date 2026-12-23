@@ -210,9 +210,17 @@ def clone_id(cwd, env):
                     os.link(new.name, path)
                 except FileExistsError:
                     pass
-        with open(path) as fh:
-            token = fh.read()
     except OSError:
+        return None
+    return read_clone_id(lock_dir)
+
+
+def read_clone_id(lock_dir):
+    """The identity `clone_id` recorded in *lock_dir*, or None. Creates nothing."""
+    try:
+        with open(os.path.join(lock_dir, CLONE_ID_NAME)) as fh:
+            token = fh.read()
+    except (OSError, ValueError):
         return None
     where = token + "\0" + os.path.realpath(lock_dir)
     return hashlib.sha256(where.encode()).hexdigest()[:16]

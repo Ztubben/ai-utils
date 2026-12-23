@@ -1,0 +1,16 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_running_work_and_claims -k test_the_agent_is -k test_an_agent_is_recognised -k test_the_story_of -k test_without_a_branch -k test_the_text_view_shows
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_an_agent_past -k test_the_default_threshold -k test_durations -k test_stall_after
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_running_work_and_claims -k test_reading_claims_adds_only_objects
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k claim -k orphan -k heartbeat
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Work -k test_running_work_and_claims
+  6:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_command_changes_nothing -k test_reading_claims_adds_only_objects
+  7:
+    command: test/run.sh
+    ci: test

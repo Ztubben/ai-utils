@@ -6,7 +6,9 @@
 #   ralph --check-config [PATH]   Validate .ralph.yml (default ./.ralph.yml) and exit.
 #   ralph --lint-story PATH       Validate a canonical Ralph story issue (JSON, or - for stdin).
 #   ralph --dry-run [PATH]        Scan the backlog and print the next action, changing nothing.
-#   ralph --status [--json] [PATH...]  Report every Ralph Loop on this machine (or the given repositories) and what needs attention, read-only.
+#   ralph --status [--json] [--stall-after DURATION] [PATH...]
+#                                 Report every Ralph Loop on this machine (or the given repositories), its
+#                                 running work and Claims, and what needs attention, read-only.
 #   ralph --run                   Run one unattended tick (bin/ralph.sh): select, work, promote.
 #   ralph --slot                  Print "NUMBER LOCK SLOT_PATH" for the Slot this Tick runs in (ADR-0008).
 #   ralph --slot-ensure PATH [COMMITISH]  Provision or repair the Slot worktree at PATH.
@@ -64,7 +66,7 @@ usage: ralph --init [CONFIG]
        ralph --check-pointer [CONFIG]
        ralph --lint-story PATH
        ralph --dry-run [PATH]
-       ralph --status [--json] [PATH...]
+       ralph --status [--json] [--stall-after DURATION] [PATH...]
        ralph --run
        ralph --slot
        ralph --slot-ensure PATH [COMMITISH]
@@ -205,7 +207,7 @@ usage: ralph --init [CONFIG]
                           changing anything. Reads a JSON backlog from PATH
                           (or - for stdin); with no PATH, scans the live
                           backlog via gh.
-  --status [--json] [PATH...]
+  --status [--json] [--stall-after DURATION] [PATH...]
                           Report every Ralph Loop on this machine, changing
                           nothing. A Loop is found by a systemd user service
                           or an entry of your crontab that runs a tick,
@@ -214,9 +216,13 @@ usage: ralph --init [CONFIG]
                           One row per Slot: unit, running/idle/failed, last start and
                           result, next fire, and a failed Slot's journal tail.
                           What needs attention comes first: a failed tick, a
-                          missing or disabled timer, an unreadable repository.
+                          missing or disabled timer, an unreadable repository,
+                          a circuit breaker halt, an open fallback issue.
                           A Slot with no systemd unit is running or idle by its
                           tick lock, which is read and never taken.
+                          Each repository also shows its backlog: Stories by
+                          state, In Review with their pull request, needs-human,
+                          Blockers, and the next tick's --dry-run decision.
                           --json prints the report document (ralph-status/v1).
                           Exits 0 when nothing needs attention, 3 when
                           something does, 2 when systemd or the crontab

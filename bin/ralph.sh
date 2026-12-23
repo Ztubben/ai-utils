@@ -1211,7 +1211,11 @@ unit_interrupted() {
     if [[ -n "$LONG_STOPPABLE" ]]; then
       kill -TERM "$LONG_CHILD" 2>/dev/null || true
     fi
-    wait "$LONG_CHILD" 2>/dev/null || true
+    # This `wait` can itself end early with the signal being handled (bash 5.1,
+    # under load), and a release then would give away a Story still worked on.
+    while kill -0 "$LONG_CHILD" 2>/dev/null; do
+      wait "$LONG_CHILD" 2>/dev/null || true
+    done
     LONG_CHILD=""
     # What the agent said still belongs in the Tick's log.
     if [[ -n "$LONG_OUTPUT" ]]; then cat "$LONG_OUTPUT" || true; fi

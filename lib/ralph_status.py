@@ -1,12 +1,14 @@
-"""`ralph --status`: every Loop on this machine and its health (#197, PRD #196).
+"""`ralph --status`: every Loop on this machine, its health, its running work, the
+Claims on its origin and its backlog (#197, #198, #199, #200, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
-collected (systemd's own unit properties, the crontab, Tick lock state, journal
-tails, repository reads) into the versioned report document, which is the
-contract -- `--json` prints it, and `render_text` reads nothing else. The
-collection below it only asks: no Tick lock, no fetch, no push, no GitHub write.
+collected (systemd's own unit properties, the crontab, Tick lock state, processes,
+journal tails, repository and Claim reads) into the versioned report document,
+which is the contract -- `--json` prints it, and `render_text` reads nothing else.
+The collection below it only asks: no Tick lock, no ref written, no push, no
+GitHub write.
 
-  ralph_status.py [--json] [PATH...]
+  ralph_status.py [--json] [--stall-after DURATION] [PATH...]
       exit 0: nothing needs attention, 3: something does,
       2: bad usage, or systemd or the crontab could not be asked
 """
@@ -24,7 +26,16 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ralph_agent  # noqa: E402
+import ralph_claim  # noqa: E402
+import ralph_config  # noqa: E402
+import ralph_fallback  # noqa: E402
+import ralph_iterate  # noqa: E402
+import ralph_review  # noqa: E402
+import ralph_review_round  # noqa: E402
+import ralph_select  # noqa: E402
 import ralph_slot  # noqa: E402
+import ralph_story  # noqa: E402
 
 VERSION = "ralph-status/v1"
 EXIT_ATTENTION = 3
@@ -33,6 +44,22 @@ RUNNING, IDLE, FAILED = "running", "idle", "failed"
 FAILED_TICK = "failed-tick"
 TIMER = "timer"
 UNREADABLE = "unreadable-repository"
+BREAKER_HALT = "breaker-halt"
+FALLBACK_ISSUE = "fallback-issue"
+
+# `ralph_select.SCAN` caps open and closed issues together, so closed ones can push
+# an old open issue out of it. What is open is therefore read on its own.
+OPEN_ISSUES = ["gh", "issue", "list", "--state", "open", "--limit", "1000",
+               "--json", "number,title,labels,body,state"]
+PULL_REQUESTS = ["gh", "pr", "list", "--state", "open", "--limit", "1000",
+                 "--json", "number,url,body"]
+STALLED = "stalled-agent"
+EXPIRED_CLAIM = "expired-claim"
+ORPHANED_CLAIM = "orphaned-claim"
+
+DEFAULT_STALL_AFTER = 4 * 3600
+DURATION_RE = re.compile(r"(?:[0-9]+[dhms])+")
+DURATION_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
 JOURNAL_LINES = 20
 JOURNAL_WIDTH = 500
@@ -44,6 +71,10 @@ TICK_RE = re.compile(r"(?:^|/)bin/ralph\.sh$")
 EXEC_RE = re.compile(r"path=(.*?) ; argv\[\]=(.*?) ; ignore_errors=")
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+# What may stand before an agent's own path when its CLI is a script.
+INTERPRETERS = SHELLS + ("node", "nodejs", "bun", "python3", "python")
+HEARTBEAT_RE = re.compile(
+    r"/ralph_claim\.py heartbeat-many .*?((?: [0-9]+ (?:[0-9a-f]{64}|[0-9a-f]{40}))+)$")
 SHELL_KEYWORDS = ("if", "then", "elif", "else", "while", "until", "do", "!", "{")
 # Commands that run the command they are given: the options that take a value,
 # and how many operands come before that command.
@@ -66,7 +97,7 @@ CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0a-\x1f\x7f-\x9f]"
 SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "Result", "ExecMainCode",
     "ExecMainStatus", "ExecMainStartTimestamp", "InactiveExitTimestamp",
-    "InvocationID", "ExecStart", "WorkingDirectory", "Environment")
+    "InvocationID", "MainPID", "ExecStart", "WorkingDirectory", "Environment")
 TIMER_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "Unit",
     "NextElapseUSecRealtime", "NextElapseUSecMonotonic", "LastTriggerUSec")
@@ -289,6 +320,182 @@ def timer_problem(timer, when, running):
     return None
 
 
+def parse_duration(text):
+    """`4h`, `90m`, `1h30m` in seconds, or None when it is no such duration."""
+    if not DURATION_RE.fullmatch(text):
+        return None
+    return sum(int(number) * DURATION_UNITS[unit]
+               for number, unit in re.findall(r"([0-9]+)([dhms])", text)) or None
+
+
+def _span(seconds):
+    """A time span for a reader, in its two largest units."""
+    parts, left = [], int(seconds)
+    for unit, size in DURATION_UNITS.items():
+        count, left = divmod(left, size)
+        if count:
+            parts.append("%d%s" % (count, unit))
+    return " ".join(parts[:2]) or "0s"
+
+
+def _provider_of(args, env):
+    """The provider whose CLI a command line runs, or None."""
+    words = args.split()
+    if len(words) > 1 and os.path.basename(words[0]) in INTERPRETERS:
+        args, words = args.split(None, 1)[1], words[1:]
+    for name, adapter in ralph_agent.PROVIDERS.items():
+        # The unit may name the binary, which then need not be called `claude`.
+        path = env.get(adapter.binary_env)
+        if path and (args + " ").startswith(path + " "):
+            return name
+        if words and os.path.basename(words[0]) == adapter.default_binary:
+            return name
+    return None
+
+
+def agent_of(service, processes):
+    """The agent a running Tick launched: the process nearest the unit's main
+    one that runs a provider's CLI. What that agent starts itself (its own
+    sub-agents, a test suite's) lies deeper and is never the answer."""
+    children = {}
+    for process in processes:
+        children.setdefault(process["ppid"], []).append(process)
+    main = int(service.get("MainPID") or 0)
+    level, seen = [p for p in processes if main and p["pid"] == main], set()
+    env = environment_of(service)
+    while level:
+        for process in level:
+            provider = _provider_of(process["args"], env)
+            if provider:
+                return {"provider": provider, "pid": process["pid"],
+                        "running_seconds": process["elapsed"]}
+        seen |= {process["pid"] for process in level}
+        level = [child for process in level for child in children.get(process["pid"], [])
+                 if child["pid"] not in seen]
+    return None
+
+
+def heartbeat_issues(args):
+    """The issues whose Claims a heartbeat with this command line renews."""
+    match = HEARTBEAT_RE.search(args)
+    return [int(number) for number in match.group(1).split()[::2]] if match else []
+
+
+def renews(heartbeat, claim, common):
+    """Whether this heartbeat renews this Claim, on the origin of the clone whose
+    git directory is *common*. This is how a Tick started by hand shows: no unit
+    runs it, but its heartbeat never outlives it. An issue number alone names no
+    Claim, since every repository has its own #7: the Slot must match too, and the
+    clone, or its git directory when old tooling wrote the lease."""
+    if claim["issue"] not in heartbeat["issues"] \
+            or claim["holder"].rsplit(":", 1)[1] != heartbeat["slot"]:
+        return False
+    if claim["clone"]:
+        return claim["clone"] == heartbeat["clone"]
+    return bool(common) and heartbeat["common"] == common
+
+
+def branch_issue(branch, pattern):
+    """The issue number in a branch named by `branching.branch_pattern`, or None."""
+    regex = re.escape(pattern).replace(re.escape("{issue}"), "([0-9]+)", 1) \
+        .replace(re.escape("{issue}"), "[0-9]+").replace(re.escape("{slug}"), ".*")
+    match = re.fullmatch(regex, branch or "")
+    return int(match.group(1)) if match and match.groups() else None
+
+
+def held_by(claim, host, number, slot):
+    """Whether a Slot of this machine holds this Claim. A host and Slot number
+    do not say which clone it is; the lease does, unless old tooling wrote it."""
+    return claim["holder"] == "%s:%s" % (host, number) \
+        and claim["clone"] in (None, slot.get("clone"))
+
+
+def _parent(issue):
+    try:
+        return ralph_claim.feature_claim(issue, True)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def story_of(held, slot, issues):
+    """The issue a running Slot works on, or None. A Feature Story's Slot holds
+    its PRD's Claim too, so the branch decides between them, and before there is
+    a branch the Story is the one that is not the other's parent."""
+    named = slot.get("branch_issue")
+    if named in held or not held:
+        return named
+    parents = {_parent(issues[number]) for number in held if issues.get(number)}
+    left = [number for number in held if number not in parents]
+    return left[0] if len(left) == 1 else None
+
+
+def _claim_rows(claims, path, observations, now):
+    """The Claims on one Loop's origin, and their (kind, reason) attention items."""
+    host, slots = observations["host"], observations.get("slots") or {}
+    lock_slots = observations.get("lock_slots") or ()
+    clones = {slot.get("clone") for slot in list(slots.values()) + list(lock_slots)} - {None}
+    # (repository, Slot number, Slot): by its unit, or by its Tick lock.
+    running = [(repository_of(service), slot_of(service), slots.get(service["Id"], {}))
+               for service in observations["services"] if health_of(service) == RUNNING
+               or service["Id"] in (observations.get("active") or ())]
+    running += [(slot["repository"], slot["slot"], slot) for slot in lock_slots
+                if slot["running"] or slot.get("active")]
+    common = (observations["repositories"].get(path) or {}).get("common")
+    heartbeats = (observations.get("processes") or {}).get("heartbeats") or []
+    rows, attention = [], []
+    for claim in claims:
+        row = {"issue": claim["issue"], "holder": claim["holder"], "expiry": None,
+               "expired": False, "orphaned": False, "error": claim["error"]}
+        rows.append(row)
+        if claim["error"]:
+            continue
+        # Clamped to a date Python can print; a lease may hold any number.
+        row["expiry"] = _iso(datetime.fromtimestamp(min(claim["expiry"], 253370764800),
+                                                    timezone.utc))
+        left = claim["expiry"] - now.timestamp()
+        row["expired"] = left <= 0
+        # A clone no Loop here runs in may be a container sharing the host name:
+        # its units cannot be asked, so its Claims are not called orphaned.
+        row["orphaned"] = (
+            claim["holder"].rsplit(":", 1)[0] == host
+            and (claim["clone"] is None or claim["clone"] in clones)
+            and not any(renews(heartbeat, claim, common) for heartbeat in heartbeats)
+            and not any(held_by(claim, host, number, slot)
+                        for repository, number, slot in running
+                        if claim["clone"] or repository == path))
+        what = "Claim on #%s held by %s" % (claim["issue"], claim["holder"])
+        gone = "that Slot is not running on this machine"
+        if row["expired"]:
+            attention.append((EXPIRED_CLAIM, "%s expired %s ago%s" % (
+                what, _span(-left), "; " + gone if row["orphaned"] else "")))
+        elif row["orphaned"]:
+            attention.append((ORPHANED_CLAIM, "%s is orphaned: %s" % (what, gone)))
+    return rows, attention
+
+
+def _running_work(number, slot, service, claims, issues, observations, stall_after):
+    """What a running Slot is doing, for its row, and its attention items.
+    *service* is the unit that runs its Tick, None when only the lock shows one:
+    an agent is found from its unit's main process, so it is then unknown."""
+    held = [claim["issue"] for claim in claims or []
+            if not claim["error"] and held_by(claim, observations["host"], number, slot)]
+    story = story_of(held, slot, issues)
+    processes = observations.get("processes") or {}
+    agent = agent_of(service, processes.get("list") or []) if service else None
+    agent_error = processes.get("error") if service else "no systemd unit runs this Tick"
+    attention = []
+    if agent:
+        agent["stalled"] = agent["running_seconds"] > stall_after
+        if agent["stalled"]:
+            attention.append((STALLED, "agent %s (pid %d) has run for %s, longer than %s" % (
+                agent["provider"], agent["pid"], _span(agent["running_seconds"]),
+                _span(stall_after))))
+    return {"story": story and {"number": story,
+                                "title": (issues.get(story) or {}).get("title")},
+            "worktree": slot.get("path"), "branch": slot.get("branch"),
+            "agent": agent, "agent_error": agent_error}, attention
+
+
 def _iso(when):
     return when.strftime("%Y-%m-%dT%H:%M:%SZ") if when else None
 
@@ -345,6 +552,8 @@ def _slot_row(service, timers, journal, now, monotonic, held):
         "journal": [line if len(line) <= JOURNAL_WIDTH else line[:JOURNAL_WIDTH] + "…"
                     for line in journal.get("lines", [])[-JOURNAL_LINES:]],
         "journal_error": journal.get("error"),
+        "story": None, "worktree": None, "branch": None,
+        "agent": None, "agent_error": None,
     }
     return row, attention
 
@@ -355,7 +564,9 @@ def _lock_row(slot):
     return {"slot": slot["slot"], "unit": None,
             "health": RUNNING if slot["running"] else IDLE,
             "last_start": None, "last_result": None, "timer": None, "next_fire": None,
-            "journal": [], "journal_error": None}
+            "journal": [], "journal_error": None,
+            "story": None, "worktree": None, "branch": None,
+            "agent": None, "agent_error": None}
 
 
 def _slot_order(row):
@@ -364,15 +575,71 @@ def _slot_order(row):
         else (1, 0, number, unit)
 
 
-def build_report(observations, now):
+def _entry(issue, **more):
+    return dict({"number": issue["number"], "title": issue["title"]}, **more)
+
+
+def _backlog(issues, open_issues, pulls):
+    """One repository's backlog and its next Tick's decision, and its
+    (kind, reason) attention items. *issues* is the read selection makes, and
+    alone decides the next Tick and whether the Loop is halted."""
+    stories = ralph_select.normalize(issues)
+    opened = sorted(ralph_select.normalize(open_issues), key=lambda s: s["number"])
+    work = [s for s in opened if not s["is_prd"] and not s["is_blocker"]]
+    managed = ralph_review.review_candidates(pulls)
+    halted_by = sorted((s for s in stories if not s["closed"]
+                        and ralph_select.breaker_tripped(s)), key=lambda s: s["number"])
+    halting = {s["number"] for s in halted_by}
+    fallback = ralph_fallback.find(open_issues)
+    action = ralph_select.select_next(stories)
+
+    attention = []
+    if halted_by:
+        attention.append((BREAKER_HALT, "the circuit breaker halted the Loop: %s blocked "
+                          "and needs-human" % ", ".join("#%d" % s["number"] for s in halted_by)))
+    if fallback:
+        attention.append((FALLBACK_ISSUE, "ticks run Last-Known-Good tooling: origin/main %s "
+                          "fails preflight (issue #%d)"
+                          % (ralph_fallback.failed_commit(fallback["body"])[:12],
+                             fallback["number"])))
+    return {
+        "counts": {state: sum(s["state"] == state for s in work)
+                   for state in ralph_story.STATES},
+        "in_review": [_entry(s, pull_requests=[
+            {"number": pr["number"], "url": pr["url"]} for pr in managed
+            if ralph_review_round.references_story(pr, s["number"])])
+            for s in work if s["state"] == "in-review"],
+        "needs_human": [_entry(s, state=s["state"]) for s in opened
+                        if s["needs_human"] and s["number"] not in halting],
+        "blockers": [_entry(s) for s in opened if s["is_blocker"]],
+        "halted_by": [_entry(s) for s in halted_by],
+        "fallback_issue": _entry(fallback) if fallback else None,
+        "next_tick": {"action": action.kind, "story": action.number,
+                      "title": action.story["title"] if action.story else None,
+                      "reason": action.reason or None},
+    }, attention
+
+
+def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
     """The `ralph-status/v1` report for what was observed. Pure.
 
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
-    UTC; `journals`, by unit; `repositories`, by path. Optional:
-    `lock_slots`, Slots with or without a unit, each its `repository`, `slot`
-    and whether its Tick lock is held (`running`); `paths`, repositories to
-    report even with no Slot; `systemd_error`, why systemd gave no units.
+    UTC; `journals`, by unit; `repositories`, by path, each with its `name`,
+    its `error`, its git directory (`common`), its `claims`
+    (`ralph_claim.all_claims`, None when unread), the `held_issues` its running
+    Slots hold, by number, and once its backlog is read its `issues` (selection's
+    read), `open_issues` and open `pulls` (gh JSON); `slots`, by unit, each
+    Slot's worktree `path`, `branch`, `branch_issue` and `clone`; `processes`, a
+    `list`, an `error` and the Claim `heartbeats`, each with the `issues` it
+    renews and its `slot`, `clone` and `common`, None when unknown;
+    `active`, the units seen running at any moment of the collection.
+    Optional: `lock_slots`, Slots with or without a unit, each its `repository`,
+    `slot`, whether its Tick lock is held (`running`) or was at a later moment of
+    the collection (`active`), and what `slots` says of a unit's; `paths`,
+    repositories to report even with no Slot; `systemd_error`, why systemd gave
+    no units.
+    An agent that has run longer than *stall_after* seconds is stalled.
     """
     timers = {}
     for timer in observations["timers"]:
@@ -404,21 +671,45 @@ def build_report(observations, now):
                               slot["running"] for slot in locks.get(path, [])
                               if slot["slot"] == slot_of(service)))
                 for service in grouped[path]]
+        claims, held_issues = read.get("claims"), read.get("held_issues") or {}
+        # Each running Slot, and its unit when that is what runs the Tick.
+        working = [(row, items, (observations.get("slots") or {}).get(service["Id"], {}),
+                    service if health_of(service) == RUNNING else None)
+                   for service, (row, items) in zip(grouped[path], rows)]
         # A Slot with a unit is that unit's row, never a second one.
         named = {row["slot"] for row, _ in rows}
-        rows += [(_lock_row(slot), []) for slot in locks.get(path, [])
-                 if slot["slot"] not in named]
+        for slot in locks.get(path, []):
+            if slot["slot"] not in named:
+                rows.append((_lock_row(slot), []))
+                working.append(rows[-1] + (slot, None))
+        for row, items, slot, service in working:
+            if row["health"] == RUNNING:
+                work, more = _running_work(row["slot"], slot, service, claims, held_issues,
+                                           observations, stall_after)
+                row.update(work)
+                items += more
         rows.sort(key=lambda item: _slot_order(item[0]))
         for row, items in rows:
             for kind, reason in items:
                 flag(kind, reason, row)
+        claim_rows, items = _claim_rows(claims or [], path, observations, now)
+        for kind, reason in items:
+            flag(kind, reason)
         if error:
             flag(UNREADABLE, "cannot read the repository: %s" % error)
+        backlog = None
+        if read.get("issues") is not None:
+            backlog, items = _backlog(read["issues"], read["open_issues"], read["pulls"])
+            for kind, reason in items:
+                flag(kind, reason)
         loops.append({"repository": path, "name": read.get("name"), "error": error,
-                      "slots": [row for row, _ in rows]})
-    return {"version": VERSION, "generated_at": _iso(now),
+                      "slots": [row for row, _ in rows],
+                      "claims": None if claims is None else claim_rows,
+                      "backlog": backlog})
+    return {"version": VERSION, "generated_at": _iso(now), "stall_after": stall_after,
             "host": observations["host"],
-            "systemd_error": observations.get("systemd_error"), "loops": loops, "attention": attention}
+            "systemd_error": observations.get("systemd_error"),
+            "loops": loops, "attention": attention}
 
 
 # --- the text view: reads the report and nothing else ----------------------
@@ -443,6 +734,71 @@ def _result(row):
     return "unknown" if row["last_start"] or not row["unit"] else "never run"
 
 
+def _backlog_lines(backlog):
+    def name(entry):
+        return "#%d %s" % (entry["number"], entry["title"])
+
+    tick = backlog["next_tick"]
+    decision = tick["action"]
+    if tick["story"] is not None:
+        decision += " #%d %s" % (tick["story"], tick["title"])
+    elif tick["reason"]:
+        decision += " (%s)" % tick["reason"]
+    out = ["  next tick: " + decision,
+           "  stories: " + ", ".join("%d %s" % (count, state)
+                                     for state, count in backlog["counts"].items())]
+    for title, lines in (
+            ("in review", ["%s: %s" % (name(entry), ", ".join(
+                pr["url"] for pr in entry["pull_requests"]) or "no open pull request")
+                for entry in backlog["in_review"]]),
+            ("halted by", [name(entry) for entry in backlog["halted_by"]]),
+            ("needs-human", ["%s (%s)" % (name(entry), entry["state"] or "no state")
+                             for entry in backlog["needs_human"]]),
+            ("blockers", [name(entry) for entry in backlog["blockers"]])):
+        if lines:
+            out.append("  %s:" % title)
+            out += ["    " + line for line in lines]
+    return out
+
+
+def _table(rows, indent="  "):
+    widths = [max(len(line[i]) for line in rows) for i in range(len(rows[0]))]
+    return [indent + "  ".join(cell.ljust(width) for cell, width
+                               in zip(line, widths)).rstrip() for line in rows]
+
+
+def _work_lines(row):
+    """What a running Slot is doing."""
+    story, agent = row["story"], row["agent"]
+    out = ["  slot %s%s is working on %s" % (
+        row["slot"], " (%s)" % row["unit"] if row["unit"] else "", "#%s %s" % (
+            story["number"], story["title"] or "(title unknown)") if story
+        else "no known Story")]
+    out.append("    worktree: %s" % (row["worktree"] or "unknown"))
+    out.append("    branch:   %s" % (row["branch"] or "none checked out"))
+    if agent:
+        out.append("    agent:    %s, pid %d, running %s%s" % (
+            agent["provider"], agent["pid"], _span(agent["running_seconds"]),
+            " (stalled)" if agent["stalled"] else ""))
+    else:
+        out.append("    agent:    " + ("unknown: %s" % row["agent_error"]
+                                       if row["agent_error"] else "none running"))
+    return out
+
+
+def _claim_lines(claims):
+    if not claims:
+        return ["  Claims on origin: " + ("unknown" if claims is None else "none")]
+    rows = [("ISSUE", "HOLDER", "EXPIRES", "")]
+    for claim in claims:
+        notes = [word for word in ("expired", "orphaned") if claim[word]]
+        if claim["error"]:
+            notes = ["unreadable: %s" % claim["error"]]
+        rows.append(("#%s" % claim["issue"], claim["holder"] or "?",
+                     _local(claim["expiry"]), ", ".join(notes)))
+    return ["  Claims on origin:"] + _table(rows, "    ")
+
+
 def render_text(report):
     out = ["Ralph Loops on %s, %s" % (report["host"], _local(report["generated_at"])), ""]
     if report["attention"]:
@@ -465,23 +821,26 @@ def render_text(report):
         out += ["", title]
         if loop["error"]:
             out.append("  error: %s" % loop["error"])
-        if not loop["slots"]:
-            if not loop["error"]:
-                out.append("  no Slot yet: no Tick has run here")
-            continue
-        table = [("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")]
-        table += [(row["slot"], row["unit"] or "-", row["health"], _local(row["last_start"]),
-                   _result(row), _local(row["next_fire"])) for row in loop["slots"]]
-        widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
-        out += ["  " + "  ".join(cell.ljust(width) for cell, width
-                                 in zip(line, widths)).rstrip() for line in table]
+        if loop["slots"]:
+            table = [("SLOT", "UNIT", "HEALTH", "LAST START", "RESULT", "NEXT FIRE")]
+            table += [(row["slot"], row["unit"] or "-", row["health"],
+                       _local(row["last_start"]), _result(row), _local(row["next_fire"]))
+                      for row in loop["slots"]]
+            out += _table(table)
+        elif not loop["error"]:
+            out.append("  no Slot yet: no Tick has run here")
         for row in loop["slots"]:
+            if row["health"] == RUNNING:
+                out += _work_lines(row)
             if row["journal"]:
                 out.append("  journal of %s, last invocation:" % row["unit"])
                 out += ["    | " + line for line in row["journal"]]
             if row["journal_error"]:
                 out.append("  cannot read the journal of %s: %s"
                            % (row["unit"], row["journal_error"]))
+        out += _claim_lines(loop["claims"])
+        if loop["backlog"]:
+            out += _backlog_lines(loop["backlog"])
     return "\n".join(_clean(line) for line in out) + "\n"
 
 
@@ -567,20 +926,166 @@ def _read_journal(service):
     return {"lines": (out or "").splitlines(), "error": error}
 
 
-def _read_repository(path):
-    """The repository's GitHub name, or why the Loop's backlog is out of reach."""
-    if not os.path.isdir(path):
-        return {"name": None, "error": "%s does not exist" % path}
-    _, error = _run(["git", "rev-parse", "--git-dir"], cwd=path)
-    if error:
-        return {"name": None, "error": error}
-    out, error = _run(["gh", "repo", "view", "--json", "nameWithOwner"], cwd=path)
-    if error:
-        return {"name": None, "error": error}
+def _read_processes():
+    """Every process on this machine: its id, parent, seconds running, command."""
+    out, error = _run(["ps", "-ww", "-eo", "pid=,ppid=,etimes=,args="])
+    found = []
+    for line in (out or "").splitlines():
+        words = line.split(None, 3)
+        if len(words) == 4 and all(re.fullmatch("[0-9]+", word) for word in words[:3]):
+            found.append(dict(zip(("pid", "ppid", "elapsed"), map(int, words)),
+                              args=words[3]))
+    # Identified at once: a heartbeat ends with its unit of work.
+    return {"list": found, "error": error, "heartbeats": _read_heartbeats(found)}
+
+
+def _read_heartbeats(processes):
+    """The Claim heartbeats among *processes*: the issues each renews, and for
+    which Slot of which clone. Its command line does not say the latter; its
+    working directory (the Slot) and environment do. One that ended meanwhile, or
+    belongs to another user, stays unidentified."""
+    found = []
+    for process in processes:
+        issues = heartbeat_issues(process["args"])
+        if not issues:
+            continue
+        beat = {"issues": issues, "slot": None, "clone": None, "common": None}
+        found.append(beat)
+        try:
+            cwd = os.readlink("/proc/%d/cwd" % process["pid"])
+            with open("/proc/%d/environ" % process["pid"], "rb") as fh:
+                env = dict(item.split("=", 1) for item in
+                           os.fsdecode(fh.read()).split("\0") if "=" in item)
+        except OSError:
+            continue
+        beat["slot"] = ralph_slot.slot_number(env)
+        beat["common"], _ = _common_dir(cwd)
+        lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or beat["common"]
+        beat["clone"] = lock_dir and ralph_slot.read_clone_id(os.path.join(cwd, lock_dir))
+    return found
+
+
+def _common_dir(path):
+    """(the git directory shared by a clone's worktrees, None), or (None, why)."""
+    out, error = _run(["git", "rev-parse", "--git-common-dir"], cwd=path)
+    return (None, error) if error else (
+        os.path.realpath(os.path.join(path, out.rstrip("\n"))), None)
+
+
+def _quiet_fetch():
+    """Environment that keeps a git fetch to the objects it was asked for: no
+    maintenance, no commit graph, no submodules, no pruning. Added after what
+    the caller already configures this way."""
     try:
-        return {"name": json.loads(out)["nameWithOwner"], "error": None}
-    except (ValueError, KeyError, TypeError):
-        return {"name": None, "error": "gh gave no repository name"}
+        count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        count = 0
+    env = {}
+    for key in ("maintenance.auto", "gc.auto", "fetch.writeCommitGraph",
+                "fetch.recurseSubmodules", "fetch.prune"):
+        env["GIT_CONFIG_KEY_%d" % count] = key
+        env["GIT_CONFIG_VALUE_%d" % count] = "0" if key == "gc.auto" else "false"
+        count += 1
+    return dict(env, GIT_CONFIG_COUNT=str(count))
+
+
+def _read_claims(path):
+    """(every Claim on origin, None), or (None, why they cannot be read). Run as
+    a command so that `_run`'s clean environment and time limit hold for it."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ralph_claim.py")
+    out, error = _run([sys.executable, script, "leases"], cwd=path, **_quiet_fetch())
+    return (None, error) if error else (json.loads(out), None)
+
+
+def _read_backlog(path):
+    """(the issue and pull request listings, None), or ({}, why): a backlog read
+    in part is no backlog."""
+    listings = {}
+    for key, command in (("issues", ralph_select.SCAN), ("open_issues", OPEN_ISSUES),
+                         ("pulls", PULL_REQUESTS)):
+        out, error = _run(command, cwd=path)
+        if error:
+            return {}, error
+        try:
+            listings[key] = json.loads(out or "[]")
+        except ValueError:
+            return {}, "%s gave no JSON" % " ".join(command[:3])
+    return listings, None
+
+
+def _read_repository(path, error=None):
+    """What git and GitHub say of the repository: its name, git directory,
+    worktrees, Claims and backlog, and why any of it is out of reach. With an
+    *error* already known, nothing is asked."""
+    found = {"name": None, "claims": None, "common": None, "worktrees": [], "error": None}
+    if error:
+        return dict(found, error=error)
+    if not os.path.isdir(path):
+        return dict(found, error="%s does not exist" % path)
+    found["common"], error = _common_dir(path)
+    if error:
+        return dict(found, error=error)
+    out, error = _run(["git", "worktree", "list", "--porcelain"], cwd=path)
+    for line in (out or "").splitlines():
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            found["worktrees"].append({"path": value, "branch": None})
+        elif key == "branch":
+            found["worktrees"][-1]["branch"] = value.replace("refs/heads/", "", 1)
+    errors = [error]
+    out, error = _run(["gh", "repo", "view", "--json", "nameWithOwner"], cwd=path)
+    errors.append(error)
+    if not error:
+        try:
+            found["name"] = json.loads(out)["nameWithOwner"]
+        except (ValueError, KeyError, TypeError):
+            errors.append("gh gave no repository name")
+    if found["name"]:
+        listings, error = _read_backlog(path)
+        found.update(listings)
+        errors.append(error)
+    found["claims"], error = _read_claims(path)
+    errors.append(error)
+    return dict(found, error="; ".join(filter(None, errors)) or None)
+
+
+def _read_slot(main, number, env, repository):
+    """The clone of Slot *number* of the repository at *main* and, once
+    provisioned, its worktree and branch. *env*: what its Tick runs with."""
+    worktrees = repository["worktrees"]
+    lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or repository["common"]
+    slot = {"path": None, "branch": None, "branch_issue": None,
+            "clone": lock_dir and ralph_slot.read_clone_id(lock_dir)}
+    if not worktrees:
+        return slot
+    path = os.path.join(main, env.get(ralph_slot.SLOT_DIR_ENV)
+                        or ralph_slot.slot_dir(worktrees[0]["path"], number))
+    for tree in worktrees[1:]:
+        if os.path.realpath(tree["path"]) == os.path.realpath(path):
+            slot.update(tree)
+            slot["branch_issue"] = branch_issue(tree["branch"], _branch_pattern(tree["path"]))
+    return slot
+
+
+def _branch_pattern(worktree):
+    try:
+        config = ralph_config.load_and_validate(os.path.join(worktree, ".ralph.yml"))
+        if config.ok:
+            return config.config["branching"]["branch_pattern"]
+    except (OSError, ValueError):
+        pass
+    return ralph_iterate.DEFAULT_BRANCH_PATTERN
+
+
+def _read_issue(wanted):
+    path, number = wanted
+    out, _ = _run(["gh", "issue", "view", str(number), "--json",
+                   "number,title,labels,body,state"], cwd=path)
+    try:
+        issue = json.loads(out or "")
+    except ValueError:
+        return None
+    return issue if isinstance(issue, dict) else None
 
 
 def _read_units():
@@ -648,7 +1153,7 @@ def _held_locks():
 def _is_held(lock, held):
     try:
         found = os.stat(lock)
-    except OSError:
+    except (OSError, TypeError):  # no such file, or no lock is known
         return False
     return (found.st_dev, found.st_ino) in held
 
@@ -681,7 +1186,8 @@ def _given(paths, held):
             error = "%s has no .ralph.yml, so it is not a Target Repository" % repository
         if repository not in errors:
             errors[repository] = error
-            slots += [{"repository": repository, "slot": number, "running": running}
+            slots += [{"repository": repository, "slot": number, "running": running,
+                       "lock": ralph_slot.lock_file(place["common"], number), "env": {}}
                       for number, running in found.items()]
     return errors, slots
 
@@ -693,23 +1199,26 @@ def _scheduled(launches, held):
     for cwd, env in launches:
         place = _locate(cwd)
         number = env.get(ralph_slot.SLOT_ENV) or ralph_slot.DEFAULT_SLOT
-        lock_dir = env.get(ralph_slot.LOCK_DIR_ENV) or place.get("common")
-        running = bool(lock_dir) and _is_held(
-            os.path.join(cwd, ralph_slot.lock_file(lock_dir, number)), held)
+        own = {key: os.path.join(cwd, env[key]) for key
+               in (ralph_slot.LOCK_DIR_ENV, ralph_slot.SLOT_DIR_ENV) if env.get(key)}
+        lock_dir = own.get(ralph_slot.LOCK_DIR_ENV) or place.get("common")
+        lock = lock_dir and ralph_slot.lock_file(lock_dir, number)
         found.append({"repository": place["repository"], "slot": number,
-                      "running": running})
+                      "running": _is_held(lock, held), "lock": lock, "env": own})
     return found
 
 
 def _one_each(slots):
-    """One per repository and Slot, running if any source saw its lock held:
-    only the entry that sets RALPH_LOCK_DIR knows where that lock is."""
+    """One per repository and Slot: the source that saw its lock held, else the
+    one that sets directories of its own. Only the entry that sets RALPH_LOCK_DIR
+    knows where that lock is."""
     found = {}
     for slot in slots:
         key = slot["repository"], slot["slot"]
-        found[key] = found.get(key, False) or slot["running"]
-    return [{"repository": repository, "slot": number, "running": running}
-            for (repository, number), running in found.items()]
+        if key not in found or (slot["running"], len(slot["env"])) \
+                > (found[key]["running"], len(found[key]["env"])):
+            found[key] = slot
+    return list(found.values())
 
 
 def collect(given=()):
@@ -736,36 +1245,89 @@ def collect(given=()):
         lock_slots = found + [slot for slot in lock_slots if slot["repository"] in errors]
     lock_slots = _one_each(lock_slots)
     failed = [unit for unit in ticks if health_of(unit) == FAILED]
+    running = [unit for unit in ticks if health_of(unit) == RUNNING]
+    host = socket.gethostname()
     paths = sorted(({repository_of(unit) for unit in ticks} - {None})
                    | {slot["repository"] for slot in lock_slots} | set(errors))
     with ThreadPoolExecutor(max_workers=8) as pool:
         journals = pool.map(_read_journal, failed)
-        repositories = pool.map(
-            lambda path: {"name": None, "error": errors[path]} if errors.get(path)
-            else _read_repository(path), paths)
+        processes = pool.submit(_read_processes)
+        repositories = dict(zip(paths, pool.map(
+            lambda path: _read_repository(path, errors.get(path)), paths)))
+        slots = {unit["Id"]: _read_slot(repository_of(unit), slot_of(unit),
+                                        environment_of(unit), repositories[repository_of(unit)])
+                 for unit in ticks if repository_of(unit)}
+        for slot in lock_slots:
+            slot.update(_read_slot(slot["repository"], slot["slot"], slot.pop("env"),
+                                   repositories[slot["repository"]]))
+        wanted = set()
+        for path, number, slot in [
+                (repository_of(unit), slot_of(unit), slots[unit["Id"]])
+                for unit in running if repository_of(unit)] + [
+                (slot["repository"], slot["slot"], slot)
+                for slot in lock_slots if slot["running"]]:
+            wanted |= {(path, claim["issue"]) for claim in repositories[path]["claims"] or []
+                       if held_by(claim, host, number, slot)}
+            wanted |= {(path, slot["branch_issue"])} if slot["branch_issue"] else set()
+        wanted = sorted(wanted)
+        for (path, number), issue in zip(wanted, pool.map(_read_issue, wanted)):
+            repositories[path].setdefault("held_issues", {})[number] = issue
+        # A Tick may have started, and claimed, since systemd and the locks were
+        # first read. Its Claim is not an orphan.
+        again = _show({unit["Id"] for unit in ticks}, SERVICE_PROPERTIES)
+        held = _held_locks()
+        for slot in lock_slots:
+            slot["active"] = _is_held(slot.pop("lock"), held)
         return {
-            "host": socket.gethostname(), "monotonic": time.monotonic(),
+            "host": host, "monotonic": time.monotonic(),
             "services": ticks, "timers": timers,
             "journals": dict(zip([unit["Id"] for unit in failed], journals)),
-            "repositories": dict(zip(paths, repositories)),
+            "repositories": repositories, "slots": slots,
+            "processes": processes.result(),
+            "active": sorted({unit["Id"] for unit in running + again
+                              if health_of(unit) == RUNNING}),
             "paths": list(errors), "lock_slots": lock_slots,
             "systemd_error": systemd_error,
         }
 
 
+USAGE = "usage: ralph --status [--json] [--stall-after DURATION] [PATH...]\n"
+
+
+def _options(argv):
+    """(as JSON, stall threshold in seconds, paths), or None on bad usage."""
+    argv, as_json, stall_after, paths = list(argv), False, DEFAULT_STALL_AFTER, []
+    while argv:
+        word = argv.pop(0)
+        option, equals, value = word.partition("=")
+        if option == "--json" and not equals:
+            as_json = True
+        elif option == "--stall-after" and (equals or argv):
+            stall_after = parse_duration(value if equals else argv.pop(0))
+            if stall_after is None:
+                sys.stderr.write("--stall-after: expected a duration such as 4h, 90m or 1h30m\n")
+                return None
+        # An empty path is an unset variable, not the current directory.
+        elif not word or word.startswith("-"):
+            return None
+        else:
+            paths.append(word)
+    return as_json, stall_after, paths
+
+
 def main(argv):
-    paths = [arg for arg in argv if arg != "--json"]
-    # An empty path is an unset variable, not the current directory.
-    if any(not path or path.startswith("-") for path in paths):
-        sys.stderr.write("usage: ralph --status [--json] [PATH...]\n")
+    options = _options(argv)
+    if options is None:
+        sys.stderr.write(USAGE)
         return 2
+    as_json, stall_after, paths = options
     try:
         observations = collect(paths)
     except Unavailable as exc:
         sys.stderr.write("ralph --status: %s\n" % exc)
         return 2
-    report = build_report(observations, datetime.now(timezone.utc))
-    if "--json" in argv:
+    report = build_report(observations, datetime.now(timezone.utc), stall_after)
+    if as_json:
         print(json.dumps(report, indent=2))
     else:
         sys.stdout.write(render_text(report))
