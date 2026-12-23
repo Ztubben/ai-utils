@@ -220,6 +220,13 @@ class HandBuiltWorld(unittest.TestCase):
         self.assertEqual(violation.invariant, 'claim-held-for-mutation')
         self.assertIn('Slot intruder', violation.detail)
 
+    def test_two_bench_agents_at_the_same_time(self):
+        self.log(phase="bench", role="bench", slot="1", started=10, ended=20)
+        self.log(phase="bench", role="bench", slot="2", started=20, ended=30)
+        self.assertNotIn("one-bench-agent", self.red())
+        self.log(phase="bench", role="bench", slot="2", started=15, ended=18)
+        self.assertIn("one-bench-agent", self.red())
+
     def test_a_story_still_open_when_the_budget_ends(self):
         self.edit_state(lambda s: s["issues"]["1"]["labels"].append("state:in-review"))
         self.assertEqual(self.red(final=True), ["terminal-within-budget"])

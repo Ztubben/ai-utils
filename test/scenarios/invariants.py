@@ -24,6 +24,8 @@ the bare remote, so every new scenario gets every invariant for free.
                             ones (`contracts.py`)
   claim-held-for-mutation  every Slot write has its unexpired issue Claim,
                             except the token ledger, which is telemetry
+  one-bench-agent           no two Bench Agents run at the same time: a project
+                            has one bench
   terminal-within-budget    by the scenario's last Tick every Story is Passing
                             (closed), state:blocked, needs-human or
                             state:awaiting-bench
@@ -292,6 +294,19 @@ def claim_held_for_mutation(obs):
     return found
 
 
+def one_bench_agent(obs):
+    """A project has one bench (#188). A run is logged with the times it started
+    and ended, so an overlap shows once the later of the two has ended."""
+    runs = sorted((c for c in obs.agent_calls(phase="bench") if "started" in c),
+                  key=lambda c: c["started"])
+    return [Violation(
+        "one-bench-agent",
+        "Slot %s ran a Bench Agent for #%s while Slot %s ran one for #%s"
+        % (b.get("slot"), b["story"], a.get("slot"), a["story"]), [a, b])
+            for i, a in enumerate(runs) for b in runs[i + 1:]
+            if b["started"] < a["ended"]]
+
+
 def terminal_within_budget(obs):
     if not obs.final:
         return []
@@ -315,6 +330,7 @@ INVARIANTS = [
     ("prompt-contract", prompt_contract),
     ("terminal-within-budget", terminal_within_budget),
     ("claim-held-for-mutation", claim_held_for_mutation),
+    ("one-bench-agent", one_bench_agent),
 ]
 
 

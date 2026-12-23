@@ -189,7 +189,9 @@ def breaker_tripped(story):
 def select_next(stories, claimed=(), bench=False):
     """Pure selection over a normalized story list. Returns an Action.
 
-    *bench* is whether the project lets a Bench Agent verify HIL stories.
+    *bench* is whether the project lets a Bench Agent verify HIL stories. It
+    still returns no bench action while *claimed* holds `BENCH`: another Slot
+    has the project's Bench Claim (#188).
     """
     open_stories = [s for s in stories if not s.get("closed")]
 
@@ -214,7 +216,7 @@ def select_next(stories, claimed=(), bench=False):
     if active:
         return Action(RESUME, sorted(active, key=_order_key)[0])
 
-    if bench:
+    if bench and BENCH not in claimed:
         awaiting = [s for s in open_stories
                     if s["state"] == "awaiting-bench" and s["type"] == "hil"
                     and not s["is_blocker"]]
@@ -293,7 +295,8 @@ def main(argv):
         argv = list(argv)
         index = argv.index("--claimed-issues")
         try:
-            claimed = {int(n) for n in argv[index + 1].replace(",", " ").split()}
+            claimed = {n if n == BENCH else int(n)
+                       for n in argv[index + 1].replace(",", " ").split()}
         except (IndexError, ValueError):
             sys.stderr.write("ralph: --claimed-issues requires issue numbers\n")
             return 2

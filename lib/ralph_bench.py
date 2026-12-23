@@ -421,6 +421,13 @@ def bench_story(story, config, root):
     # A bench run can outlast a lease, so the Claim is asked for again before
     # anything is written (#139).
     ralph_claim.fence_mutation(number, root)
+    try:
+        ralph_claim.fence_bench(root)
+    except ralph_claim.ClaimLost as exc:
+        # Another Slot may have driven the bench during this run, so what the
+        # agent observed proves nothing (#188).
+        return _refuse(["%s; no verdict was recorded; a later Tick runs it again" % exc],
+                       ralph_agent.EXIT_INFRASTRUCTURE_FAILURE)
     model = outcome.model or "%s default" % outcome.provider
     if not _execute([["gh", "issue", "comment", str(number), "--body",
                       report_comment(validation.report, model)]], root,

@@ -1,0 +1,48 @@
+F
+======================================================================
+FAIL: test_two_slots_one_bench (test_scenarios.Scenarios)
+Two Slots, two HIL Stories of different Features, one bench: while Slot 1's Bench Agent runs, Slot 2 implements the second HIL Story, leaves the bench alone and completes the AFK Story; Slot 1 then ve
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/carl/code/ai-utils.ralph-slot-3/test/scenarios/test_scenarios.py", line 26, in test
+    result = harness.run_scenario(json.loads(json.dumps(spec)))
+  File "/home/carl/code/ai-utils.ralph-slot-3/test/scenarios/harness.py", line 615, in run_scenario
+    raise ScenarioFailure(invariants.report(tick_no, violations,
+harness.ScenarioFailure: tick 3: invariant one-bench-agent violated: Slot 2 ran a Bench Agent for #2 while Slot 1 ran one for #1
+  record: {"argv": ["exec", "--dangerously-bypass-approvals-and-sandbox", "--json", "--model", "codex-scenario", "-"], "ended": 1798019370.699726, "head": "52d0ec4edde09175adcf0447763375d45e352a51", "
+  record: {"argv": ["--dangerously-skip-permissions", "--print", "--output-format", "json", "--model", "claude-scenario"], "ended": 1798019365.9655335, "head": "42ca5c392f87fe78505c0ef8fe047e200536b1b
+last calls:
+  gh[Slot 2] api --method PATCH repos/{owner}/{repo}/issues/comments/1011 -f body=## Token ledger — #3
+
+Provider-reported usage, one r... -> 0
+  gh[Slot 2] pr list --state open --json number,body -> 0
+  gh[Slot 2] pr view 23 --json number,url,body,state,baseRefOid,baseRefName,headRefOid,h... -> 0
+  gh[Slot 2] api repos/{owner}/{repo}/pulls/23/comments -> 0
+  gh[Slot 2] issue view 3 --json comments -> 0
+  gh[Slot 2] issue view 3 --json comments -> 0
+  gh[Slot 2] pr merge 23 --squash -> 0
+  gh[Slot 2] issue close 3 --comment Model review satisfied (review check) and CI green at f3b... -> 0
+  git[Slot 2] push -> 0
+  git[Slot 2] push -> 0
+  gh[Slot 2] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 2] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 2] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 2] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  codex[bench/cooperative] #1 -> 0
+  gh[Slot 1] issue view 1 --json comments -> 0
+  gh[Slot 1] api --method PATCH repos/{owner}/{repo}/issues/comments/1001 -f body=## Token ledger — #1
+
+Provider-reported usage, one r... -> 0
+  gh[Slot 1] issue comment 1 --body <!-- ralph-bench-report:v1 anchor=52d0ec4edde09175adcf044... -> 0
+  gh[Slot 1] issue close 1 --comment Bench-verified by a Bench Agent (model `codex-scenario`) ... -> 0
+  git[Slot 1] push -> 0
+  git[Slot 1] push -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+  gh[Slot 1] issue list --state all --limit 1000 --json number,title,labels,body,state -> 0
+
+----------------------------------------------------------------------
+Ran 1 test in 17.990s
+
+FAILED (failures=1)
