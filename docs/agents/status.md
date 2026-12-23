@@ -6,12 +6,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
 
 - **Shape** (#197). `collect()` asks systemd, the journal, git and `gh`;
   `build_report(observations, now)` is pure and returns the `ralph-status/v1` document;
-  `render_text(report)` reads only that document. `--json` prints it. Put a new rule in
+  `render_text(report)` and `render_html(report)` read only that document. `--json` prints it. Put a new rule in
   `build_report`, a new question in `collect`, and never collect in a renderer. The document
   is the contract: times are ISO 8601 in UTC, and only the text view converts to local time.
 - **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd or the
-  crontab could not be asked (never a clean report), 1 is left to a crash. With PATHs a missing
-  systemd is only noted (`systemd_error`): Loops run by cron or by hand are what they are for.
+  crontab could not be asked (never a clean report) or the `--html` file not written, 1 is left to
+  a crash. With PATHs a missing systemd is only noted (`systemd_error`): Loops run by cron or by hand
+  are what they are for.
 - **Strictly read-only.** No Tick lock, ref write, push or GitHub write, so it is safe while Ticks run
   and is not in `RALPH_FENCED`. Do not call `ralph_slot.clone_id` here: it creates a file; `read_clone_id` does not.
   `test_the_command_changes_nothing` compares both repositories and their origins before and
@@ -71,6 +72,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   picks the Story, and before a branch is checked out the one that is not the other's parent.
   The agent is the process *nearest* the unit's `MainPID` that runs a provider's CLI, since an agent's
   own children may run one too. A provider binary set in the unit's `Environment=` is honoured.
+- **HTML view** (#201). Wording shared with the text view (`_slot_name`, `_slot_cells`, `_work_facts`, `_claim_cells`,
+  `_decision`, `_backlog_groups`) sits above both renderers; change it there. Every text reaches the
+  page through `_element` or `_escape`; never format one into markup. The page names no outside URL, so
+  a pull request is `PR #N`, not a link, and a Content-Security-Policy lets it load nothing.
+  `--html FILE` is the only thing the command writes, and it is written where the caller says.
 - **Outside systemd** (#200). `collect(given)` adds `lock_slots`: Slots and whether their Tick lock
   is held: the Slots that units and crontab entries name and, for given PATHs, also the
   `<repo>.ralph-slot-N` worktrees and any Slot whose lock is held. PATHs read the crontab too, because
