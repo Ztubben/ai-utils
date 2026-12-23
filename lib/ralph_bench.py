@@ -2,9 +2,9 @@
 
 `ralph --bench-story` runs one Bench Agent for a Story at `state:awaiting-bench`,
 detached at the Story's bench anchor, and acts on its `ralph-bench/v1` Bench
-Report. A `pass` closes the Story as Passing. Any other valid verdict parks it
-on `needs-human` with the report posted (#186 gives those their own outcomes).
-A missing or invalid report is an infrastructure failure: nothing is written,
+Report. A `pass` closes the Story as Passing. A `fail` sends it back to
+`state:ready` with a bench-fail comment, for rework. A `needs-human` parks it on
+`needs-human`, naming only the steps that need a person. A missing or invalid report is an infrastructure failure: nothing is written,
 and a later Tick tries again.
 
 The report is posted before it is acted on, so a run whose outcome could not be
@@ -40,11 +40,17 @@ REPORT_MARKER_TEMPLATE = "<!-- ralph-bench-report:v1 anchor=%s -->"
 _REPORT = re.compile(r"\A<!-- ralph-bench-report:v1 anchor=([0-9a-f]{40}) -->"
                      r".*\n```json\n(.*?)\n```\s*</details>\s*\Z", re.S)
 _ANCHOR = re.compile(r"\ABench anchor: ([0-9a-f]{40})\b")
+# The bench-fail comment (#186): it starts rework, and shows that the failing
+# report it follows has been acted on.
+BENCH_FAIL_MARKER_TEMPLATE = "<!-- ralph-bench-fail:v1 anchor=%s -->"
+BENCH_FAIL_PREFIX = "<!-- ralph-bench-fail:v1"
 _PULL_REF = re.compile(r"\brefs/pull/(\d+)/head\b")
 
 # The report is posted as one issue comment, which GitHub caps at 65536
 # characters, and it is shown there twice: readable, and as the record.
 MAX_REPORT_BYTES = 25000
+
+MAX_STEP_TITLE = 200    # of a step's own text, where a comment names the step
 
 # Who may have written an anchor or a report Ralph acts on. Both decide what
 # runs on real hardware, and anyone may comment on a public issue.
@@ -78,13 +84,14 @@ def bench_anchor(comments):
 
 
 def latest_report(comments, anchor, steps):
-    """The latest valid Bench Report recorded for *anchor*, or None.
+    """(report, trusted comments after it): the latest valid Bench Report
+    recorded for *anchor*, or (None, []).
 
     A record is held to the contract again, as strictly as the agent's own
     output: a comment can be edited, and so can the procedure it reported on.
     """
-    found = None
-    for body in _trusted_bodies(comments):
+    found, bodies = (None, []), list(_trusted_bodies(comments))
+    for index, body in enumerate(bodies):
         match = _REPORT.match(body)
         if match and match.group(1) == anchor:
             try:
@@ -94,8 +101,19 @@ def latest_report(comments, anchor, steps):
             model = record.pop("model", None) if isinstance(record, dict) else None
             if (isinstance(model, str) and model.strip()
                     and validate_report(record, anchor, steps).ok):
-                found = dict(record, model=model)
+                found = dict(record, model=model), bodies[index + 1:]
     return found
+
+
+def acted_on(later):
+    """Whether a recorded `fail` or `needs-human` report already had its outcome,
+    given the trusted comments after it.
+
+    One that did not is completed from the record. One that did is history: the
+    Story is awaiting the bench again because a person put it back.
+    """
+    return any(body.startswith((BENCH_FAIL_PREFIX, ralph_failure.PARKED_MARKER))
+               for body in later)
 
 
 def _unfenced(lines):
@@ -130,21 +148,26 @@ def procedure(body):
     return "\n".join(kept).strip("\n")
 
 
-def step_count(text):
-    """How many steps a procedure has: its top-level list items, numbered or
-    bulleted. An item indented to the text of the one above it is a detail of it.
+def step_titles(text):
+    """The first line of each step of a procedure: its top-level list items,
+    numbered or bulleted. An item indented to the text of the one above it is a
+    detail of it.
     """
-    count, content = 0, None        # content: the column the last step's text is in
+    titles, content = [], None        # content: the column the last step's text is in
     for line, plain in _unfenced(text.splitlines()):
         if not plain or not line.strip():
             continue
         item = re.match(r"( {0,3})(?:\d+[.)]|[-*+])\s+(?=\S)", line)
         if item and (content is None or len(item.group(1)) < content):
-            count += 1
+            titles.append(line[item.end():].strip())
             content = item.end()
         elif not line.startswith(" "):
             content = None          # a heading or paragraph ends the list
-    return count
+    return titles
+
+
+def step_count(text):
+    return len(step_titles(text))
 
 
 def validate_report(payload, anchor, steps):
@@ -191,8 +214,25 @@ def validate_report(payload, anchor, steps):
     return Validation(True, [], payload)
 
 
-def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
-    """What one Bench Agent is told: the shipped prompt and this Story's bench."""
+def _earlier_report(report, later):
+    """The prompt's account of an earlier report and what people said since."""
+    # As JSON the evidence, which is raw output, cannot end its fence.
+    lines = ["", "## Earlier Bench Report", "", "```json",
+             json.dumps(report, indent=2, sort_keys=True), "```",
+             "", "## Comments since that report", ""]
+    said = [body for body in later
+            if not body.lstrip().startswith(ralph_failure.RALPH_COMMENT_PREFIX)]
+    for body in said:
+        lines += ["> " + line for line in body.splitlines()] + [""]
+    return lines + ([] if said else ["None.", ""])
+
+
+def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT,
+                 earlier=None, later=()):
+    """What one Bench Agent is told: the shipped prompt, this Story's bench and,
+    on a repeated run at the same anchor, the *earlier* report and what trusted
+    people wrote *later*.
+    """
     with open(prompt_path) as fh:
         template = fh.read().rstrip()
     text = procedure(story.get("body"))
@@ -203,7 +243,15 @@ def bench_prompt(story, anchor, instructions=None, prompt_path=BENCH_PROMPT):
         "Procedure steps: %d" % step_count(text),
         "", "## Bench Instructions", "",
         (instructions or "").strip("\n") or "The project configured no bench instructions.",
-        "", "## Bench Test Procedure", "", text, ""])
+        "", "## Bench Test Procedure", "", text, ""]
+        + (_earlier_report(earlier, later) if earlier else []))
+
+
+def _quoted(title, text):
+    """*text* under a bold title, in a code fence it cannot close."""
+    longest = max(map(len, re.findall(r"`+", text)), default=0)
+    fence = "`" * max(4, longest + 1)
+    return ["", "**%s**" % title, "", fence + "text", text, fence]
 
 
 def report_comment(report, model):
@@ -218,12 +266,44 @@ def report_comment(report, model):
     for title, text in [("Summary", report["summary"])] + [
             ("Step %d: %s" % (e["step"], e["result"]), e["evidence"])
             for e in report["steps"]]:
-        longest = max(map(len, re.findall(r"`+", text)), default=0)
-        fence = "`" * max(4, longest + 1)
-        lines += ["", "**%s**" % title, "", fence + "text", text, fence]
+        lines += _quoted(title, text)
     record = json.dumps(dict(report, model=model), indent=2, sort_keys=True)
     return "\n".join(lines + ["", "<details><summary>Record</summary>", "",
                               "```json", record, "```", "", "</details>"])
+
+
+def steps_with(report, result, story):
+    """Markdown naming each step of *report* with *result*, and its evidence."""
+    titles = step_titles(procedure(story.get("body")))
+    lines = []
+    for entry in report["steps"]:
+        if entry["result"] == result:
+            title = titles[entry["step"] - 1]
+            if len(title) > MAX_STEP_TITLE:
+                title = title[:MAX_STEP_TITLE] + "..."
+            lines += _quoted("Step %d" % entry["step"],
+                             "%s\n\n%s" % (title, entry["evidence"]))
+    return "\n".join(lines).strip("\n")
+
+
+def bench_fail_plan(story, report):
+    """The commands that send a bench-failed Story back for rework.
+
+    The comment goes first: a Story back at `state:ready` without the reason
+    would be implemented again blind.
+    """
+    number = str(story["number"])
+    body = "\n".join([
+        BENCH_FAIL_MARKER_TEMPLATE % report["anchor"], "",
+        "## Bench failed", "",
+        "A Bench Agent (model `%s`) ran the Bench Test Procedure at the bench anchor "
+        "%s and observed a failure. The Story goes back to `state:ready` for rework. "
+        "The failed steps:" % (report["model"], report["anchor"]), "",
+        steps_with(report, "failed", story), "",
+        "The full Bench Report is above."])
+    return [["gh", "issue", "comment", number, "--body", body],
+            ["gh", "issue", "edit", number, "--add-label", "state:ready",
+             "--remove-label", "state:awaiting-bench"]]
 
 
 def close_command(number, report, note=""):
@@ -317,11 +397,20 @@ def _orphan_merge(story, comments, report, config, root):
 def finish(story, comments, report, config, root):
     """Act on a recorded Bench Report; return an exit code."""
     number = story["number"]
-    if report["verdict"] != "pass":
-        open_steps = [str(e["step"]) for e in report["steps"] if e["result"] != "passed"]
-        return _park(story, "The Bench Agent reported `%s` at %s: see step(s) %s in its "
-                     "Bench Report above." % (report["verdict"], report["anchor"],
-                                              ", ".join(open_steps)), config, root)
+    if report["verdict"] == "fail":
+        if not _execute(bench_fail_plan(story, report), root,
+                        "could not send the Story back for rework"):
+            return 1
+        print("OK: #%s failed on the bench at %s and is back at state:ready"
+              % (number, report["anchor"]))
+        return 0
+    if report["verdict"] == "needs-human":
+        return _park(story, "These steps of the Bench Test Procedure need a person at "
+                     "the hardware, at the bench anchor %s:\n\n%s\n\nDo them and "
+                     "comment what you observed: the Bench Agent gets your comment and "
+                     "goes on from there."
+                     % (report["anchor"], steps_with(report, "needs-human", story)),
+                     config, root)
     note, branch = "", None
     _, parent = ralph_story._parse_parent(story.get("body") or "")
     if parent is None:
@@ -383,8 +472,8 @@ def bench_story(story, config, root):
     if found is None:
         return _refuse(["anchor: #%s has no bench anchor comment" % number])
     anchor, pull = found
-    recorded = latest_report(comments, anchor, steps)
-    if recorded is not None and recorded["verdict"] == "pass":
+    recorded, later = latest_report(comments, anchor, steps)
+    if recorded is not None and (recorded["verdict"] == "pass" or not acted_on(later)):
         return finish(story, comments, recorded, config, root)
 
     instructions = None
@@ -392,7 +481,7 @@ def bench_story(story, config, root):
     if path:
         with open(os.path.expanduser(path)) as fh:
             instructions = fh.read()
-    prompt = bench_prompt(story, anchor, instructions)
+    prompt = bench_prompt(story, anchor, instructions, earlier=recorded, later=later)
     errors = checkout_anchor(anchor, pull, root)
     if errors:
         return _refuse(errors)
