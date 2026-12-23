@@ -1,0 +1,86 @@
+version: 1
+story:
+  number: 190
+  title: Feature completion gates the Feature head with the gating steps that head defines
+  body: |+
+    ## What to build
+
+    The Feature completion pass gates the Feature head with the gating steps **that head defines**, the way Story gating already does, instead of whatever `.ralph.yml` the Slot happened to start the Tick on.
+
+    Today the pass loads `gating` before its `sync` step checks out the Feature branch, so it reads the base's config (the Slot was reset to `origin/<base>`). In golf_practice this blocked PRD #1 at `gating`: the Feature's first Story had added an `install` step (`npm ci`), the pass ran the base's three steps without it, and `typecheck` failed for want of `tsc`. The same stale list also builds the Feature pull request's required checks, so a step added on the Feature is never required there either.
+
+    **Decision (control plane):** the rebased Feature head's `.ralph.yml` governs the Feature's gating and required checks. `.ralph.yml` is a protected path, so every change the Feature made to it was already human-approved on a Story pull request; the base's config is not a second gate. `branching` (base, feature pattern) still comes from the config the Tick validated, since it decides which branch to sync in the first place.
+
+    Originally reported as a bug (see the history of this issue); the failure-detail and held-branch parts are split into their own Stories.
+
+    ## Acceptance Criteria
+
+    - [ ] A red test reproduces the bug first: base config with N gating steps, Feature head whose `.ralph.yml` adds a step; the pass runs the head's steps (including the added one), not the base's
+    - [ ] A gating step the Feature head removed is not run, and a step the head renamed runs under its new name
+    - [ ] The Feature pull request's required checks are derived from the head's gating steps (plus `ralph/model-review`), not the base's
+    - [ ] A Feature head whose `.ralph.yml` is missing or invalid is a Feature-level blocker (branch pushed, PRD commented with the offending field paths, `ready-for-human`); the pass never silently falls back to the base's gating
+    - [ ] The choice is recorded in the completion module's docstring and its module notes
+    - [ ] Tests pass
+
+    Parent: None
+    Depends on: None
+
+base: e800b3e4b661b0aeaf0fb107697a2b179e2ccb8e
+reference: 3465ab9b73bc819d2266b422ddbccb2287334c00
+# Scored through whole Ticks, so no internal name matters.
+checks:
+- name: the head's gating steps run and are the required checks
+  files: &feature_world
+  - test/scenarios/harness.py
+  - test/scenarios/test_feature_checks.py
+  - test/scenarios/test_reconciliation_claims.py
+  run: >-
+    python3 -m unittest discover -s test/scenarios -t test/scenarios
+    -p test_feature_checks.py
+    -k test_the_feature_heads_gating_governs_the_pass_not_the_bases
+- name: a head with an invalid config is a Feature-level blocker
+  files: *feature_world
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import test_reconciliation_claims as claims
+    case = claims.ReconciliationClaims()
+    try:
+        world = case.world(feature=True, head_gating=[])
+        output = world.tick().stdout
+        prd = world.state()["issues"]["10"]
+        assert "ready-for-human" in prd["labels"], output
+        assert any("gating" in str(c) for c in prd["comments"]), prd["comments"]
+    finally:
+        case.doCleanups()
+    PY
+- name: a head whose config is malformed YAML is a Feature-level blocker
+  files: *feature_world
+  run: |
+    PYTHONPATH=test/scenarios python3 - <<'PY'
+    import types
+    import test_reconciliation_claims as claims
+    # Only what the Feature head commits; the base's config stays valid.
+    claims.yaml = types.SimpleNamespace(
+        safe_dump=lambda data, fh, **_: fh.write("version: !!bool maybe\n"))
+    case = claims.ReconciliationClaims()
+    try:
+        world = case.world(feature=True, head_gating=[])
+        output = world.tick().stdout
+        prd = world.state()["issues"]["10"]
+        assert "ready-for-human" in prd["labels"], output
+        assert prd["comments"], output
+    finally:
+        case.doCleanups()
+    PY
+reviewed:
+  head: 4dccad9162374dd221de10bf8707f73cd189d05f
+  confirmed_findings:
+  - id: F-1
+    category: acceptance_criteria
+    claim: Malformed explicitly tagged YAML scalars can crash Feature completion before the
+      branch is pushed or the PRD receives its blocker comment and label.
+    path: lib/ralph_config.py
+    match:
+    - 'YAML'
+    - '!!|\btag|scalar|malformed|KeyError|AttributeError|IndexError|constructor'
+    - 'crash|escape|uncaught|unhandled|exception|abort|traceback|raise'

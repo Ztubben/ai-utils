@@ -47,6 +47,13 @@ Where one story's Evidence is committed: the `evidence.folder` pattern in `.ralp
 Which check exercises each acceptance criterion of one story: a verification command, a CI check, committed Evidence or, for a HIL story's bench-only criterion, the Bench Test Procedure, shown as pending bench verification. The Implementation Agent commits it as `criteria.yml` in the Evidence folder; the Story Pull Request and the review bundle show it as of the head under review. It guides the reviewer and makes gaps visible, and gates nothing: CI and the bench decide what has passed.
 _Avoid_: traceability matrix, coverage report
 
+**Replay**:
+An opt-in measurement an operator starts by hand (`ralph --replay`): historical stories are worked or reviewed again, in throwaway checkouts, with the Model Profiles the operator names, so that model pairings can be compared. It publishes nothing, assigns no story and never runs a tick.
+_Avoid_: benchmark run, eval
+
+**Replay Case**:
+One historical story pinned for a Replay: its text, the commit it starts from, the checks that score a result independently, and the confirmed findings a reviewer of its historical patch should have raised. Lives in `replay/cases/`.
+
 **Reset-on-block**:
 When a Feature's story is demoted to `state:blocked`, its work stays where it already is — on its own story branch, which never reached the feature branch — and that branch is pushed so a human can reach it. The demotion comment on the issue must describe the failure and name the branch. Nothing is rewound and no sibling story is disturbed.
 
