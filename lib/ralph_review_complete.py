@@ -100,7 +100,7 @@ def _rollup(pull_request):
     return (pull_request or {}).get("statusCheckRollup") or []
 
 
-def _name(entry):
+def check_name(entry):
     return entry.get("context") or entry.get("name") or "(unnamed check)"
 
 
@@ -134,7 +134,7 @@ def missing_checks(pull_request, required):
 
     Ralph's own review context is not CI, so it never answers for a step.
     """
-    reported = {_name(entry) for entry in _rollup(pull_request)} - {CHECK_CONTEXT}
+    reported = {check_name(entry) for entry in _rollup(pull_request)} - {CHECK_CONTEXT}
     return [name for name in dict.fromkeys(required) if name not in reported]
 
 
@@ -153,10 +153,10 @@ def _required_errors(pull_request, required):
               % name for name in missing_checks(pull_request, required)]
     for entry in _rollup(pull_request):
         result = entry.get("conclusion") or entry.get("state")
-        if (_name(entry) in required and _verdict(entry) == "passing"
+        if (check_name(entry) in required and _verdict(entry) == "passing"
                 and result != "SUCCESS"):
             errors.append("checks/%s: %s, but a gating step's check must succeed"
-                          % (_name(entry), result.lower()))
+                          % (check_name(entry), result.lower()))
     return errors
 
 
@@ -170,9 +170,23 @@ def deferred_errors(pull_request, deferred):
     if not deferred:
         return []
     return _required_errors(pull_request, deferred) + [
-        "checks/%s: %s" % (_name(entry), _verdict(entry))
+        "checks/%s: %s" % (check_name(entry), _verdict(entry))
         for entry in _rollup(pull_request)
-        if _name(entry) in deferred and _verdict(entry) != "passing"]
+        if check_name(entry) in deferred and _verdict(entry) != "passing"]
+
+
+# A person or a later event settles these; the code is not at fault.
+UNREPAIRABLE_CONCLUSIONS = ("ACTION_REQUIRED", "STALE")
+
+
+def red_checks(pull_request, deferred):
+    """The rollup entries of deferred steps that failed on this head (#217).
+
+    CANCELLED counts: a job stopped at its time limit may be reported that way.
+    """
+    return [entry for entry in _rollup(pull_request)
+            if check_name(entry) in deferred and _verdict(entry) == "failing"
+            and entry.get("conclusion") not in UNREPAIRABLE_CONCLUSIONS]
 
 
 def gate_for(pull_request, comments, protected=(), required=None):
@@ -202,13 +216,13 @@ def gate_for(pull_request, comments, protected=(), required=None):
     errors = []
     ci_green = True
     for entry in _rollup(pull_request):
-        if _name(entry) == CHECK_CONTEXT:
+        if check_name(entry) == CHECK_CONTEXT:
             continue
         verdict = _verdict(entry)
         if verdict == "passing":
             continue
         ci_green = False
-        errors.append("checks/%s: %s" % (_name(entry), verdict))
+        errors.append("checks/%s: %s" % (check_name(entry), verdict))
     unmet = _required_errors(pull_request, required)
     if unmet:
         ci_green = False
@@ -216,7 +230,7 @@ def gate_for(pull_request, comments, protected=(), required=None):
 
     review_ok, source = False, None
     for entry in _rollup(pull_request):
-        if _name(entry) == CHECK_CONTEXT and _verdict(entry) == "passing":
+        if check_name(entry) == CHECK_CONTEXT and _verdict(entry) == "passing":
             review_ok, source = True, "review check"
     human_ok = ralph_review_human.approval_for(comments, head) is not None
     if human_ok:

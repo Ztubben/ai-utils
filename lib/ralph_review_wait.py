@@ -19,6 +19,7 @@ import ralph_review  # noqa: E402
 import ralph_review_complete  # noqa: E402
 import ralph_review_deadlock  # noqa: E402
 import ralph_review_human  # noqa: E402
+import ralph_review_repair  # noqa: E402
 import ralph_review_respond  # noqa: E402
 import ralph_review_round  # noqa: E402
 import ralph_review_update  # noqa: E402
@@ -30,6 +31,7 @@ ESCALATE = "escalate"  # the rounds are spent and it is still unsettled: ask a h
 ARBITRATE = "arbitrate"  # a human decided; act on it before anything else
 COMPLETE = "complete"  # both halves of the gate are satisfied: finish the Story
 UPDATE = "update"      # the head lacks its current base: merge the base into it
+REPAIR = "repair"      # a deferred check failed: the Implementation Agent fixes it
 FINISH = "finish"      # already merged, Story still open: close it, merge nothing
 HOLD = "hold"          # ready but for a protected control-plane path: ask a human
 HELD = "held"          # that human was asked at this head: end the wait
@@ -56,8 +58,9 @@ EXIT_ESCALATED = 15
 # straight on to the next one rather than ending on it.
 EXIT_COMPLETED = 16
 
-# A model that produced nothing usable spends an Attempt each time; when that
-# blocks the Story it is one Story's ending, like a deadlock (#95).
+# A model that produced nothing usable (#95) and a head whose deferred check is
+# red (#217) each spend an Attempt; when that blocks the Story it is one Story's
+# ending, like a deadlock.
 EXIT_BLOCKED = 19
 
 # Only a person's Approve is missing. A person answers in hours or days, so no
@@ -65,14 +68,18 @@ EXIT_BLOCKED = 19
 # other work (#195). (17, 18, 20 and 21 are other modules' codes.)
 EXIT_HELD = 22
 
-# The base conflicts with the Story, and the Implementation Agent's one try at
-# it is spent (#219), so only a person can merge it (#168). The Story is parked
-# on needs-human; it is neither a failed Attempt nor counted by the breaker.
+# The Implementation Agent's one try is spent, at a base that conflicts with the
+# Story (#168, #219) or at a red head (#217), so only a person can go on. The
+# Story is parked on needs-human and not counted by the breaker.
 EXIT_PARKED = 23
 
 
 class Parked(Exception):
     """A step parked the Story on a human: the window ends, nothing failed."""
+
+
+class Blocked(Exception):
+    """A step spent the Story's last Attempt and blocked it."""
 
 
 # However long the window is, a poll never falls further apart than this: the
@@ -134,7 +141,8 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     it, so it would never become ready by waiting.  `deferred` names the gating
     steps that run on GitHub (#216): a round owed to a head is held back until
     each one's check has succeeded there, while an answer, an escalation or a
-    human's decision waits for nothing.  Anything Ralph
+    human's decision waits for nothing.  A check of theirs that *failed* is
+    ``REPAIR`` (#217) wherever this would otherwise wait.  Anything Ralph
     cannot act on is ``WAIT``, which costs nothing at all -- no context, no
     invocation.
     """
@@ -182,8 +190,10 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     elif (ralph_review.latest_result(comments, head) or {}).get("verdict") \
             == "request_changes":
         owed = RESPOND
+    waiting = (REPAIR if ralph_review_complete.red_checks(pull_request, deferred)
+               else WAIT)
     if owed is None:
-        return WAIT
+        return waiting
     # The budget is spent in *rounds*, counted against this **Story**: a review
     # of an amended head and a re-review after a dispute both cost one, because
     # both spend an invocation on the same disagreement.  Counted on the Story
@@ -192,7 +202,7 @@ def next_step(pull_request, comments=None, max_rounds=None, protected=(),
     # approving review or human decision, which ended the disagreement the
     # rounds before it were about.
     spent = ralph_review.rounds_disputed(comments)
-    review = WAIT if ralph_review_complete.deferred_errors(
+    review = waiting if ralph_review_complete.deferred_errors(
         pull_request, deferred) else REVIEW
     if owed == REVIEW and ralph_review.owed_resolution_review(pull_request,
                                                               comments):
@@ -279,11 +289,11 @@ def await_review(policy, fetch, act, sleep, now, read_comments=None,
             return WaitResult(step, polls=polls, invocations=invocations,
                               elapsed=elapsed, retries=retries)
         if step in (REVIEW, RESPOND, ESCALATE, ARBITRATE, COMPLETE, FINISH,
-                    HOLD, UPDATE):
+                    HOLD, UPDATE, REPAIR):
             # Escalation is Ralph's own bookkeeping -- a comment, a review
             # request, a label -- so it costs no model invocation. Arbitration
             # may or may not launch one, depending on what the human decided.
-            if step in (REVIEW, RESPOND):
+            if step in (REVIEW, RESPOND, REPAIR):
                 invocations += 1
             ok, errors, retryable = act(step, pull_request)
             if stopping() and not ok:
@@ -438,8 +448,18 @@ def _cmd_await(rest):
                 story, pull_request, validated.config, root,
                 protected=read_protected(pull_request))
             if rc == ralph_review_update.PARKED:
-                raise Parked()
+                raise Parked("conflicts with its base")
             return outcome(rc, "base update")
+        if step == REPAIR:
+            # It charges its own Attempt, one per red head.
+            rc = last["rc"] = ralph_review_repair.repair(
+                story, pull_request, validated.config, root,
+                ralph_review_complete.red_checks(pull_request, deferred))
+            if rc == ralph_review_repair.PARKED:
+                raise Parked("is red on GitHub and was not repaired")
+            if rc == ralph_review_repair.BLOCKED:
+                raise Blocked("the gate was still red on GitHub")
+            return outcome(rc, "repair of a red head")
         if step == COMPLETE:
             rc = ralph_review_complete.complete(story, pull_request,
                                                 validated.config, root)
@@ -538,11 +558,14 @@ def _cmd_await(rest):
         # Attempt (#139).
         sys.stderr.write("REFUSED: await-review (%s)\n" % exc)
         return ralph_claim.EXIT_CLAIM_LOST
-    except Parked:
-        print("OK: #%s conflicts with its base and is parked on needs-human; it "
-              "stays In Review. Unrelated Stories keep running."
-              % story["number"])
+    except Parked as exc:
+        print("OK: #%s %s and is parked on needs-human; it stays In Review. "
+              "Unrelated Stories keep running." % (story["number"], exc))
         return EXIT_PARKED
+    except Blocked as exc:
+        print("OK: #%s is blocked: %s and its Attempts ran out. Unrelated "
+              "Stories keep running." % (story["number"], exc))
+        return EXIT_BLOCKED
     number = story.get("number", "?")
     if result.kind == STOPPED:
         print("OK: stopped waiting on #%s; the next tick resumes it" % number)

@@ -409,8 +409,10 @@ usage: ralph --init [CONFIG]
                           (review.wait_minutes, default 60; review.poll_seconds,
                           default 30), runs a Negotiation Round whenever the
                           pull-request head has none (and the check of every
-                          `runs: github` gating step has succeeded on it), and
-                          otherwise just waits —
+                          `runs: github` gating step has succeeded on it),
+                          gives a failed check of such a step back to the
+                          Implementation Agent once per head, for one Attempt,
+                          and otherwise just waits —
                           spending no model context and making no invocation.
                           Ends early when there is nothing to negotiate (no open
                           Ralph-managed pull request), and when the round budget
@@ -421,12 +423,14 @@ usage: ralph --init [CONFIG]
                           (the caller owes a Handoff), 15 when the Story was
                           escalated and blocked (the caller may go straight on
                           to other Stories), 16 when the Story passed both
-                          halves of the gate and was completed, 22 when only a
+                          halves of the gate and was completed, 19 when the
+                          Story's Attempts ran out, 22 when only a
                           human approval is missing (the Story stays In Review;
                           the caller may go on to other Stories), 23 when the
                           base conflicts with the Story and the Implementation
-                          Agent's one attempt did not resolve it, so the Story
-                          is parked on needs-human, 1 when a step failed, 2 on
+                          Agent's one attempt did not resolve it, or when its
+                          one repair of a red head produced nothing to push, so
+                          the Story is parked on needs-human, 1 when a step failed, 2 on
                           bad config or input.
   --escalate-review STORY End automated negotiation for one deadlocked Story.
        [CONFIG] [ROOT]    Summarizes every unsettled blocking finding on the

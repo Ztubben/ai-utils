@@ -244,7 +244,7 @@ def _move_branch(root, branch, commit):
     read_git(["branch", "-f", "--no-track", branch, commit], root)
 
 
-def _quoted(errors):
+def quoted(errors):
     """An agent's words, in a form that can hold no marker of Ralph's own."""
     return "\n".join("> " + line for error in errors for line in
                      ("- %s" % error).replace("<!--", "&lt;!--").splitlines())
@@ -327,7 +327,7 @@ def _resolve(story, pull_request, config, root, base, automatic, paths,
         if not attempted:
             return None, EXIT_RETRY
         return park("The Implementation Agent was launched, but Ralph could not "
-                    "handle the result:\n\n%s" % _quoted([exc]))
+                    "handle the result:\n\n%s" % quoted([exc]))
     if tip not in (old, result.made):
         print("OK: #%s's head moved to %s during the conflict attempt; looking "
               "again" % (number, tip))
@@ -336,7 +336,7 @@ def _resolve(story, pull_request, config, root, base, automatic, paths,
         pushed = ([] if tip == old else
                   ["the agent pushed %s itself, against its instructions" % tip])
         return park("The Implementation Agent got its one attempt, and Ralph "
-                    "published nothing:\n\n%s" % _quoted(result.errors + pushed))
+                    "published nothing:\n\n%s" % quoted(result.errors + pushed))
     return result, None
 
 

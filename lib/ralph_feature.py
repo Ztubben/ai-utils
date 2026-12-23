@@ -173,7 +173,7 @@ class Inheritance:
 def _review_of(pull_request, comments):
     """What reviewed this merged Story pull request's head, if anything."""
     for entry in pull_request.get("statusCheckRollup") or []:
-        if (ralph_review_complete._name(entry) == MODEL_REVIEW
+        if (ralph_review_complete.check_name(entry) == MODEL_REVIEW
                 and ralph_review_complete._verdict(entry) == "passing"):
             return "model review"
     if ralph_review_human.approval_for(comments, pull_request.get("headRefOid")):
