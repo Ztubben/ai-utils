@@ -10,7 +10,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `build_report`, a new question in `collect`, and never collect in a renderer. The document
   is the contract: times are ISO 8601 in UTC, and only the text view converts to local time.
 - **Exit codes**: 0 nothing needs attention, 3 something does, 2 bad usage or systemd or the
-  crontab could not be asked (never a clean report) or the `--html` file not written, 1 is left to
+  crontab could not be asked (never a clean report), the `--html` file not written or the `--serve`
+  port not served, 1 is left to
   a crash. With PATHs a missing systemd is only noted (`systemd_error`): Loops run by cron or by hand
   are what they are for.
 - **Strictly read-only.** No Tick lock, ref write, push or GitHub write, so it is safe while Ticks run
@@ -77,6 +78,14 @@ for the code it touches. Add a new learning here, in the file that owns it.
   page through `_element` or `_escape`; never format one into markup. The page names no outside URL, so
   a pull request is `PR #N`, not a link, and a Content-Security-Policy lets it load nothing.
   `--html FILE` is the only thing the command writes, and it is written where the caller says.
+- **Live page** (#202). `--serve PORT` answers from `Overview`, which collects only when asked and keeps
+  the result, an error too, for `CACHE_SECONDS`; the page asks again after `REFRESH_SECONDS`, which must
+  stay longer or a refresh shows the same report. Collection now runs many times in one process: a new
+  cache in `collect` must be cleared there, as `_locate`'s is. No report is a page that says why (200),
+  but a 503 at `/status.json`: a 200 there is always the document. Binding to 127.0.0.1 does not stop a
+  web page whose host name was pointed there, so any other `Host` is refused. Ctrl-C ends with
+  `os._exit`, because the pool's threads would hold a normal exit until the collection is done.
+  The tests set `CACHE_SECONDS = 0` through `serve(cache=0)`; there is no option for it.
 - **Outside systemd** (#200). `collect(given)` adds `lock_slots`: Slots and whether their Tick lock
   is held: the Slots that units and crontab entries name and, for given PATHs, also the
   `<repo>.ralph-slot-N` worktrees and any Slot whose lock is held. PATHs read the crontab too, because

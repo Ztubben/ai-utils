@@ -1,16 +1,20 @@
 """`ralph --status`: a read-only report of every Loop on this machine (#197, #198, #199,
-#200, #201, PRD #196).
+#200, #201, #202, PRD #196).
 
 The health and attention rules are tested on the pure `build_report`. The rest
 runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`,
 `crontab`, `ps`, `gh` and `git` on `PATH`: what it discovers, what it prints, its
 exit code, and that it changes nothing.
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fcntl
 from html.parser import HTMLParser
+import http.client
 import json
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
@@ -843,12 +847,14 @@ class Html(unittest.TestCase):
 
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 with open(os.environ["FAKE_WORLD"]) as fh:
     world = json.load(fh)
 with open(os.environ["FAKE_LOG"], "a") as fh:
     fh.write(json.dumps([tool] + args) + "\n")
+if tool == world.get("hangs"):
+    time.sleep(60)
 if tool == "git":
     os.execv(world["git"], ["git"] + args)
 if tool == "systemctl":
@@ -950,8 +956,17 @@ class Command(unittest.TestCase):
         return self.ralph("--status", *args)
 
     def ralph(self, *args, cwd=None):
-        with open(os.path.join(self.tmp, "world.json"), "w") as fh:
+        return subprocess.run([RALPH] + list(args), cwd=cwd or self.tmp, env=self.environment(),
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def write_world(self):
+        path = os.path.join(self.tmp, "world.json")
+        with open(path + ".new", "w") as fh:
             json.dump(self.world, fh)
+        os.replace(path + ".new", path)
+
+    def environment(self):
+        self.write_world()
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], TZ="UTC",
                    FAKE_WORLD=os.path.join(self.tmp, "world.json"), FAKE_LOG=self.log)
         # The fakes on PATH must win over a Tick's own provider binaries.
@@ -960,8 +975,7 @@ class Command(unittest.TestCase):
         # As inside a Tick: a read-only subcommand is never fenced.
         env["RALPH_SLOT"] = "3"
         env["PYTHONPATH"] = self.lock_trap()
-        return subprocess.run([RALPH] + list(args), cwd=cwd or self.tmp, env=env,
-                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return env
 
     def lock_trap(self):
         """A `sitecustomize` that logs every lock a Python process asks for, and
@@ -1571,7 +1585,8 @@ class Command(unittest.TestCase):
                 self.assertIn("usage:", done.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "x")))
 
-    def test_the_command_changes_nothing(self):
+    def busy(self):
+        """Two Loops with something in every source the command reads."""
         self.world["issues"] = {self.app: BACKLOG + [
             fallback(20), issue(21, "state:blocked", "needs-human")]}
         self.world["pulls"] = {self.app: [pull(40, 4)]}
@@ -1581,6 +1596,9 @@ class Command(unittest.TestCase):
         self.slot(self.app)
         self.hold(self.slot(self.app, "2"))
         self.world["crontab"] = "@daily cd %s && RALPH_SLOT=2 bin/ralph.sh" % self.app
+
+    def test_the_command_changes_nothing(self):
+        self.busy()
         before = self.snapshot()
         self.assertEqual(self.status().returncode, 3)
         self.assertEqual(self.status("--html", os.path.join(self.tmp, "x.html")).returncode, 3)
@@ -1614,7 +1632,207 @@ class Command(unittest.TestCase):
 
     def test_help_documents_it(self):
         done = subprocess.run([RALPH, "--help"], text=True, stdout=subprocess.PIPE)
-        self.assertIn("ralph --status [--json | --html FILE] [--stall-after DURATION] [PATH...]", done.stdout)
+        self.assertIn("ralph --status [--json | --html FILE | --serve PORT] "
+                      "[--stall-after DURATION] [PATH...]", done.stdout)
+
+    # --- the live page (#202) ---
+
+    def serve(self, *args, cache=None):
+        """Start `--serve` on a free port; (its process, that port). *cache*
+        replaces the seconds a report is kept."""
+        command = [RALPH, "--status"]
+        if cache is not None:
+            command = [sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n"
+                       "import ralph_status\nralph_status.CACHE_SECONDS = %r\n"
+                       "sys.exit(ralph_status.main(sys.argv[1:]))"
+                       % (os.path.join(REPO_ROOT, "lib"), cache)]
+        # A session of its own, so that a test can signal it as a terminal would.
+        server = subprocess.Popen(command + ["--serve", "0"] + list(args), cwd=self.tmp,
+                                  env=self.environment(), text=True, start_new_session=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.end, server)
+        line = server.stdout.readline()
+        found = re.search(r"http://127\.0\.0\.1:([0-9]+)/", line)
+        if not found:
+            self.fail("not serving: %r %s" % (line, server.communicate(timeout=30)[1]))
+        return server, int(found.group(1))
+
+    def end(self, server):
+        if server.poll() is None:
+            os.killpg(server.pid, signal.SIGKILL)
+        server.communicate()
+
+    def interrupt(self, server):
+        """Ctrl-C: (exit code, what it printed since, its errors)."""
+        os.killpg(server.pid, signal.SIGINT)
+        out, err = server.communicate(timeout=20)
+        return server.returncode, out, err
+
+    def get(self, port, path="/", **headers):
+        """(status, content type, text) of one request."""
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        return (response.status, response.getheader("Content-Type"),
+                response.read().decode("utf-8"))
+
+    def test_serve_gives_the_page_and_the_document_on_localhost_only(self):
+        self.healthy()
+        _, port = self.serve()
+        status, kind, text = self.get(port)
+        self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
+        self.assertIn(self.app + " o/app", Page(text).texts("h2"))
+        status, kind, text = self.get(port, "/status.json")
+        self.assertEqual((status, kind), (200, "application/json"))
+        document = json.loads(text)
+        self.assertEqual(document["version"], "ralph-status/v1")
+        self.assertEqual({loop["repository"] for loop in document["loops"]},
+                         {self.app, self.other})
+        # Any wider address, IPv6 included, would answer on all of 127.0.0.0/8.
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.2", port), timeout=10)
+
+    def test_the_served_page_refreshes_itself_and_a_file_does_not(self):
+        self.healthy()
+        _, port = self.serve()
+        path = os.path.join(self.tmp, "status.html")
+        self.status("--html", path)
+        with open(path, encoding="utf-8") as fh:
+            pages = Page(self.get(port)[2]), Page(fh.read())
+        served, written = [[e["attrs"]["content"] for e in page.elements
+                            if e["attrs"].get("http-equiv") == "refresh"] for page in pages]
+        self.assertEqual((served, written), ([str(ralph_status.REFRESH_SECONDS)], []))
+        # Or an open page would be shown the same report again.
+        self.assertGreater(ralph_status.REFRESH_SECONDS, ralph_status.CACHE_SECONDS)
+
+    def test_requests_inside_the_cache_window_collect_once(self):
+        self.healthy()
+        _, port = self.serve()
+        self.assertFalse(os.path.exists(self.log), "collected before anyone asked")
+        with ThreadPoolExecutor(4) as pool:  # at once, then one after the other
+            pages = list(pool.map(self.get, [port] * 4))
+        calls = self.calls()
+        self.assertEqual(calls.count(["gh", "repo", "view", "--json", "nameWithOwner"]), 2)
+        self.assertEqual(sum(call[0] == "crontab" for call in calls), 1)
+        pages.append(self.get(port))
+        self.assertEqual(len(set(pages)), 1)
+        self.get(port, "/status.json")
+        self.get(port, "/favicon.ico")
+        self.assertEqual(self.calls(), calls)
+
+    def test_after_the_window_the_report_is_collected_again(self):
+        self.healthy()
+        _, port = self.serve(cache=0)
+        self.assertNotIn("A new title", self.get(port)[2])
+        self.world["issues"] = {self.app: [dict(issue(1, "state:blocked", "needs-human"),
+                                                title="A new title")]}
+        self.write_world()
+        self.assertIn("A new title", self.get(port)[2])
+        # What a path was found to be is not kept either.
+        os.rename(self.other, self.other + ".gone")
+        self.assertIn("does not exist", self.get(port)[2])
+
+    def test_a_collection_error_is_shown_in_the_page(self):
+        self.healthy()
+        self.world["systemctl_error"] = "Failed <b> to connect to bus"
+        server, port = self.serve(cache=0)
+        status, _, text = self.get(port)
+        self.assertEqual(status, 200)
+        page = Page(text)
+        self.assertIn("Failed <b> to connect to bus", page.texts("body")[0])
+        self.assertNotIn("Nothing needs attention", text)
+        self.assertIn("refresh", [e["attrs"].get("http-equiv") for e in page.elements])
+        # The document is a report or nothing: no script may read this as one.
+        status, _, text = self.get(port, "/status.json")
+        self.assertEqual((status, set(json.loads(text))), (503, {"generated_at", "error"}))
+        del self.world["systemctl_error"]
+        self.write_world()
+        self.assertIn(self.app, self.get(port)[2])
+        self.assertEqual(self.interrupt(server), (0, "", ""))
+
+    def test_a_crash_while_collecting_is_shown_in_the_page_too(self):
+        overview = ralph_status.Overview((), 60)
+        with unittest.mock.patch.object(ralph_status, "collect", side_effect=KeyError("odd")), \
+                unittest.mock.patch("sys.stderr") as stderr:
+            report, error = overview.read()
+        self.assertIsNone(report)
+        self.assertIn("KeyError: 'odd'", error["error"])
+        self.assertTrue(stderr.write.called)
+
+    def test_a_request_under_another_host_name_is_refused(self):
+        # A web page whose name was pointed at 127.0.0.1 could read it otherwise.
+        self.healthy()
+        _, port = self.serve()
+        for host, status in (("evil.example:%d" % port, 403), ("127.0.0.1.evil.example", 403),
+                             ("", 403), ("localhost:%d" % port, 404), ("127.0.0.1", 404)):
+            with self.subTest(host=host):
+                self.assertEqual(self.get(port, "/absent", Host=host)[0], status)
+        self.assertEqual(self.get(port, "/status.json", Host="evil.example")[0], 403)
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_ctrl_c_stops_it_cleanly_even_while_it_collects(self):
+        self.healthy()
+        server, _ = self.serve()
+        self.assertEqual(self.interrupt(server), (0, "", ""))
+        self.world["hangs"] = "gh"
+        server, port = self.serve()
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            client.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            deadline = time.monotonic() + 30
+            while not os.path.exists(self.log) or "gh" not in {c[0] for c in self.calls()}:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+            self.assertEqual(self.interrupt(server), (0, "", ""))
+
+    def test_a_reader_that_leaves_or_says_nothing_disturbs_no_one(self):
+        self.healthy()
+        server, port = self.serve()
+        with socket.create_connection(("127.0.0.1", port)):  # as a browser's spare one
+            with socket.create_connection(("127.0.0.1", port)) as leaver:
+                leaver.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                leaver.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0" + bytes(4))
+            self.assertEqual(self.get(port)[0], 200)
+        self.assertEqual(self.interrupt(server), (0, "", ""))
+
+    def test_serve_reports_the_given_paths_and_threshold(self):
+        self.working()
+        self.assertEqual(self.status().returncode, 3)
+        for limit, kinds_found in (("1h", ["stalled-agent"]), ("999h", [])):
+            _, port = self.serve("--stall-after", limit, self.app)
+            document = json.loads(self.get(port, "/status.json")[2])
+            self.assertEqual([loop["repository"] for loop in document["loops"]], [self.app])
+            self.assertEqual([item["kind"] for item in document["attention"]
+                              if item["kind"] == "stalled-agent"], kinds_found)
+
+    def test_serve_needs_a_port_and_no_other_form(self):
+        for args in (["--serve"], ["--serve="], ["--serve", "http"], ["--serve", "65536"],
+                     ["--serve", "-1"], ["--serve", "0", "--json"],
+                     ["--html", "x", "--serve=0"]):
+            with self.subTest(args=args):
+                done = self.status(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("usage:", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "x")))
+
+    def test_a_port_in_use_is_an_error(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            done = self.status("--serve", str(taken.getsockname()[1]))
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("cannot serve", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_serving_changes_nothing(self):
+        self.busy()
+        before = self.snapshot()
+        _, port = self.serve(cache=0)
+        for path in ("/", "/status.json", "/"):
+            self.assertEqual(self.get(port, path)[0], 200)
+        self.assertEqual(sum(call[0] == "crontab" for call in self.calls()), 3)
+        self.assertEqual(self.snapshot(), before)
+        self.assert_no_lock_taken()
+        self.assertEqual(self.assert_only_reads(),
+                         {"systemctl", "journalctl", "crontab", "ps", "gh", "git"})
 
 
 if __name__ == "__main__":
