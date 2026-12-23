@@ -48,6 +48,12 @@ CONTRACTS = {
                      "**new commits**"],
         "forbidden": NO_READ_ONLY + [REVIEWER_SCOPE],
     },
+    "bench": {
+        "required": ["# Ralph Bench Prompt", "Bench anchor:", "## Bench Instructions",
+                     "\n## Bench Test Procedure\n", "You **verify; you never fix**",
+                     "ralph-bench/v1"],
+        "forbidden": NO_READ_ONLY + ["RALPH-STORY-COMPLETE", "## Append-only, always"],
+    },
 }
 
 

@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
@@ -276,6 +277,33 @@ class AdaptersLaunchTheirModelInAFreshProcess(unittest.TestCase):
             os.environ.update(old)
         self.assertEqual(rec.env.get("GH_TOKEN"), "gh")
         self.assertEqual(rec.env.get("GH_CONFIG_DIR"), "/home/operator/.config/gh")
+
+
+class TheBenchRoleRunsTheReviewModelWithHandsButNoCredential(unittest.TestCase):
+    """ADR-0012: the implementer never verifies its own work, and Ralph, not the
+    Bench Agent, publishes the report."""
+
+    def launch(self, role):
+        recorder = Recorder()
+        adapter, errors = ralph_agent.adapter_for_role(config("models.yml"), role)
+        self.assertEqual(errors, [])
+        with mock.patch.dict(os.environ, GH_TOKEN="t", GITHUB_TOKEN="t",
+                             GH_CONFIG_DIR="/home/operator/.config/gh"):
+            adapter.launch("hi", run=recorder)
+        return adapter, recorder
+
+    def test_it_is_the_review_profile_with_the_implementation_tools(self):
+        bench, run = self.launch("bench")
+        review, read_only = self.launch("review")
+        self.assertEqual((type(bench), bench.model), (type(review), review.model))
+        self.assertNotEqual(run.argv, read_only.argv)
+        self.assertEqual(run.argv, type(bench)(bench.model, role="implementation").argv())
+
+    def test_it_receives_no_github_credential(self):
+        _, run = self.launch("bench")
+        self.assertNotIn("GH_TOKEN", run.env)
+        self.assertNotIn("GITHUB_TOKEN", run.env)
+        self.assertEqual(os.listdir(run.env["GH_CONFIG_DIR"]), [])
 
 
 class NoAgentKeepsMemoryOutsideRalphsTwoTiers(unittest.TestCase):

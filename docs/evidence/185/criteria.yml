@@ -1,0 +1,28 @@
+criteria:
+  1:
+    evidence: docs/evidence/185/red-scenario.txt
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_hil_bench_agent_passes
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_validate_config.py -k ench
+  3:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_select_story.py -k ench
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_human_verified_project_launches_nothing
+  4:
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_the_review_model_runs_the_procedure_at_the_anchor
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k WhatTheBenchAgentIsTold
+      - python3 -m unittest discover -s test/unit -p test_agent_adapters.py -k TheBenchRole
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_the_agent_runs_in_the_checkout_that_was_detached
+  5:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k ABenchReportIsAcceptedWholeOrNotAtAll
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k RecordsAreReadBackFromTrustedComments -k OneBenchRun -k test_every_top_level_list_item_is_a_step
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_an_invalid_report_records_nothing_and_is_retried
+  6:
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_the_review_model_runs_the_procedure_at_the_anchor -k test_a_feature_story_is_verified_at_its_merge_and_closed
+  7:
+    evidence: docs/adr/0012-a-bench-agent-may-verify-hil-stories.md
+    command: python3 -m unittest discover -s test/unit -p test_terminology.py -k agent_bench
+  8:
+    ci: test

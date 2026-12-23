@@ -247,3 +247,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `ralph_config` therefore imports `jsonschema` only when it validates (a test pins
   it). The CI job has a `timeout-minutes`, also pinned, in `test_self_hosting.py`.
   Measurements are in `docs/evidence/175/ci-times.md`.
+- **The Bench Agent in scenarios** (#185): `fakes/agent` recognises the `bench` phase by its prompt
+  and uses role `bench` for the profile. `bench_passing` reports the commit it finds checked out,
+  so a Tick that forgot to detach at the anchor gets its report refused.
+  `test/scenarios/test_bench.py` covers Orphan, Feature, retry and `verifier: human`.

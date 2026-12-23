@@ -118,6 +118,16 @@ tooling:
 evidence:
   folder: docs/evidence/{issue}/   # must contain {issue}; this is the default
 
+# Who runs the Bench Test Procedure of a HIL Story awaiting bench verification
+# (ADR-0012). `human`: a person does, and closes the Story. `agent`: a Tick
+# launches a Bench Agent, run by the Story's review model, that drives the real
+# hardware from this machine; a passing Bench Report closes the Story.
+bench:
+  verifier: human              # human (default) or agent
+  # How to reach the bench and what never to do there. Absolute or ~/-relative;
+  # may be untracked, so addresses and secrets stay out of the repository.
+  # instructions: ~/bench/instructions.md
+
 # Who to tag when the circuit breaker trips (needs-human), and who is asked to
 # approve a protected control-plane change or arbitrate a deadlock.
 notify:

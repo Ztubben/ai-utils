@@ -45,6 +45,7 @@
 #   ralph --record-attempt STORY REASON [CONFIG]  Record a failed Attempt; block the story at the limit.
 #   ralph --complete-feature PRD [CONFIG]  Integrate a complete Feature into base (ADR-0006).
 #   ralph --reset-on-block STORY REASON [CONFIG] [PRD]  Demote a blocked Feature story, naming its branch.
+#   ralph --bench-story STORY [CONFIG] [ROOT]  Run a Bench Agent for a Story awaiting bench verification.
 #   ralph --park-story STORY NEED [CONFIG]  Park a story on needs-human: no Attempt, never blocked.
 #   ralph --record-idle-handoff STORY BRANCH [CONFIG]  Count a Handoff that changed nothing; park at the limit.
 #   ralph --unpark-stories [BACKLOG]  Release parked stories a human has answered.
@@ -110,6 +111,7 @@ usage: ralph --init [CONFIG]
        ralph --resume STORY [CONFIG]
        ralph --record-attempt STORY REASON [CONFIG]
        ralph --reset-on-block STORY REASON [CONFIG] [PRD]
+       ralph --bench-story STORY [CONFIG] [ROOT]
        ralph --park-story STORY NEED [CONFIG]
        ralph --record-idle-handoff STORY BRANCH [CONFIG]
        ralph --unpark-stories [BACKLOG]
@@ -556,6 +558,17 @@ usage: ralph --init [CONFIG]
                           never rewound. Orphan Stories are unchanged (exits 0,
                           no commands). Exits 0 on success, 1 on a git/gh
                           failure, 2 on bad config or refusal.
+  --bench-story STORY     Verify a HIL story at state:awaiting-bench (gh --json
+       [CONFIG] [ROOT]    shape; - for stdin) with a Bench Agent, where
+                          bench.verifier is agent. Detaches ROOT at the bench
+                          anchor and launches the story's review model on its
+                          Bench Test Procedure. A passing Bench Report is posted
+                          and closes the story as Passing (an Orphan Story's pull
+                          request is merged first); any other verdict is posted
+                          and parks it on needs-human. Exits 0 once acted on, 1
+                          on a git/gh failure, 2 on refusal, 10 on a session
+                          limit, 12 on a failed launch or an invalid report
+                          (nothing recorded; run again), 21 on a lost Claim.
   --park-story STORY      Park a story on a human (gh --json shape; - for stdin):
        NEED [CONFIG]      post NEED -- what the human must do -- tagging
                           notify.github, then apply needs-human. Spends no
@@ -616,7 +629,7 @@ RALPH_FENCED=(
   --await-review --respond-review --escalate-review --arbitrate-review
   --complete-story --complete-afk --complete-hil --complete-feature
   --checkpoint --resume --record-attempt --reset-on-block --park-story
-  --record-idle-handoff
+  --record-idle-handoff --bench-story
 )
 
 is_fenced() {
@@ -871,6 +884,10 @@ dispatch() {
     --reset-on-block)
       shift
       exec python3 "$RALPH_HOME/lib/ralph_failure.py" reset-on-block "$@"
+      ;;
+    --bench-story)
+      shift
+      exec python3 "$RALPH_HOME/lib/ralph_bench.py" story "$@"
       ;;
     --park-story)
       shift

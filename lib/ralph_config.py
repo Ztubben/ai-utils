@@ -53,6 +53,10 @@ class ValidationResult:
         lines.append("protected control plane: %s"
                      % (", ".join(protected) if protected else "(none)"))
         lines.append("evidence folder: %s" % c.get("evidence", {}).get("folder"))
+        bench = c.get("bench", {})
+        lines.append("bench verifier: %s" % bench.get("verifier"))
+        if bench.get("instructions"):
+            lines.append("bench instructions: %s" % bench["instructions"])
         lines.append("notify: @%s" % c.get("notify", {}).get("github"))
         steps = ", ".join(s.get("name", "?") for s in c.get("gating", []))
         lines.append("gating steps: %s" % steps)
@@ -212,12 +216,44 @@ def _evidence_errors(data):
     return []
 
 
+def _bench_errors(data):
+    """The instructions file belongs to the machine, not the repository, so its
+    path must not depend on the directory a command happens to run in."""
+    path = (data.get("bench") or {}).get("instructions")
+    if path is not None and not (os.path.isabs(path) or path.startswith("~/")):
+        return ["bench/instructions: %r must be an absolute or ~/-relative path"
+                % path]
+    return []
+
+
+def bench_verifier(config_path):
+    """`bench.verifier` alone, read without validating the config.
+
+    Selection runs before every pass of a Tick, on a config the Tick already
+    validated; loading jsonschema for one value would slow each of them (#175).
+    Anything unreadable is the default: no Bench Agent is launched on a guess.
+    """
+    try:
+        with open(config_path, "rb") as fh:
+            verifier = yaml.safe_load(fh)["bench"]["verifier"]
+    except Exception:  # see validate_text: PyYAML raises far more than YAMLError
+        return "human"
+    return "agent" if verifier == "agent" else "human"
+
+
 def load_and_validate(config_path, schema_path=DEFAULT_SCHEMA):
     if not os.path.isfile(config_path):
         return ValidationResult(False, ["config file not found: %s" % config_path])
 
     with open(config_path, "rb") as fh:
-        return validate_text(fh.read(), config_path, schema_path)
+        result = validate_text(fh.read(), config_path, schema_path)
+    # Here, not in validate_text: that also judges configs read from a commit,
+    # which say nothing about what this machine holds now.
+    instructions = result.config.get("bench", {}).get("instructions")
+    if instructions and not os.path.isfile(os.path.expanduser(instructions)):
+        return ValidationResult(
+            False, ["bench/instructions: file not found: %s" % instructions])
+    return result
 
 
 def validate_text(text, source, schema_path=DEFAULT_SCHEMA):
@@ -254,7 +290,8 @@ def validate_text(text, source, schema_path=DEFAULT_SCHEMA):
         return ValidationResult(False, [format_error(e) for e in errors])
 
     cross_field = (_gating_errors(data) + _model_catalog_errors(data)
-                   + _control_plane_errors(data) + _evidence_errors(data))
+                   + _control_plane_errors(data) + _evidence_errors(data)
+                   + _bench_errors(data))
     if cross_field:
         return ValidationResult(False, cross_field)
 

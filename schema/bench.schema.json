@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Ztubben/ai-utils/schema/bench.schema.json",
+  "title": "Bench Report (ralph-bench/v1)",
+  "description": "What a Bench Agent returns after running a HIL Story's Bench Test Procedure at its bench anchor (ADR-0012). Rules a schema cannot state (the anchor, one entry per step, a verdict its steps support) are in lib/ralph_bench.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "anchor", "verdict", "summary", "steps"],
+  "properties": {
+    "contract": { "const": "ralph-bench/v1" },
+    "anchor": {
+      "description": "The commit that was verified: the Story's bench anchor.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "verdict": { "type": "string", "enum": ["pass", "fail", "needs-human"] },
+    "summary": { "type": "string", "pattern": "\\S" },
+    "steps": {
+      "description": "One entry per step of the Bench Test Procedure, in its order.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step", "result", "evidence"],
+        "properties": {
+          "step": { "type": "integer", "minimum": 1 },
+          "result": {
+            "type": "string",
+            "enum": ["passed", "failed", "skipped", "needs-human"]
+          },
+          "evidence": {
+            "description": "What was run and observed; for a step not run, why, or what the person must do.",
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  }
+}

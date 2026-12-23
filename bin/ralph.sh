@@ -527,6 +527,26 @@ await_review() {
   return "$rc"
 }
 
+# Run one Bench Agent for a Story awaiting bench verification (ADR-0012).
+# `sync_slot` first: the checkout may hold another Story's branch, and whether
+# an agent may drive the bench is read from the base, never from a branch nobody
+# has approved. It runs again afterwards, to let go of the bench anchor.
+bench_story() {
+  local issue="$1" story_file rc=0
+  sync_slot || return 1
+  story_file="$(mktemp)" || return 1
+  UNIT_FILES+=("$story_file")
+  if ! gh issue view "$issue" --json number,title,labels,body,state >"$story_file" 2>/dev/null; then
+    log "cannot fetch #$issue for its bench run"
+    remove_unit_files
+    return 1
+  fi
+  run_long /dev/null "" "$RALPH_BIN" --bench-story "$story_file" "$RALPH_CONFIG" || rc=$?
+  remove_unit_files
+  sync_slot || true
+  return "$rc"
+}
+
 # Checkpoint a Story In Review when its review window closes. The Handoff is
 # **comment-only**: the Story's work is already pushed, and a commit -- even the
 # empty one a normal checkpoint writes -- would move the head the reviewer's
@@ -691,7 +711,7 @@ preflight() {
   # leave the backlog half-edited the way that tick did.
   local sub usage missing=()
   usage="$("$RALPH_BIN" --help 2>&1 || true)"
-  for sub in --dry-run --remote-claims --reclaim-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
+  for sub in --dry-run --remote-claims --reclaim-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --bench-story --prune-tooling --fallback-issue; do
     grep -qF -- "$sub" <<<"$usage" || missing+=("$sub")
   done
   if (( ${#missing[@]} )); then
@@ -727,7 +747,7 @@ preflight_only() {
       PREFLIGHT_STEP="dry run" rc=2
     else
       case "${action%% *}" in
-        no-work|halt|resume|start) ;;
+        no-work|halt|resume|bench|start) ;;
         *) log "unrecognized action from --dry-run: $action"
            PREFLIGHT_STEP="dry run" rc=2 ;;
       esac
@@ -1346,6 +1366,33 @@ work_backlog() {
       halt)
         log "loop halted (needs-human); tick complete"
         return 0
+        ;;
+      bench)
+        issue="${action_line##*#}"
+        # Once per Tick, whatever comes of it: a run that produced no verdict
+        # is an infrastructure failure, which the next Tick retries.
+        skipped="$skipped $issue"
+        n=$(( n + 1 ))
+        rc=0
+        take_unit_claims "$issue" || rc=$?
+        if (( rc != 0 )); then
+          (( rc == 1 )) && log "could not claim #$issue; skipping it for this tick"
+          continue
+        fi
+        export RALPH_CLAIM_ISSUE="$issue"
+        log "bench #$issue"
+        rc=0
+        bench_story "$issue" || rc=$?
+        case "$rc" in
+          0) ;;
+          "$RC_CLAIM_LOST") claim_lost "$issue" ;;
+          "$RC_SESSION_LIMIT")
+            log "session limit reached while verifying #$issue; ending tick (next tick retries)"
+            return 0
+            ;;
+          *) log "bench run for #$issue reached no verdict (exit $rc); the next tick retries" ;;
+        esac
+        continue
         ;;
       resume|start)
         issue="${action_line##*#}"
