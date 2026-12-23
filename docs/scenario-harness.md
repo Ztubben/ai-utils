@@ -129,7 +129,8 @@ Use `steps` for deterministic interleaving, within the `ticks` budget:
 | `tick` | Run the named Slot's real Tick to its end. |
 | `tick`, `pause: after-claim` | Wait until the scripted Implementation Agent starts with its Story's Claim, then suspend the entire Tick process group before the agent does work. The heartbeat pauses too. |
 | `tick`, `pause: issue-view`, `issue: N` | Suspend at the fresh issue read for reconciliation, before the fake takes its state lock. |
-| `tick`, `pause: bench-run` | The same, when the scripted Bench Agent starts: the Slot holds the Bench Claim and has not touched the bench. |
+| `tick`, `pause: bench-checkout` | Suspend once the Slot, holding the Bench Claim, is detached at the bench anchor and before a Bench Agent is launched (a `post-checkout` hook in its clone). |
+| `tick`, `pause: bench-run` | As `after-claim`, when the scripted Bench Agent starts: the Slot holds the Bench Claim and has not touched the bench. |
 | `resume` | Release that agent's barrier and continue the paused Tick to its end. |
 | `expire` | Replace the paused Slot's Story lease on the real remote with an expired lease of the same holder, by compare-and-swap. `"claim": "bench"` expires its Bench Claim instead. No wall-clock lease wait is needed. |
 

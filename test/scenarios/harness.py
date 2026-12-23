@@ -469,7 +469,7 @@ class World:
             if slot in self.active:
                 raise ScenarioFailure('Slot %s already has an active Tick' % slot)
             pause = step.get('pause')
-            if pause not in (None, 'after-claim', 'bench-run', 'issue-view'):
+            if pause not in (None, 'after-claim', 'bench-checkout', 'bench-run', 'issue-view'):
                 raise ScenarioFailure('unknown pause point: %s' % pause)
             if pause:
                 for suffix in ('.paused', '.resume'):
@@ -477,7 +477,13 @@ class World:
                         os.unlink(gate + suffix)
                 env['SCENARIO_PAUSE'] = gate
                 env['SCENARIO_PAUSE_PHASE'] = {'after-claim': 'iteration',
+                                               'bench-checkout': 'bench-checkout',
                                                'bench-run': 'bench'}.get(pause, '')
+                if pause == 'bench-checkout':
+                    hook = os.path.join(self.slot_checkout(slot), '.git', 'hooks',
+                                        'post-checkout')
+                    if not os.path.lexists(hook):
+                        os.symlink(os.path.join(FAKES, 'post-checkout'), hook)
                 if pause == 'issue-view':
                     env['SCENARIO_PAUSE_ISSUE'] = str(step['issue'])
             # One Tick's own profiles, over the world's. A Slot that resumes

@@ -138,6 +138,36 @@ class OneBenchClaim(unittest.TestCase):
         self.step(world, "1", "tick")
         self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
 
+    def test_a_bench_claim_lost_before_the_launch_launches_no_agent(self):
+        # F-1 of PR #241 round 1: Slot 1 sleeps while it checks out the anchor.
+        world = self.world(harness.load("two_slots_one_bench"))
+
+        def bench_runs():
+            return [(c["slot"], c["story"]) for c in world.calls()
+                    if c.get("phase") == "bench"]
+        self.step(world, "1", "tick", pause="bench-checkout")
+        self.assertEqual(world.paused_story("1"), 1)
+        self.step(world, "1", "expire", claim="bench")
+        self.step(world, "2", "tick", pause="bench-run")
+        self.assertEqual(world.paused_story("2"), 2)
+        # Slot 2's Bench Agent is on the bench for all of this.
+        output = self.step(world, "1", "resume")
+        self.assertIn("the Bench Claim held by", output)
+        self.assertIn("bench run for #1 reached no verdict", output)
+        self.assertEqual(bench_runs(), [])
+        self.assertEqual(self.reports(world, "1"), [])
+        story = world.state()["issues"]["1"]
+        self.assertEqual(story["state"], "OPEN")
+        self.assertIn("state:awaiting-bench", story["labels"])
+        self.assertNotIn("needs-human", story["labels"])
+        self.assertIn("refs/ralph/claims/bench", self.claims(world))
+        # The run that held the bench is unharmed, and #1 is verified later.
+        self.step(world, "2", "resume")
+        self.assertEqual(len(self.reports(world, "2")), 1)
+        self.step(world, "1", "tick")
+        self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
+        self.assertEqual(sorted(story for _, story in bench_runs()), [1, 2])
+
     def test_the_bench_claim_is_released_whatever_the_outcome(self):
         for profile in ("cooperative", "invalid-output", "session-limit"):
             with self.subTest(profile):

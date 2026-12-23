@@ -577,7 +577,8 @@ for the code it touches. Add a new learning here, in the file that owns it.
   heartbeat and released by `release_story_claim`. `bench -` (exit 3) means it is held elsewhere.
   Selection gets `bench` in the claimed set and returns no bench action; everything else is
   selected as usual. A Bench Claim that cannot be released is logged and does not end the Tick.
-  `ralph_bench` asks for it again after the run (`fence_bench`): lost means exit 12 and no
+  `ralph_bench` asks for it again (`fence_bench`) right before the launch, since a machine can
+  sleep during the anchor checkout, and after the run: lost means exit 12, and no launch or no
   verdict, not exit 21, because the Story's own Claim is still held.
   GOTCHA: Claim names are now `int` or `"bench"`; sort them with `_by_name`.
   Covered by `test_claim.py`, `test_reclaim.py`, `test_select_story.py`, the world

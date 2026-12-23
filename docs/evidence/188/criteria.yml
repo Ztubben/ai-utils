@@ -7,6 +7,7 @@ criteria:
   2:
     command:
       - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_the_bench_claim_is_released_whatever_the_outcome
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_bench_claim_lost_before_the_launch_launches_no_agent
       - python3 -m unittest discover -s test/unit -p test_claim.py -k test_a_bench_unit_takes_the_bench_claim_last_and_releases_it
   3:
     command:

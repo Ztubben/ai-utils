@@ -12,7 +12,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   not the code. A test that needs a Slot sets `RALPH_SLOT` in its own child env.
 
 - Multi-Slot scenarios (#138) declare `slots` and interleave explicit `steps`
-  (`tick`, `tick` with `pause: after-claim` or `bench-run`, `resume`, `expire`); the default stays
+  (`tick`, `tick` with `pause: after-claim`, `bench-checkout` or `bench-run`, `resume`, `expire`); the default stays
   Slot 1. All Slots share the real bare remote and locked fake GitHub state.
   The after-claim barrier is in the scripted agent, before any work, and the
   harness suspends the entire Tick process group, including its heartbeat.
