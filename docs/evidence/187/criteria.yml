@@ -1,0 +1,21 @@
+criteria:
+  1:
+    evidence: docs/evidence/187/red-scenario.txt
+    command: python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_continuing_run
+  2:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k AContinuingReportNamesItsNextCheck
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_a_continuing_report_without_a_future_check_records_nothing
+  3:
+    command:
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_continuing_run
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k WhenABenchRunIsDue -k test_a_continuing_report_is_posted_and_changes_nothing_else
+      - python3 -m unittest discover -s test/unit -p test_select_story.py -k ench -k test_dry_run_says_when_a_bench_run_is_due
+  4:
+    command:
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_it_holds_the_time_and_every_earlier_report_in_order -k test_a_resumed_run_is_not_flashed_over
+      - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_continuing_run
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_bench.py -k test_only_reports_for_the_current_anchor_are_carried_over -k WhenABenchRunIsDue -k test_an_edited_procedure_starts_a_fresh_run
+  6:
+    ci: test

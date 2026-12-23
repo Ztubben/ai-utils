@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/Ztubben/ai-utils/schema/bench.schema.json",
   "title": "Bench Report (ralph-bench/v1)",
-  "description": "What a Bench Agent returns after running a HIL Story's Bench Test Procedure at its bench anchor (ADR-0012). Rules a schema cannot state (the anchor, one entry per step, a verdict its steps support) are in lib/ralph_bench.py.",
+  "description": "What a Bench Agent returns after running a HIL Story's Bench Test Procedure at its bench anchor (ADR-0012). Rules a schema cannot state (the anchor, one entry per step, a verdict its steps support, a next check in the future) are in lib/ralph_bench.py.",
   "type": "object",
   "additionalProperties": false,
   "required": ["contract", "anchor", "verdict", "summary", "steps"],
@@ -13,7 +13,12 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     },
-    "verdict": { "type": "string", "enum": ["pass", "fail", "needs-human"] },
+    "verdict": { "type": "string", "enum": ["pass", "fail", "needs-human", "continuing"] },
+    "next_check": {
+      "description": "When to run the Bench Agent again, in UTC. Only with the verdict `continuing`, which requires it.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
     "summary": { "type": "string", "pattern": "\\S" },
     "steps": {
       "description": "One entry per step of the Bench Test Procedure, in its order.",
