@@ -10,6 +10,10 @@ here, in the file that owns it.
   `ralph_review_respond.conduct`, with a `publish` that does nothing and the comments kept in
   memory. Never call `run_round`, `respond_to_review`, model assignment or the Token Ledger from
   here: they publish, or change live state.
+- Pure: `resolve_pairing`, `score_findings`, `usage_rows` and
+  `render_report`. Side effects: `Workspace`, `ensure_commits` (the only network access, a fetch
+  of a pinned commit the clone lacks), `Replay`, and the run-directory helpers. Keep new scoring
+  or report logic on the pure side.
 - **Isolation** is `Workspace` + `isolated_env`. A checkout is `git init` plus a fetch of one
   pinned commit from the local clone, so the solution is not in its history and there is no
   remote. The child environment drops `RALPH_*`, `GIT_*`, the GitHub tokens and the SSH agent,

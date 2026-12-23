@@ -666,8 +666,9 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 
 The Python logic in `lib/` is pure (returns result objects; no I/O side effects),
 and side-effecting commands use a **plan → run** split: a pure planner emits the
-git/gh commands as argv lists (unit-tested), and a thin runner executes them
-fail-fast. No plan ever commits on `main` itself; `main` may be the base.
+git/gh commands as argv lists (unit-tested), and a thin runner in the same module
+executes them fail-fast. `ralph --capture` and `ralph --replay` are runners too: they
+read or launch as they go, and keep their scoring and rendering in pure functions. No plan ever commits on `main` itself; `main` may be the base.
 
 ## Comparing model pairings
 
@@ -837,7 +838,7 @@ ai-utils setting — every target repository gets it.
 bin/
   ralph          Bash CLI entrypoint — dispatches subcommands to lib/.
   ralph.sh       The unattended tick: Slot + flock → validate → ceiling → select → iterate → complete.
-lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML). No network, no side effects.
+lib/*.py         Pure logic (Python 3, stdlib + jsonschema + PyYAML), plus the runners of side-effecting commands.
   ralph_config.py   .ralph.yml validation + default application.
   ralph_story.py    Canonical story-format checker + label normalization.
   ralph_select.py   Selection engine: normalize → select_next → Action.

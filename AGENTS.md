@@ -9,6 +9,10 @@ not HITL) and `docs/adr/0001–0011`.
 - `bin/ralph` — bash CLI entrypoint; dispatches subcommands, delegates logic to `lib/`.
 - `bin/ralph.sh` — the unattended **tick** loop (orchestration only; the scheduler runs it).
 - `lib/*.py` — pure logic (Python 3, stdlib + `jsonschema` + `PyYAML`). No network, no side effects.
+  The exception is a module that backs a side-effecting subcommand (e.g. `ralph_claim`,
+  `ralph_feature`, `ralph_capture`, `ralph_replay`): it also holds the runner that calls git, `gh`
+  or a provider CLI and writes files. Keep decisions (planning, validation, scoring, rendering)
+  in functions apart from that runner, so they are testable without it.
 - `schema/*.json` — shipped JSON-schemas (e.g. `ralph.schema.json` for `.ralph.yml`).
 - `skills/*/SKILL.md` — authoring skills shipped with the tool (e.g. `ralph-story`, which
   specializes `to-issues` to emit the canonical backlog shape). A skill's `examples/` hold
