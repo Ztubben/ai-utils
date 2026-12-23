@@ -65,7 +65,7 @@ A required property of every story: the code it adds must be reachable and exerc
 _Avoid_: vertical slice, tracer bullet (use "independently verifiable")
 
 **Gating steps**:
-The project-specific set of quality checks Ralph must run and pass before a story counts (e.g. build, unit tests, lint). Declared by each superproject, run **locally** by Ralph (a local mirror of CI, kept low-verbosity to save cost and context), and configurable — the superproject decides which steps Ralph runs.
+The project-specific set of quality checks Ralph must run and pass before a story counts (e.g. build, unit tests, lint). Declared by each superproject, run **locally** by Ralph (a local mirror of CI, kept low-verbosity to save cost and context), and configurable — the superproject decides which steps Ralph runs. A step may instead be **deferred** (`runs: github`): Ralph never runs it, and no review round starts on a pull-request head until the step's check has passed there.
 
 **Awaiting Bench Verification**:
 The state a HIL story enters after Ralph has implemented it and CI is green, but before the human has confirmed the behavior on the bench. On entering this state the story records its completion commit, and the human verifies at that commit. Ralph may keep implementing other stories that are **not blocked by** a story in this state — including siblings of the same Feature, which build on its merged code — but it must not start a story that depends on one. A Feature is refused integration into the base branch while any of its HIL stories is still unverified, so unverified hardware code reaches the Feature Branch and never the base branch.

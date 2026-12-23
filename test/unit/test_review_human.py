@@ -370,6 +370,12 @@ class ArbitrationPromptV1(unittest.TestCase):
         self.assertIn("force-push", low)
         self.assertIn("ralph --run-gating", low)
 
+    def test_it_leaves_a_deferred_step_to_github(self):
+        text = " ".join(self.text.split())
+        for directive in ("Run targeted tests", "`runs: github`",
+                          "Never run a deferred step's full command yourself"):
+            self.assertIn(directive, text)
+
     def test_uses_hil_terminology_not_hitl(self):
         self.assertNotIn("HITL", self.text)
 

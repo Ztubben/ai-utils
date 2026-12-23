@@ -134,6 +134,54 @@ class CriteriaMappingFollowsTheHead(unittest.TestCase):
         self.assertEqual(pr["body"], reviewed[1][2])
 
 
+class DeferredGateWaitsForGitHub(unittest.TestCase):
+    """#216: what each Review Agent was told about CI when it was launched."""
+
+    def run_world(self, **changes):
+        spec = harness.load("deferred_gate_waits_for_github")
+        spec["config"]["gating"][0].update(changes.pop("step", {}))
+        spec["github"].update(changes.pop("github", {}))
+        spec["config"]["review"].update(changes.pop("review", {}))
+        spec.update(changes)
+        result = harness.run_scenario(spec, keep=True)
+        self.addCleanup(result.world.cleanup)
+        return result, [c for c in result.world.calls() if c.get("phase") == "review"]
+
+    def ci_status(self, call):
+        text = call["prompt"].split("## Current CI Status", 1)[1]
+        return [entry["conclusion"] for entry in json.loads(
+            text.split("```json\n", 1)[1].split("\n```", 1)[0])
+            if entry.get("name") == "test"]
+
+    def test_every_reviewed_head_had_already_passed(self):
+        result, reviews = self.run_world()
+        (pr,) = result.world.state()["pulls"].values()
+        self.assertEqual(pr["state"], "MERGED")
+        self.assertEqual(len({c["head"] for c in reviews}), 2)
+        self.assertEqual([self.ci_status(c) for c in reviews], [["SUCCESS"]] * 2)
+
+    def test_a_local_step_is_reviewed_while_ci_still_runs(self):
+        _, reviews = self.run_world(step={"runs": "local", "run": "true"})
+        self.assertEqual(self.ci_status(reviews[0]), [None])
+
+    def test_a_failing_check_is_repaired_and_never_reviewed(self):
+        # #228: the same check on every head, so the Attempts run out.
+        red = {"ci": [{"__typename": "CheckRun", "name": "test",
+                       "status": "COMPLETED", "conclusion": "FAILURE"}],
+               "ci_pending_reads": 0}
+        result, reviews = self.run_world(
+            github=red, ticks=1, expect={"1": "blocked"})
+        self.assertEqual(reviews, [])
+        self.assertIn("repair", [c.get("phase") for c in result.world.calls()])
+
+    def test_an_unfinished_check_is_never_reviewed_and_the_log_says_why(self):
+        result, reviews = self.run_world(
+            github={"ci_pending_reads": 10 ** 6}, review={"wait_minutes": 0.05},
+            ticks=1, expect={"1": "in-review"})
+        self.assertEqual(reviews, [])
+        self.assertIn("checks/test: pending", result.outputs[0])
+
+
 class RunnerGoesRed(unittest.TestCase):
     def test_a_story_short_of_its_expected_state_fails_the_scenario(self):
         spec = harness.load("afk_happy_path")

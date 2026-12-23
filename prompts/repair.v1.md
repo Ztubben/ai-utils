@@ -29,9 +29,12 @@ checked out:
 3. Fix the cause with the smallest change that follows the repository's patterns. Fixes
    are test-first like any other Ralph work. Never make a check green by weakening,
    skipping or deleting what it verifies.
-4. Re-run the Story's gating steps (`ralph --run-gating`), then commit with a message that
-   references the Story and names the check, e.g. `fix(#42): sort names before comparing
-   (CI check test)`.
+4. Run targeted tests that exercise your fix, then the Story's gating steps
+   (`ralph --run-gating`). A step with `runs: github` in `.ralph.yml` is deferred to GitHub,
+   and that command only names it.
+   **Never run a deferred step's full command yourself.**
+   Then commit with a message that references the Story and names the check, e.g.
+   `fix(#42): sort names before comparing (CI check test)`.
 
 ## When there is nothing to fix here
 

@@ -39,8 +39,11 @@ Your work goes on top of the reviewed commit as **new commits**:
 3. Keep the change the size of the request. This is not an invitation to refactor.
 4. If your change moves which check exercises an acceptance criterion, update
    `criteria.yml` in the Story's Evidence folder in the same commit.
-5. Re-run the Story's gating steps (`ralph --run-gating`) before you finish. Do not leave
-   the branch red — the new head goes straight to CI and to a fresh review round.
+5. Run targeted tests that exercise your change, then the Story's gating steps
+   (`ralph --run-gating`) before you finish. A step with `runs: github` in `.ralph.yml` is
+   deferred to GitHub, and that command only names it.
+   **Never run a deferred step's full command yourself.**
+   Do not leave the branch red — the new head goes to CI and to a fresh review round.
 6. Commit referencing the Story and the human's request, e.g.
    `fix(#42): move the guard into the caller, as requested in review`.
 

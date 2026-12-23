@@ -181,6 +181,21 @@ def _required_errors(pull_request, required):
     return errors
 
 
+def deferred_errors(pull_request, deferred):
+    """What keeps a review round from starting on this head (#216).
+
+    Each `deferred` step (`ralph_config.deferred_steps`) ran nowhere but on
+    GitHub, so its check must have succeeded on this head before a model
+    invocation is spent on it. No deferred step, no wait.
+    """
+    if not deferred:
+        return []
+    return _required_errors(pull_request, deferred) + [
+        "checks/%s: %s" % (_name(entry), _verdict(entry))
+        for entry in _rollup(pull_request)
+        if _name(entry) in deferred and _verdict(entry) != "passing"]
+
+
 def gate_for(pull_request, comments, protected=(), required=None):
     """Is this head allowed to complete, and if not, why not.
 

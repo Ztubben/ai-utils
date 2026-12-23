@@ -464,6 +464,8 @@ class ThePrompt(unittest.TestCase):
             text = re.sub(r"\s+", " ", fh.read())
         for rule in ("one attempt", "**Never push**", "git add -A",
                      "**only in the conflicted paths**", "**separate commit**",
+                     "`runs: github`",
+                     "Never run a deferred step's full command yourself",
                      "**unsure**", "ralph-conflict/v1", "HIL"):
             self.assertIn(rule, text)
 

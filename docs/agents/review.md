@@ -395,6 +395,13 @@ for the code it touches. Add a new learning here, in the file that owns it.
   failed step, so waiting never competes with new work (a completed, blocked, escalated or
   held Story has nothing left to wait for, and the tick goes on); the Story keeps `state:in-review`, which is what makes the
   next tick resume it (and rediscover its pull request) ahead of any `state:ready` work.
+  (6) A gating step with `runs: github` (#216) holds a round back: where `next_step` would
+  return `REVIEW` it returns `WAIT` while `ralph_review_complete.deferred_errors` reports
+  anything on the current head (missing or pending). `RESPOND`,
+  `ARBITRATE`, `UPDATE` and `ESCALATE` do not wait. `run_round` refuses the same head, so
+  `--review-round` by hand cannot skip the wait. CI time now counts against
+  `review.wait_minutes`, and an expired window prints which deferred check is not green. A
+  check that finished red is repaired instead of waited for (#228).
   The tick-level lock guarantee is tested with a `RALPH_LOCK_PROBE` `flock -n` probe fired
   from inside the mock `gh` — it reports "free" when nothing holds the lock, so the
   assertion is not vacuous.
@@ -522,6 +529,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   The new head has no records of its own, so no approval carries over to it.
   With the budget spent, a red *resolved conflict* gets its owed review (#219) before the repair:
   the repaired head would not be the resolution any more, and would escalate unreviewed.
+  A red *deferred* check (#216) is the exception, because it keeps that review from starting.
 - **One repair per head, across Ticks and Slots**: `ralph-ci-repair:v1 head=SHA`
   (`ralph_review.ci_repaired`) is written *inside* the Attempt comment, so a head never has
   one without the other. It is written after a run that finished normally and **before** the

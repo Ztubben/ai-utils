@@ -256,6 +256,66 @@ class NextStep(unittest.TestCase):
                                         required=("test",)),
             ralph_review_wait.WAIT)
 
+    def checked(self, *entries, head=HEAD):
+        return dict(pull_request(head=head), statusCheckRollup=list(entries))
+
+    def run_of(self, conclusion, status="COMPLETED", name="test"):
+        return {"name": name, "status": status, "conclusion": conclusion}
+
+    def test_a_deferred_check_that_is_not_green_holds_the_review_back(self):
+        # #216: the reviewer must not spend a round on a head CI may refuse.
+        # What waiting cannot turn green is repaired instead (#228).
+        wait, repair = ralph_review_wait.WAIT, ralph_review_wait.REPAIR
+        for why, entries, step in (
+                ("missing", [], wait),
+                ("another check", [self.run_of("SUCCESS", name="lint")], wait),
+                ("pending", [self.run_of(None, "IN_PROGRESS")], wait),
+                ("failing", [self.run_of("FAILURE")], repair),
+                ("skipped", [self.run_of("SKIPPED")], repair),
+                ("one of two runs", [self.run_of("SUCCESS"), self.run_of("FAILURE")],
+                 repair)):
+            with self.subTest(why):
+                self.assertEqual(ralph_review_wait.next_step(
+                    self.checked(*entries), required=("test",),
+                    deferred=("test",)), step)
+
+    def test_every_deferred_check_green_starts_the_review(self):
+        green = [self.run_of("SUCCESS"), self.run_of("SUCCESS", name="sim")]
+        both = ("test", "sim")
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(*green), required=both, deferred=both),
+            ralph_review_wait.REVIEW)
+        self.assertEqual(ralph_review_wait.next_step(
+            self.checked(green[0]), required=both, deferred=both),
+            ralph_review_wait.WAIT)
+
+    def test_local_steps_alone_never_hold_the_review_back(self):
+        for entries in ([], [self.run_of(None, "IN_PROGRESS")]):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(*entries), required=("test",)),
+                ralph_review_wait.REVIEW)
+
+    def test_a_dispute_and_a_resolved_conflict_wait_for_the_deferred_check_too(self):
+        disputed = dict(self.stamps(1), statusCheckRollup=[self.run_of(None, "IN_PROGRESS")])
+        self.assertEqual(ralph_review_wait.next_step(
+            disputed, comments=[self.changes_requested(), self.answer()],
+            max_rounds=3, deferred=("test",)), ralph_review_wait.WAIT)
+        resolved = {"body": ralph_review.base_update_record(
+            {"head": HEAD, "from": "0" * 40, "review": None,
+             "conflict": {"merge": "d" * 40}})}
+        for check, step in (
+                (self.run_of(None, "IN_PROGRESS"), ralph_review_wait.WAIT),
+                (self.run_of("SUCCESS"), ralph_review_wait.REVIEW)):
+            self.assertEqual(ralph_review_wait.next_step(
+                self.checked(check), comments=[resolved],
+                deferred=("test",)), step)
+
+    def test_a_requested_change_is_answered_without_waiting_for_ci(self):
+        reviewed = dict(self.stamps(1), statusCheckRollup=[self.run_of("FAILURE")])
+        self.assertEqual(ralph_review_wait.next_step(
+            reviewed, comments=[self.changes_requested()], max_rounds=3,
+            deferred=("test",)), ralph_review_wait.RESPOND)
+
     def test_an_ordinary_human_comment_changes_nothing(self):
         # AC (#58): a comment is a comment; the negotiation carries on.
         reviewed = pull_request(reviews=[
@@ -446,6 +506,20 @@ class RedCheck(unittest.TestCase):
             self.assertEqual(
                 self.step(self.red(reviewed=False), *comments, max_rounds=2),
                 ralph_review_wait.REPAIR)
+            # That review never starts while a deferred check is red (#216).
+            self.assertEqual(
+                self.step(self.red(reviewed=False), *comments, max_rounds=1,
+                          deferred=("test",)),
+                ralph_review_wait.REPAIR)
+
+    def test_a_red_deferred_check_is_repaired_and_a_pending_one_waited_for(self):
+        self.assertEqual(
+            self.step(self.red(reviewed=False), deferred=("test",)),
+            ralph_review_wait.REPAIR)
+        self.assertEqual(
+            self.step(self.red(reviewed=False, status="IN_PROGRESS",
+                               conclusion=""), deferred=("test",)),
+            ralph_review_wait.WAIT)
 
     def test_a_repair_is_acted_on_and_counted_as_an_invocation(self):
         clock, steps = Clock(), []

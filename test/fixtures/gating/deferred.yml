@@ -1,0 +1,11 @@
+version: 1
+gating:
+  # A deferred step runs on GitHub, so this must never run here.
+  - name: hil-sim
+    run: echo SHOULD_NOT_RUN; exit 9
+    runs: github
+  - name: lint
+    run: 'true'
+    runs: local
+notify:
+  github: octocat

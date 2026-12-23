@@ -363,6 +363,18 @@ def run_round(story, pull_request, config, root, comments=None):
               % (head, pull_request.get("number", "?")))
         return 0
 
+    # Imported here: ralph_review_complete imports this module.
+    import ralph_review_complete
+    unmet = ralph_review_complete.deferred_errors(
+        pull_request, ralph_config.deferred_steps(config))
+    if unmet:
+        # The in-tick wait never gets here; a round started by hand can (#216).
+        sys.stderr.write("REFUSED: review-round (a gating step deferred to "
+                         "GitHub has not passed on this head)\n")
+        for error in unmet:
+            sys.stderr.write("  - %s\n" % error)
+        return 2
+
     round_no = next_round(comments)
     try:
         context, diff = ralph_review_context.bundle_for(

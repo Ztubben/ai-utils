@@ -1,0 +1,7 @@
+version: 1
+gating:
+  - name: test
+    run: echo SHOULD_NOT_RUN; exit 9
+    runs: github
+notify:
+  github: octocat
