@@ -1,16 +1,18 @@
-"""`ralph --status`: a read-only report of every Loop on this machine (#197, PRD #196).
+"""`ralph --status`: a read-only report of every Loop on this machine (#197, #198, PRD #196).
 
 The health and attention rules are tested on the pure `build_report`. The rest
-runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`, `gh`
+runs the real `bin/ralph` with logging fakes of `systemctl`, `journalctl`, `ps`, `gh`
 and `git` on `PATH`: what it discovers, what it prints, its exit code, and that
 it changes nothing.
 """
 from datetime import datetime, timezone
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -18,6 +20,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 sys.path.insert(0, os.path.join(REPO_ROOT, "lib"))
 
 import ralph_agent  # noqa: E402
+import ralph_claim  # noqa: E402
+import ralph_slot  # noqa: E402
 import ralph_status  # noqa: E402
 
 RALPH = os.path.join(REPO_ROOT, "bin", "ralph")
@@ -237,6 +241,183 @@ class Repositories(unittest.TestCase):
         self.assertEqual(found["loops"][1]["name"], "o/b")
 
 
+def claim(issue, holder="box:1", left=600, clone="c1", error=None):
+    return {"issue": issue, "holder": holder, "expiry": NOW.timestamp() + left,
+            "clone": clone, "error": error}
+
+
+def process(pid, ppid, args, elapsed=60):
+    return {"pid": pid, "ppid": ppid, "elapsed": elapsed, "args": args}
+
+
+def running(name="ralph.service", repo="/code/app", **props):
+    return service(name, repo, **dict(
+        {"ActiveState": "activating", "SubState": "start", "MainPID": "100"}, **props))
+
+
+TREE = [process(1, 0, "/sbin/init"), process(100, 1, "bash /r/bin/ralph.sh"),
+        process(101, 100, "python3 /r/lib/ralph_agent.py launch implementation"),
+        process(102, 101, "claude --print", 7500),
+        process(103, 102, "/bin/bash -c codex exec"), process(104, 103, "codex exec", 9)]
+
+
+class Work(unittest.TestCase):
+    def build(self, services=None, claims=(), issues=None, slots=None, processes=TREE,
+              active=(), stall_after=4 * 3600, repositories=None):
+        services = services or [running()]
+        return ralph_status.build_report({
+            "host": "box", "monotonic": 0.0, "services": services, "journals": {},
+            "timers": [timer(unit["Id"].replace(".service", ".timer")) for unit in services],
+            "repositories": repositories or {"/code/app": {
+                "name": "o/app", "error": None, "claims": list(claims), "issues": issues or {}}},
+            "slots": slots or {unit["Id"]: {
+                "path": "/code/app.ralph-slot-1", "branch": None, "branch_issue": None,
+                "clone": "c1"} for unit in services},
+            "processes": {"list": processes, "error": None}, "active": list(active),
+        }, NOW, stall_after)
+
+    def on_branch(self, issue):
+        return {"ralph.service": {"path": "/s", "branch": "ralph/%d-x" % issue,
+                                  "branch_issue": issue, "clone": "c1"}}
+
+    def test_the_agent_is_the_one_the_tick_launched_not_one_it_launched_itself(self):
+        found = self.build()
+        self.assertEqual(only_slot(found)["agent"],
+                         {"provider": "claude", "pid": 102, "running_seconds": 7500,
+                          "stalled": False})
+        self.assertEqual(found["attention"], [])
+
+    def test_an_agent_outside_the_units_tree_is_not_its_agent(self):
+        tree = TREE[:3] + [process(500, 1, "claude", 99999)]
+        self.assertIsNone(only_slot(self.build(processes=tree))["agent"])
+        self.assertIsNone(only_slot(self.build([running(MainPID="0")]))["agent"])
+
+    def test_an_agent_is_recognised_by_path_script_and_override(self):
+        for args, provider in (("/home/me/.local/bin/claude --print", "claude"),
+                               ("node /usr/bin/codex exec", "codex"),
+                               ("/opt/my agent --print", "claude"),
+                               ("bash /opt/my agent --print", "claude")):
+            with self.subTest(args=args):
+                found = self.build([running(Environment='"RALPH_CLAUDE=/opt/my agent"')],
+                                   processes=[TREE[1], process(7, 100, args)])
+                self.assertEqual(only_slot(found)["agent"]["provider"], provider)
+
+    def test_an_agent_past_the_threshold_is_stalled(self):
+        found = self.build(stall_after=7499)
+        self.assertTrue(only_slot(found)["agent"]["stalled"])
+        self.assertEqual(kinds(found), ["stalled-agent"])
+        self.assertEqual(found["attention"][0]["unit"], "ralph.service")
+        self.assertIn("pid 102", found["attention"][0]["reason"])
+        self.assertEqual(self.build(stall_after=7500)["attention"], [])
+
+    def test_the_default_threshold_is_four_hours(self):
+        for elapsed, expected in ((14400, []), (14401, ["stalled-agent"])):
+            found = report([running()], [timer()])
+            self.assertEqual(found["stall_after"], 14400)
+            tree = [TREE[1], process(7, 100, "claude", elapsed)]
+            self.assertEqual(kinds(self.build(processes=tree)), expected)
+
+    def test_durations(self):
+        for text, seconds in (("4h", 14400), ("90m", 5400), ("1h30m", 5400), ("2d", 172800),
+                              ("45s", 45), ("0h", None), ("4", None), ("h", None),
+                              ("-1h", None), ("", None)):
+            self.assertEqual(ralph_status.parse_duration(text), seconds, text)
+
+    def test_the_story_of_a_feature_slot_is_the_branchs_not_the_prds(self):
+        found = self.build(claims=[claim(5), claim(7)], slots=self.on_branch(7),
+                           issues={7: {"title": "Seven"}})
+        slot = only_slot(found)
+        self.assertEqual(slot["story"], {"number": 7, "title": "Seven"})
+        self.assertEqual((slot["worktree"], slot["branch"]), ("/s", "ralph/7-x"))
+
+    def test_without_a_branch_the_story_is_the_claim_that_is_no_parent(self):
+        issues = {5: {"number": 5, "title": "PRD", "body": "", "labels": [{"name": "prd"}]},
+                  7: {"number": 7, "title": "Seven", "body": "Parent: #5", "labels": []}}
+        found = self.build(claims=[claim(5), claim(7)], issues=issues)
+        self.assertEqual(only_slot(found)["story"]["number"], 7)
+        self.assertIsNone(only_slot(self.build(claims=[claim(5), claim(7)]))["story"])
+
+    def test_the_claim_beats_a_stale_branch(self):
+        found = self.build(claims=[claim(9)], slots=self.on_branch(7))
+        self.assertEqual(only_slot(found)["story"]["number"], 9)
+
+    def test_another_clones_claim_is_not_this_slots_story(self):
+        self.assertIsNone(only_slot(self.build(claims=[claim(9, clone="c2")]))["story"])
+
+    def test_an_idle_slot_shows_no_work(self):
+        slot = only_slot(self.build([service()], slots=self.on_branch(7)))
+        self.assertEqual([slot[key] for key in ("story", "worktree", "branch", "agent")],
+                         [None] * 4)
+
+    def test_branch_names_follow_the_configured_pattern(self):
+        for branch, pattern, issue in (("ralph/12-a-34", "ralph/{issue}-{slug}", 12),
+                                       ("s/a-34/12", "s/{slug}/{issue}", 12),
+                                       ("main", "ralph/{issue}-{slug}", None),
+                                       (None, "ralph/{issue}-{slug}", None)):
+            self.assertEqual(ralph_status.branch_issue(branch, pattern), issue)
+
+    def test_a_live_claim_of_a_running_slot_needs_no_attention(self):
+        found = self.build(claims=[claim(7), claim(8, clone=None)])
+        self.assertEqual(found["attention"], [])
+        self.assertEqual(found["loops"][0]["claims"][0], {
+            "issue": 7, "holder": "box:1", "expiry": "2026-12-21T12:10:00Z",
+            "expired": False, "orphaned": False, "error": None})
+
+    def test_an_expired_claim_is_flagged_whoever_holds_it(self):
+        for holder in ("box:1", "elsewhere:1"):
+            found = self.build(claims=[claim(7, holder, left=0)])
+            self.assertEqual(kinds(found), ["expired-claim"])
+            self.assertTrue(found["loops"][0]["claims"][0]["expired"])
+            self.assertIn("#7 held by " + holder, found["attention"][0]["reason"])
+
+    def test_a_claim_of_a_slot_of_this_host_that_is_not_running_is_orphaned(self):
+        for held, services in ((claim(7), [service()]),
+                               (claim(7, clone=None), [service()]),
+                               (claim(7, "box:2"), [running()])):  # a burst that ended
+            found = self.build(services, claims=[held])
+            self.assertEqual(kinds(found), ["orphaned-claim"])
+            self.assertTrue(found["loops"][0]["claims"][0]["orphaned"])
+
+    def test_an_expired_orphan_is_one_attention_item(self):
+        found = self.build([service()], claims=[claim(7, left=-60)])
+        self.assertEqual(kinds(found), ["expired-claim"])
+        self.assertIn("not running", found["attention"][0]["reason"])
+
+    def test_claims_that_only_look_orphaned(self):
+        beat = [process(9, 1, "python3 /r/lib/ralph_claim.py heartbeat-many .ralph.yml "
+                              "7 %s 5 %s" % ("a" * 40, "b" * 40))]
+        for why, held, options in (
+                ("another machine", claim(7, "elsewhere:1"), {}),
+                ("a clone no Loop here runs in", claim(7, clone="c9"), {}),
+                ("a Tick started during collection", claim(7), {"active": ["ralph.service"]}),
+                ("a Tick started by hand", claim(5), {"processes": beat})):
+            with self.subTest(why):
+                self.assertEqual(self.build([service()], claims=[held], **options)
+                                 ["attention"], [])
+
+    def test_a_running_slot_of_another_loop_does_not_cover_an_orphan(self):
+        repositories = {"/code/app": {"claims": [claim(7), claim(8, clone=None)]},
+                        "/code/b": {"claims": []}}
+        found = self.build(
+            [service(), running("b.service", "/code/b")], repositories=repositories,
+            slots={"ralph.service": {"clone": "c1"}, "b.service": {"clone": "c2"}})
+        self.assertEqual(kinds(found), ["orphaned-claim"] * 2)
+
+    def test_an_unreadable_lease_is_a_row_and_a_wild_expiry_is_no_crash(self):
+        found = self.build(claims=[claim(7, left=1e300),
+                                   dict(claim(8, error="bad lease"), holder=None, expiry=None)])
+        self.assertEqual(found["loops"][0]["claims"][1]["error"], "bad lease")
+        self.assertIn("bad lease", ralph_status.render_text(found))
+
+    def test_the_text_view_shows_the_work_and_the_claims(self):
+        text = ralph_status.render_text(self.build(
+            claims=[claim(7)], slots=self.on_branch(7), stall_after=60,
+            issues={7: {"title": "Seven\x1b[2J"}}))
+        for part in ("working on #7 Seven\n", "/s", "ralph/7-x",
+                     "claude, pid 102, running 2h 5m (stalled)", "#7     box:1"):
+            self.assertIn(part, text)
+
+
 class Text(unittest.TestCase):
     def test_attention_comes_before_the_loops(self):
         text = ralph_status.render_text(report([failed()], [timer()]))
@@ -287,6 +468,13 @@ if tool == "systemctl":
         sys.exit("unexpected systemctl %s" % args)
 elif tool == "journalctl":
     print("fatal: loose object is corrupt")
+elif tool == "ps":
+    if world.get("ps_error"):
+        sys.exit(world["ps_error"])
+    for row in world["processes"]:
+        print("%7d %7d %7d %s" % tuple(row))
+elif tool == "gh" and args[:2] == ["issue", "view"]:
+    print(json.dumps(world["issues"][args[2]]))
 elif tool == "gh":
     if os.environ.get("GH_REPO"):  # as the real gh: it wins over the cwd
         print(json.dumps({"nameWithOwner": os.environ["GH_REPO"]}))
@@ -307,13 +495,14 @@ class Command(unittest.TestCase):
         self.log = os.path.join(self.tmp, "calls.log")
         git = subprocess.run(["bash", "-c", "command -v git"], check=True, text=True,
                              stdout=subprocess.PIPE).stdout.strip()
-        for tool in ("systemctl", "journalctl", "gh", "git"):
+        for tool in ("systemctl", "journalctl", "ps", "gh", "git"):
             path = os.path.join(self.bin, tool)
             with open(path, "w") as fh:
                 fh.write(FAKE)
             os.chmod(path, 0o755)
         self.app, self.other = self.repo("app"), self.repo("other")
-        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {}}
+        self.world = {"git": git, "units": {}, "files": [], "unlisted": [], "gh_errors": {},
+                      "processes": [], "issues": {}}
 
     def repo(self, name):
         path = os.path.join(self.tmp, name)
@@ -438,6 +627,106 @@ class Command(unittest.TestCase):
         self.assertEqual([(item["kind"], item["loop"]) for item in document["attention"]],
                          [("unreadable-repository", self.other)])
 
+    def git(self, cwd, *args, **options):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t"] + list(args), cwd=cwd,
+            check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **options).stdout.strip()
+
+    def claim(self, repo, issue, slot, left=600, clone=None, message=None):
+        """A Claim on the real origin, written by a clone the Loop shares nothing with."""
+        writer = os.path.join(self.tmp, "writer")
+        if not os.path.isdir(writer):
+            self.git(self.tmp, "init", "-q", writer)
+        lease = message or ralph_claim.encode(ralph_claim.Lease(slot, time.time() + left, clone))
+        oid = self.git(writer, "commit-tree", self.git(writer, "mktree", input=""), input=lease)
+        self.git(writer, "push", "-q", repo + ".git", "%s:refs/ralph/claims/%d" % (oid, issue))
+
+    def working(self):
+        """`app` runs Slot 2 on Feature Story #7 of PRD #5; `other` is idle, with
+        an orphaned, an expired and a malformed Claim."""
+        host = socket.gethostname()
+        self.git(self.app, "commit", "-q", "--allow-empty", "-m", "x")
+        self.git(self.app, "checkout", "-q", "-b", "ralph/99-the-operators-own")
+        self.slot = self.app + ".ralph-slot-2"
+        self.git(self.app, "worktree", "add", "-q", "-b", "ralph/7-seven", self.slot)
+        clone = ralph_slot.clone_id(self.app, {})
+        self.claim(self.app, 5, host + ":2", clone=clone)
+        self.claim(self.app, 7, host + ":2", clone=clone)
+        self.claim(self.other, 11, host + ":1")
+        self.claim(self.other, 12, "elsewhere:3", left=-7200)
+        self.claim(self.other, 13, "", message="not a lease")
+        self.units(running("ralph@2.service", self.app, Environment="RALPH_SLOT=2"),
+                   timer("ralph@2.timer"),
+                   service("other.service", self.other), timer("other.timer"))
+        self.world["issues"] = {
+            "5": {"number": 5, "title": "The PRD", "body": "", "labels": []},
+            "7": {"number": 7, "title": "Seven", "body": "Parent: #5", "labels": []}}
+        self.world["processes"] = [[100, 1, 8000, "bash /r/bin/ralph.sh"],
+                                   [102, 100, 7500, "claude --print x"]]
+
+    def test_running_work_and_claims_are_read_from_a_real_origin(self):
+        self.working()
+        done = self.status("--json")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        document = json.loads(done.stdout)
+        app, other = document["loops"]
+        slot = app["slots"][0]
+        self.assertEqual(slot["story"], {"number": 7, "title": "Seven"})
+        self.assertEqual((slot["worktree"], slot["branch"]), (self.slot, "ralph/7-seven"))
+        self.assertEqual(slot["agent"], {"provider": "claude", "pid": 102,
+                                         "running_seconds": 7500, "stalled": False})
+        self.assertEqual([(c["issue"], c["holder"]) for c in app["claims"]],
+                         [(5, socket.gethostname() + ":2"), (7, socket.gethostname() + ":2")])
+        self.assertTrue(all(c["expiry"] for c in app["claims"]))
+        self.assertEqual([(c["issue"], c["expired"], c["orphaned"], bool(c["error"]))
+                          for c in other["claims"]],
+                         [(11, False, True, False), (12, True, False, False),
+                          (13, False, False, True)])
+        self.assertEqual([(item["kind"], item["loop"]) for item in document["attention"]],
+                         [("orphaned-claim", self.other), ("expired-claim", self.other)])
+
+    def test_stall_after_sets_the_threshold(self):
+        self.working()
+        for args in (("--stall-after", "2h"), ("--json", "--stall-after=2h")):
+            self.assertIn("has run for 2h 5m, longer than 2h", self.status(*args).stdout)
+        self.assertNotIn("longer than", self.status().stdout)
+        for args in (("--stall-after",), ("--stall-after", "soon")):
+            self.assertEqual(self.status(*args).returncode, 2)
+
+    def test_reading_claims_adds_only_objects(self):
+        self.working()
+        for key, value in (("gc.auto", "1"), ("maintenance.auto", "true"),
+                           ("fetch.writeCommitGraph", "true"), ("fetch.prune", "true")):
+            self.git(self.other, "config", key, value)
+        # A tracking ref that origin does not have: a prune would drop it.
+        self.git(self.other, "commit", "-q", "--allow-empty", "-m", "x")
+        self.git(self.other, "update-ref", "refs/remotes/origin/gone", "HEAD")
+        before = self.snapshot()
+        self.assertEqual(self.status().returncode, 3)
+        after = self.snapshot()
+        changed = {path for path in set(before) | set(after)
+                   if before.get(path) != after.get(path)}
+        self.assertTrue(changed)  # the leases were not there: they were fetched
+        for path in changed:
+            self.assertRegex(path, r"/(app|other)/\.git/objects(/[0-9a-f]{2}(/[0-9a-f]+)?)?$")
+        self.assert_only_reads()
+
+    def test_processes_that_cannot_be_read_are_said_to_be_unknown(self):
+        self.working()
+        self.world["ps_error"] = "ps: broken"
+        self.assertIn("agent:    unknown: ps: broken", self.status().stdout)
+
+    def test_an_unreachable_origin_makes_the_repository_unreadable(self):
+        self.healthy()
+        self.git(self.other, "remote", "set-url", "origin", self.tmp + "/nowhere.git")
+        document = json.loads(self.status("--json").stdout)
+        self.assertEqual([(item["kind"], item["loop"]) for item in document["attention"]],
+                         [("unreadable-repository", self.other)])
+        loop = document["loops"][1]
+        self.assertEqual((loop["name"], loop["claims"]), ("o/other", None))
+        self.assertIn("nowhere.git", loop["error"])
+
     def test_no_systemd_is_an_error_not_a_clean_bill_of_health(self):
         self.world["systemctl_error"] = "Failed to connect to bus"
         done = self.status()
@@ -455,8 +744,15 @@ class Command(unittest.TestCase):
         self.assertEqual(self.status().returncode, 3)
         # No lock file, ref, FETCH_HEAD, index refresh or clone id anywhere.
         self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.assert_only_reads(),
+                         {"systemctl", "journalctl", "ps", "gh", "git"})
+
+    def assert_only_reads(self):
+        """Every logged call is a listed read; the tools that were called."""
         reads = {"systemctl": ("list-units", "list-unit-files", "show"),
-                 "gh": ("repo view",), "git": ("rev-parse",)}
+                 "gh": ("repo view", "issue view"), "ps": ("pid=,ppid=,etimes=,args=",),
+                 "git": ("rev-parse", "worktree list", "ls-remote origin refs/ralph/claims/*",
+                         "show ", "fetch origin ")}
         tools = set()
         for call in self.calls():
             tools.add(call[0])
@@ -465,12 +761,15 @@ class Command(unittest.TestCase):
                     ("--vacuum", "--rotate", "--flush", "--sync"))], call)
                 continue
             words = " ".join(arg for arg in call[1:] if not arg.startswith("-"))
+            if call[:2] == ["git", "fetch"]:
+                self.assertIn("--no-write-fetch-head", call)
+                self.assertRegex(words, r"^fetch origin( [0-9a-f]{40})+$")
             self.assertTrue(words.startswith(reads[call[0]]), call)
-        self.assertEqual(tools, {"systemctl", "journalctl", "gh", "git"})
+        return tools
 
     def test_help_documents_it(self):
         done = subprocess.run([RALPH, "--help"], text=True, stdout=subprocess.PIPE)
-        self.assertIn("ralph --status [--json]", done.stdout)
+        self.assertIn("ralph --status [--json] [--stall-after DURATION]", done.stdout)
 
 
 if __name__ == "__main__":

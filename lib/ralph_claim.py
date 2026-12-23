@@ -342,6 +342,34 @@ def claimed_issues(who, cwd, now=None):
                   if leases[oid].holder != who and not expired(leases[oid], now))
 
 
+def all_claims(cwd):
+    """Every Claim on origin as a dict: `issue`, `holder`, `expiry`, `clone`
+    and `error`, why its lease cannot be read. Writes no ref. One bad lease does
+    not hide the others, and a Claim that moved while being read is read again."""
+    for _ in range(2):
+        refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
+        found = {}
+        try:
+            found = _leases(refs.values(), cwd)
+        except ValueError:
+            for oid in refs.values():
+                try:
+                    found[oid] = _lease(oid, cwd)
+                except ValueError as exc:
+                    found[oid] = str(exc)
+        if not any(isinstance(lease, str) for lease in found.values()):
+            break
+    claims = []
+    for issue, oid in sorted(refs.items()):
+        lease = found[oid]
+        bad = isinstance(lease, str)
+        claims.append({"issue": issue, "holder": None if bad else lease.holder,
+                       "expiry": None if bad else lease.expiry,
+                       "clone": None if bad else lease.clone,
+                       "error": lease if bad else None})
+    return claims
+
+
 def observe(issue, cwd):
     listing = run_plan(verify_plan(issue), cwd)[0]
     oid = _listing(listing).get(int(issue))
@@ -538,11 +566,11 @@ def _refusal(issue, cwd, detail):
 
 
 COMMANDS = ("claim", "claim-unit", "renew-many", "heartbeat-many", "release",
-            "verify", "list", "fence", "holder", "reclaim")
+            "verify", "list", "leases", "fence", "holder", "reclaim")
 USAGE = ("usage: ralph_claim.py {claim ISSUE [CONFIG]|claim-unit ISSUE [CONFIG]"
          "|renew-many CONFIG ISSUE OID [ISSUE OID]..."
          "|heartbeat-many CONFIG ISSUE OID [ISSUE OID]..."
-         "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list"
+         "|release ISSUE OID [ISSUE OID]...|verify ISSUE|list|leases"
          "|fence ISSUE [CONFIG]|holder ISSUE"
          "|reclaim [LOCK_FD]}\n")
 # `claim-unit` took the issue's Claim but not its PRD's: the PRD is held
@@ -706,6 +734,14 @@ def main(argv):
     command, args = argv[0], argv[1:]
     cwd = os.getcwd()
     issue = None
+    if command == "leases":
+        # Every Claim as JSON, for `ralph --status`: no Slot is asking.
+        try:
+            print(json.dumps(all_claims(cwd)))
+            return 0
+        except (ValueError, OSError) as exc:
+            sys.stderr.write("%s\n" % exc)
+            return 2
     try:
         who = holder(os.environ)
         if command == "reclaim":
