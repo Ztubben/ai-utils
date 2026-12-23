@@ -1,5 +1,5 @@
-"""`ralph --status`: every Loop on this machine, its health, its running work and
-the Claims on its origin (#197, #198, PRD #196).
+"""`ralph --status`: every Loop on this machine, its health, its running work, the
+Claims on its origin and its backlog (#197, #198, #199, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
 collected (systemd's own unit properties, processes, journal tails, repository
@@ -26,8 +26,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ralph_agent  # noqa: E402
 import ralph_claim  # noqa: E402
 import ralph_config  # noqa: E402
+import ralph_fallback  # noqa: E402
 import ralph_iterate  # noqa: E402
+import ralph_review  # noqa: E402
+import ralph_review_round  # noqa: E402
+import ralph_select  # noqa: E402
 import ralph_slot  # noqa: E402
+import ralph_story  # noqa: E402
 
 VERSION = "ralph-status/v1"
 EXIT_ATTENTION = 3
@@ -36,6 +41,15 @@ RUNNING, IDLE, FAILED = "running", "idle", "failed"
 FAILED_TICK = "failed-tick"
 TIMER = "timer"
 UNREADABLE = "unreadable-repository"
+BREAKER_HALT = "breaker-halt"
+FALLBACK_ISSUE = "fallback-issue"
+
+# `ralph_select.SCAN` caps open and closed issues together, so closed ones can push
+# an old open issue out of it. What is open is therefore read on its own.
+OPEN_ISSUES = ["gh", "issue", "list", "--state", "open", "--limit", "1000",
+               "--json", "number,title,labels,body,state"]
+PULL_REQUESTS = ["gh", "pr", "list", "--state", "open", "--limit", "1000",
+                 "--json", "number,url,body"]
 STALLED = "stalled-agent"
 EXPIRED_CLAIM = "expired-claim"
 ORPHANED_CLAIM = "orphaned-claim"
@@ -447,18 +461,64 @@ def _slot_order(row):
         else (1, 0, number, row["unit"])
 
 
+def _entry(issue, **more):
+    return dict({"number": issue["number"], "title": issue["title"]}, **more)
+
+
+def _backlog(issues, open_issues, pulls):
+    """One repository's backlog and its next Tick's decision, and its
+    (kind, reason) attention items. *issues* is the read selection makes, and
+    alone decides the next Tick and whether the Loop is halted."""
+    stories = ralph_select.normalize(issues)
+    opened = sorted(ralph_select.normalize(open_issues), key=lambda s: s["number"])
+    work = [s for s in opened if not s["is_prd"] and not s["is_blocker"]]
+    managed = ralph_review.review_candidates(pulls)
+    halted_by = sorted((s for s in stories if not s["closed"]
+                        and ralph_select.breaker_tripped(s)), key=lambda s: s["number"])
+    halting = {s["number"] for s in halted_by}
+    fallback = ralph_fallback.find(open_issues)
+    action = ralph_select.select_next(stories)
+
+    attention = []
+    if halted_by:
+        attention.append((BREAKER_HALT, "the circuit breaker halted the Loop: %s blocked "
+                          "and needs-human" % ", ".join("#%d" % s["number"] for s in halted_by)))
+    if fallback:
+        attention.append((FALLBACK_ISSUE, "ticks run Last-Known-Good tooling: origin/main %s "
+                          "fails preflight (issue #%d)"
+                          % (ralph_fallback.failed_commit(fallback["body"])[:12],
+                             fallback["number"])))
+    return {
+        "counts": {state: sum(s["state"] == state for s in work)
+                   for state in ralph_story.STATES},
+        "in_review": [_entry(s, pull_requests=[
+            {"number": pr["number"], "url": pr["url"]} for pr in managed
+            if ralph_review_round.references_story(pr, s["number"])])
+            for s in work if s["state"] == "in-review"],
+        "needs_human": [_entry(s, state=s["state"]) for s in opened
+                        if s["needs_human"] and s["number"] not in halting],
+        "blockers": [_entry(s) for s in opened if s["is_blocker"]],
+        "halted_by": [_entry(s) for s in halted_by],
+        "fallback_issue": _entry(fallback) if fallback else None,
+        "next_tick": {"action": action.kind, "story": action.number,
+                      "title": action.story["title"] if action.story else None,
+                      "reason": action.reason or None},
+    }, attention
+
+
 def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
     """The `ralph-status/v1` report for what was observed. Pure.
 
     *observations*: `host`; `monotonic`, the clock monotonic timers count on;
     `services` and `timers`, each a dict of systemd's properties with times in
-    UTC; `journals`, by unit; `repositories`, by path, each with its git
-    directory (`common`), its `claims`
-    (`ralph_claim.all_claims`, None when unread) and the `issues` its running
-    Slots hold, by number; `slots`, by unit, each Slot's worktree `path`,
-    `branch`, `branch_issue` and `clone`; `processes`, a `list`, an `error`
-    and the Claim `heartbeats`, each with the `issues` it renews and its `slot`,
-    `clone` and `common`, None when unknown;
+    UTC; `journals`, by unit; `repositories`, by path, each with its `name`,
+    its `error`, its git directory (`common`), its `claims`
+    (`ralph_claim.all_claims`, None when unread), the `held_issues` its running
+    Slots hold, by number, and once its backlog is read its `issues` (selection's
+    read), `open_issues` and open `pulls` (gh JSON); `slots`, by unit, each
+    Slot's worktree `path`, `branch`, `branch_issue` and `clone`; `processes`, a
+    `list`, an `error` and the Claim `heartbeats`, each with the `issues` it
+    renews and its `slot`, `clone` and `common`, None when unknown;
     `active`, the units seen running at any moment of the collection.
     An agent that has run longer than *stall_after* seconds is stalled.
     """
@@ -486,10 +546,11 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
                           observations["journals"].get(service["Id"]),
                           now, observations["monotonic"])
                 for service in grouped[path]]
-        claims, issues = read.get("claims"), read.get("issues") or {}
+        claims, held_issues = read.get("claims"), read.get("held_issues") or {}
         for service, (row, items) in zip(grouped[path], rows):
             if row["health"] == RUNNING:
-                work, more = _running_work(service, claims, issues, observations, stall_after)
+                work, more = _running_work(service, claims, held_issues, observations,
+                                           stall_after)
                 row.update(work)
                 items += more
         rows.sort(key=lambda item: _slot_order(item[0]))
@@ -501,9 +562,15 @@ def build_report(observations, now, stall_after=DEFAULT_STALL_AFTER):
             flag(kind, reason)
         if error:
             flag(UNREADABLE, "cannot read the repository: %s" % error)
+        backlog = None
+        if read.get("issues") is not None:
+            backlog, items = _backlog(read["issues"], read["open_issues"], read["pulls"])
+            for kind, reason in items:
+                flag(kind, reason)
         loops.append({"repository": path, "name": read.get("name"), "error": error,
                       "slots": [row for row, _ in rows],
-                      "claims": None if claims is None else claim_rows})
+                      "claims": None if claims is None else claim_rows,
+                      "backlog": backlog})
     return {"version": VERSION, "generated_at": _iso(now), "stall_after": stall_after,
             "host": observations["host"], "loops": loops, "attention": attention}
 
@@ -528,6 +595,33 @@ def _result(row):
     if row["health"] == RUNNING:
         return "-"
     return "unknown" if row["last_start"] else "never run"
+
+
+def _backlog_lines(backlog):
+    def name(entry):
+        return "#%d %s" % (entry["number"], entry["title"])
+
+    tick = backlog["next_tick"]
+    decision = tick["action"]
+    if tick["story"] is not None:
+        decision += " #%d %s" % (tick["story"], tick["title"])
+    elif tick["reason"]:
+        decision += " (%s)" % tick["reason"]
+    out = ["  next tick: " + decision,
+           "  stories: " + ", ".join("%d %s" % (count, state)
+                                     for state, count in backlog["counts"].items())]
+    for title, lines in (
+            ("in review", ["%s: %s" % (name(entry), ", ".join(
+                pr["url"] for pr in entry["pull_requests"]) or "no open pull request")
+                for entry in backlog["in_review"]]),
+            ("halted by", [name(entry) for entry in backlog["halted_by"]]),
+            ("needs-human", ["%s (%s)" % (name(entry), entry["state"] or "no state")
+                             for entry in backlog["needs_human"]]),
+            ("blockers", [name(entry) for entry in backlog["blockers"]])):
+        if lines:
+            out.append("  %s:" % title)
+            out += ["    " + line for line in lines]
+    return out
 
 
 def _table(rows, indent="  "):
@@ -600,6 +694,8 @@ def render_text(report):
                 out.append("  cannot read the journal of %s: %s"
                            % (row["unit"], row["journal_error"]))
         out += _claim_lines(loop["claims"])
+        if loop["backlog"]:
+            out += _backlog_lines(loop["backlog"])
     return "\n".join(_clean(line) for line in out) + "\n"
 
 
@@ -756,9 +852,25 @@ def _read_claims(path):
     return (None, error) if error else (json.loads(out), None)
 
 
+def _read_backlog(path):
+    """(the issue and pull request listings, None), or ({}, why): a backlog read
+    in part is no backlog."""
+    listings = {}
+    for key, command in (("issues", ralph_select.SCAN), ("open_issues", OPEN_ISSUES),
+                         ("pulls", PULL_REQUESTS)):
+        out, error = _run(command, cwd=path)
+        if error:
+            return {}, error
+        try:
+            listings[key] = json.loads(out or "[]")
+        except ValueError:
+            return {}, "%s gave no JSON" % " ".join(command[:3])
+    return listings, None
+
+
 def _read_repository(path):
     """What git and GitHub say of the repository: its name, git directory,
-    worktrees and Claims, and why any of it is out of reach."""
+    worktrees, Claims and backlog, and why any of it is out of reach."""
     found = {"name": None, "claims": None, "common": None, "worktrees": [], "error": None}
     if not os.path.isdir(path):
         return dict(found, error="%s does not exist" % path)
@@ -780,6 +892,10 @@ def _read_repository(path):
             found["name"] = json.loads(out)["nameWithOwner"]
         except (ValueError, KeyError, TypeError):
             errors.append("gh gave no repository name")
+    if found["name"]:
+        listings, error = _read_backlog(path)
+        found.update(listings)
+        errors.append(error)
     found["claims"], error = _read_claims(path)
     errors.append(error)
     return dict(found, error="; ".join(filter(None, errors)) or None)
@@ -852,7 +968,7 @@ def collect():
                 wanted |= {(path, slot["branch_issue"])} if slot["branch_issue"] else set()
         wanted = sorted(wanted)
         for (path, number), issue in zip(wanted, pool.map(_read_issue, wanted)):
-            repositories[path].setdefault("issues", {})[number] = issue
+            repositories[path].setdefault("held_issues", {})[number] = issue
         # A Tick may have started, and claimed, since systemd was first asked.
         # Its Claim is not an orphan.
         again = _show({unit["Id"] for unit in ticks}, SERVICE_PROPERTIES)

@@ -1,0 +1,14 @@
+criteria:
+  1:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_open_stories_are_counted -k test_needs_human_stories -k test_a_story_in_review_names -k test_each_repository_shows -k test_open_issues_older
+  2:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_next_tick_is_what_a_dry_run_prints
+  3:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_a_circuit_breaker_halt -k test_an_open_fallback_issue -k test_a_blocked_or_a_parked -k test_a_halt_and_an_open_fallback -k test_open_issues_older
+  4:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Backlog -k test_a_halt_and_an_open_fallback -k test_a_backlog_that_cannot_be_listed
+  5:
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_command_changes_nothing
+  6:
+    command: test/run.sh
+    ci: test
