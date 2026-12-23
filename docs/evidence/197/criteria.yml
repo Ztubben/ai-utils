@@ -8,7 +8,7 @@ criteria:
   4:
     command: python3 -m unittest discover -s test/unit -p test_status.py -k test_json_prints -k test_the_text_view_needs_only
   5:
-    command: python3 -m unittest discover -s test/unit -p test_status.py -k Repositories -k test_one_unreadable_repository
+    command: python3 -m unittest discover -s test/unit -p test_status.py -k Repositories -k test_one_unreadable_repository -k test_a_callers_gh_repo
   6:
     command: python3 -m unittest discover -s test/unit -p test_status.py -k test_the_command_changes_nothing
   7:
