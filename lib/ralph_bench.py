@@ -545,6 +545,15 @@ def _refuse(errors, code=2):
     return code
 
 
+def _bench_lost(root):
+    """Why this Tick no longer holds the Bench Claim (#188); None while it does."""
+    try:
+        ralph_claim.fence_bench(root)
+    except ralph_claim.ClaimLost as exc:
+        return str(exc)
+    return None
+
+
 def bench_story(story, config, root):
     """Verify one Story on the bench; return an exit code (ralph_agent.EXIT_*)."""
     errors = refusals(story, config)
@@ -581,6 +590,12 @@ def bench_story(story, config, root):
     if errors:
         return _refuse(errors)
 
+    # Asked last: the machine may have slept since the Claim was taken, and
+    # another Slot's Bench Agent may be on the bench now.
+    lost = _bench_lost(root)
+    if lost:
+        return _refuse(["%s; no Bench Agent was launched; a later Tick runs it" % lost],
+                       ralph_agent.EXIT_INFRASTRUCTURE_FAILURE)
     outcome, errors = ralph_agent.launch_role(config, "bench", prompt, story=story,
                                                cwd=root)
     if outcome is None:
@@ -605,6 +620,12 @@ def bench_story(story, config, root):
     # A bench run can outlast a lease, so the Claim is asked for again before
     # anything is written (#139).
     ralph_claim.fence_mutation(number, root)
+    lost = _bench_lost(root)
+    if lost:
+        # Another Slot may have driven the bench during this run, so what the
+        # agent observed proves nothing (#188).
+        return _refuse(["%s; no verdict was recorded; a later Tick runs it again" % lost],
+                       ralph_agent.EXIT_INFRASTRUCTURE_FAILURE)
     model = outcome.model or "%s default" % outcome.provider
     if not _execute([["gh", "issue", "comment", str(number), "--body",
                       report_comment(validation.report, model, text)]], root,

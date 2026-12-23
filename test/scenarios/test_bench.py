@@ -217,5 +217,94 @@ class BenchAgent(unittest.TestCase):
         self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
 
 
+class OneBenchClaim(unittest.TestCase):
+    """#188: the Bench Claim's edges. The ordinary hand-over between two Slots is
+    the world `two_slots_one_bench`."""
+
+    def world(self, spec):
+        world = harness.World(spec)
+        self.addCleanup(world.cleanup)
+        return world
+
+    def step(self, world, slot, action, **more):
+        proc = world.step(dict(more, slot=slot, action=action))
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        harness.check_calls(world, 0, proc.stdout)
+        return proc.stdout
+
+    def claims(self, world):
+        return harness._git(["--git-dir", world.remote, "for-each-ref",
+                             "--format=%(refname)", "refs/ralph/claims/"],
+                            world.checkout, world.env).split()
+
+    def reports(self, world, number):
+        return [c for c in world.state()["issues"][number]["comments"]
+                if c["body"].startswith("<!-- ralph-bench-report:v1")]
+
+    def test_a_run_whose_bench_claim_was_taken_over_reports_nothing(self):
+        # Stepped by hand: once the Claim is lost two runs do overlap, which
+        # is what `one-bench-agent` forbids and why the report is discarded.
+        world = self.world(harness.load("two_slots_one_bench"))
+        self.step(world, "1", "tick", pause="bench-run")
+        self.assertEqual(world.paused_story("1"), 1)
+        self.assertIn("refs/ralph/claims/bench", self.claims(world))
+        self.step(world, "1", "expire", claim="bench")
+        self.step(world, "2", "tick")
+        self.assertEqual(len(self.reports(world, "2")), 1)
+        output = self.step(world, "1", "resume")
+        self.assertIn("the Bench Claim is no longer held by", output)
+        self.assertIn("bench run for #1 reached no verdict", output)
+        story = world.state()["issues"]["1"]
+        self.assertEqual(self.reports(world, "1"), [])
+        self.assertEqual(story["state"], "OPEN")
+        self.assertIn("state:awaiting-bench", story["labels"])
+        self.assertNotIn("needs-human", story["labels"])
+        self.assertEqual(self.claims(world), [])
+        self.step(world, "1", "tick")
+        self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
+
+    def test_a_bench_claim_lost_before_the_launch_launches_no_agent(self):
+        # F-1 of PR #241 round 1: Slot 1 sleeps while it checks out the anchor.
+        world = self.world(harness.load("two_slots_one_bench"))
+
+        def bench_runs():
+            return [(c["slot"], c["story"]) for c in world.calls()
+                    if c.get("phase") == "bench"]
+        self.step(world, "1", "tick", pause="bench-checkout")
+        self.assertEqual(world.paused_story("1"), 1)
+        self.step(world, "1", "expire", claim="bench")
+        self.step(world, "2", "tick", pause="bench-run")
+        self.assertEqual(world.paused_story("2"), 2)
+        # Slot 2's Bench Agent is on the bench for all of this.
+        output = self.step(world, "1", "resume")
+        self.assertIn("the Bench Claim held by", output)
+        self.assertIn("bench run for #1 reached no verdict", output)
+        self.assertEqual(bench_runs(), [])
+        self.assertEqual(self.reports(world, "1"), [])
+        story = world.state()["issues"]["1"]
+        self.assertEqual(story["state"], "OPEN")
+        self.assertIn("state:awaiting-bench", story["labels"])
+        self.assertNotIn("needs-human", story["labels"])
+        self.assertIn("refs/ralph/claims/bench", self.claims(world))
+        # The run that held the bench is unharmed, and #1 is verified later.
+        self.step(world, "2", "resume")
+        self.assertEqual(len(self.reports(world, "2")), 1)
+        self.step(world, "1", "tick")
+        self.assertEqual(world.state()["issues"]["1"]["state"], "CLOSED")
+        self.assertEqual(sorted(story for _, story in bench_runs()), [1, 2])
+
+    def test_the_bench_claim_is_released_whatever_the_outcome(self):
+        for profile in ("cooperative", "invalid-output", "session-limit"):
+            with self.subTest(profile):
+                spec = world_spec()
+                spec["agents"]["bench"] = profile
+                world = self.world(spec)
+                self.step(world, "1", "tick", pause="bench-run")
+                self.assertIn("refs/ralph/claims/bench", self.claims(world))
+                output = self.step(world, "1", "resume")
+                self.assertIn("released the Bench Claim", output)
+                self.assertEqual(self.claims(world), [])
+
+
 if __name__ == "__main__":
     unittest.main()
