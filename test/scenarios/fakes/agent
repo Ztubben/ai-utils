@@ -254,18 +254,45 @@ def respond_by_disputing(context):
         "evidence": "The Story's Acceptance Criteria list only 'the greeting exists'."})
 
 
-def bench_passing(context, **changes):
-    """Every procedure step passed, at the commit really checked out."""
-    count = int(re.search(r"^Procedure steps: (\d+)", context["prompt"], re.M).group(1))
-    report = {"contract": "ralph-bench/v1", "verdict": "pass",
-              "anchor": run(["git", "rev-parse", "HEAD"]).strip(),
-              "summary": "The bench shows what the Story asks for.",
-              "steps": [{"step": n, "result": "passed", "evidence": "Observed step %d." % n}
-                        for n in range(1, count + 1)]}
-    report.update(changes)
-    if report["verdict"] == "continuing":
-        report["steps"][-1].update(result="skipped", evidence="SOAK-RUN-1 is still running.")
+def bench_report(context, verdict, results, summary, **extra):
+    """A Bench Report about the commit that is really checked out."""
+    report = {"contract": "ralph-bench/v1", "verdict": verdict,
+              "anchor": run(["git", "rev-parse", "HEAD"]).strip(), "summary": summary,
+              "steps": [{"step": n, "result": result,
+                         "evidence": "Observed step %d. @someone" % n
+                         if result == "passed" else "Step %d is %s here. @someone" % (n, result)}
+                        for n, result in enumerate(results, 1)]}
+    report.update(extra)
     return "Bench run complete.\n```json\n%s\n```" % json.dumps(report, indent=1)
+
+
+def bench_steps(context):
+    return int(re.search(r"^Procedure steps: (\d+)", context["prompt"], re.M).group(1))
+
+
+def bench_passing(context):
+    """Every procedure step passed, at the commit really checked out."""
+    return bench_report(context, "pass", ["passed"] * bench_steps(context),
+                        "The bench shows what the Story asks for.")
+
+
+def bench_failing_until_reworked(context):
+    """The last step fails until a second iteration has worked on the Story."""
+    with open("story-%s.txt" % context["story"]) as fh:
+        if len(fh.readlines()) > 1:
+            return bench_passing(context)
+    return bench_report(context, "fail",
+                        ["passed"] * (bench_steps(context) - 1) + ["failed"],
+                        "The greeting never arrives.")
+
+
+def bench_needing_a_person_once(context):
+    """The last step needs a person, until an earlier report says one was asked."""
+    if '"verdict": "needs-human"' in context["prompt"]:
+        return bench_passing(context)
+    return bench_report(context, "needs-human",
+                        ["passed"] * (bench_steps(context) - 1) + ["needs-human"],
+                        "A person has to look at the board.")
 
 
 def bench_soaking(context):
@@ -273,8 +300,10 @@ def bench_soaking(context):
     if "SOAK-RUN-1" in context["prompt"]:
         return bench_passing(context)
     due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
-    return bench_passing(context, verdict="continuing", summary="The soak has started.",
-                         next_check=due.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return bench_report(context, "continuing",
+                        ["passed"] * (bench_steps(context) - 1) + ["skipped"],
+                        "The soak SOAK-RUN-1 has started.",
+                        next_check=due.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
 class Raw:
@@ -424,6 +453,8 @@ PROFILES = {
                     "review": review_approving,
                     "response": respond_by_fixing,
                     "bench": bench_passing},
+    "bench-fails-first": {"bench": bench_failing_until_reworked},
+    "bench-needs-person": {"bench": bench_needing_a_person_once},
     "bench-soak": {"bench": bench_soaking},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
@@ -487,7 +518,9 @@ def main(argv):
     entry = {"tool": provider, "role": role, "phase": phase, "profile": profile,
              "argv": argv, "model": context["model"], "prompt": prompt,
              "story": context["story"], "head": context["head"],
-             "round": context["round"]}
+             "round": context["round"],
+             # What the Tick had checked out, before the behaviour moves it.
+             "checkout": run(["git", "rev-parse", "HEAD"]).strip()}
     entry['slot'] = os.environ.get('RALPH_SLOT')
     gate = os.environ.get('SCENARIO_PAUSE')
     if gate and phase == 'iteration' and not os.path.exists(gate + '.paused'):

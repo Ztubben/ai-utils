@@ -433,6 +433,11 @@ class AgentPromptV1(unittest.TestCase):
         self.assertIn("fixup!", self.text,
                        "prompt must mandate fixup! commits for bench-failed repairs")
 
+    def test_bench_rework_is_recognised_by_its_comment(self):
+        """The label is already in-progress when the iteration runs (#186)."""
+        import ralph_bench
+        self.assertIn(ralph_bench.BENCH_FAIL_PREFIX, self.text)
+
     def test_forbids_history_rewriting_by_iterations(self):
         """Iterations must never rewrite history (rebase, amend, force-push)."""
         low = self.text.lower()

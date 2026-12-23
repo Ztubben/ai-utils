@@ -197,6 +197,8 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `edit-shared` | Iteration only: the cooperative work plus a change to line 6 of the world's `shared.txt`, so a base that changes a nearby line merges cleanly and still changes the Story's patch. |
 | `evidence` | Iteration only: the cooperative work plus an image and a text file under the Evidence folder. Asks a human to attach them, as golf_practice #45 did, when its prompt names no Evidence folder. |
 | `idle-handoff` | Iteration only: writes another Handoff through `ralph --checkpoint` and changes nothing else, as autopilot_controller #162 did over a bench measurement. |
+| `bench-fails-first` | Bench only: the last step fails until a second iteration has worked on the Story. |
+| `bench-needs-person` | Bench only: the last step needs a person, until the prompt holds an earlier Bench Report. |
 | `empty-usage` | Exits cleanly with no output and zero tokens. |
 | `invalid-output` | Malformed contract JSON; an iteration that signals done without doing the work. |
 | `session-limit` | The provider's own session-limit line, exit 1, no transcript. |
