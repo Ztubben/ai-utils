@@ -5,6 +5,7 @@ criteria:
   2:
     command:
       - python3 -m unittest discover -s test/unit -p test_bench.py -k test_a_failure_goes_back_for_rework_naming_only_the_failed_steps
+      - python3 -m unittest discover -s test/unit -p test_bench.py -k test_a_step_number_written_as_a_float_still_has_its_outcome
       - python3 -m unittest discover -s test/scenarios -t test/scenarios -k test_a_bench_failed_feature_story_is_reworked_on_a_fresh_pull_request
       - bats test/bats/story_branch.bats
   3:

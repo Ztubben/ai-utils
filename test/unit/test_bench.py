@@ -326,6 +326,20 @@ class OneBenchRun(unittest.TestCase):
         self.assertEqual(body.count("@maintainer"), 1)
         self.assertEqual(label, ["gh", "issue", "edit", "7", "--add-label", "needs-human"])
 
+    def test_a_step_number_written_as_a_float_still_has_its_outcome(self):
+        """JSON Schema counts 1.0 as an integer, so such a report is valid."""
+        for verdict, result in (("fail", "failed"), ("needs-human", "needs-human")):
+            with self.subTest(verdict):
+                payload = report(verdict, ("passed", result))
+                for entry in payload["steps"]:
+                    entry["step"] = float(entry["step"])
+                checked = ralph_bench.validate_report(payload, ANCHOR, 2)
+                self.assertTrue(checked.ok, checked.errors)
+                self.assertIn("Step 2: %s" % result,
+                              ralph_bench.report_comment(checked.report, "m"))
+                post, _ = self.outcome(payload)
+                self.assertIn("**Step 2**", post[-1])
+
     def test_a_long_step_is_named_by_its_start(self):
         body = "## Bench Test Procedure\n1. %s\n" % ("x" * 1000)
         named = ralph_bench.steps_with(report("fail", ("failed",)), "failed", story(body=body))

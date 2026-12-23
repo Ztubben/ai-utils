@@ -100,9 +100,9 @@ def latest_report(comments, anchor, steps):
             except ValueError:
                 continue
             model = record.pop("model", None) if isinstance(record, dict) else None
-            if (isinstance(model, str) and model.strip()
-                    and validate_report(record, anchor, steps).ok):
-                found = dict(record, model=model), bodies[index + 1:]
+            checked = validate_report(record, anchor, steps)
+            if isinstance(model, str) and model.strip() and checked.ok:
+                found = dict(checked.report, model=model), bodies[index + 1:]
     return found
 
 
@@ -176,7 +176,8 @@ def validate_report(payload, anchor, steps):
 
     *steps* is the procedure's step count. The report never decides it: with
     none to count, no report can show that every step ran. Refused whole, never
-    repaired.
+    repaired; the accepted report only has its step numbers as `int`, because
+    JSON Schema counts 1.0 as an integer too.
     """
     if not isinstance(payload, dict):
         return Validation(False, ["(root): the Bench Agent returned no Bench Report"])
@@ -212,7 +213,8 @@ def validate_report(payload, anchor, steps):
         errors.append("verdict: 'needs-human' requires a needs-human step and no failed one")
     if errors:
         return Validation(False, errors)
-    return Validation(True, [], payload)
+    return Validation(True, [], dict(payload, steps=[
+        dict(entry, step=int(entry["step"])) for entry in payload["steps"]]))
 
 
 def _earlier_report(report, later):
