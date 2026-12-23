@@ -1,0 +1,13 @@
+F
+======================================================================
+FAIL: test_a_continuing_run_waits_for_its_next_check_and_then_goes_on (test_bench.BenchAgent)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/carl/code/ai-utils.ralph-slot-3/test/scenarios/test_bench.py", line 91, in test_a_continuing_run_waits_for_its_next_check_and_then_goes_on
+    self.assertEqual(len(self.bench_runs()), 1, "#1 was selected again before it was due")
+AssertionError: 3 != 1 : #1 was selected again before it was due
+
+----------------------------------------------------------------------
+Ran 1 test in 10.199s
+
+FAILED (failures=1)

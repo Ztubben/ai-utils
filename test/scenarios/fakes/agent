@@ -11,6 +11,7 @@ It records what it was told -- argv and the full prompt -- in the call log
 included, so the adapters' unwrapping and the ledger normaliser run for real.
 """
 import base64
+import datetime
 import json
 import os
 import re
@@ -253,7 +254,7 @@ def respond_by_disputing(context):
         "evidence": "The Story's Acceptance Criteria list only 'the greeting exists'."})
 
 
-def bench_passing(context):
+def bench_passing(context, **changes):
     """Every procedure step passed, at the commit really checked out."""
     count = int(re.search(r"^Procedure steps: (\d+)", context["prompt"], re.M).group(1))
     report = {"contract": "ralph-bench/v1", "verdict": "pass",
@@ -261,7 +262,19 @@ def bench_passing(context):
               "summary": "The bench shows what the Story asks for.",
               "steps": [{"step": n, "result": "passed", "evidence": "Observed step %d." % n}
                         for n in range(1, count + 1)]}
+    report.update(changes)
+    if report["verdict"] == "continuing":
+        report["steps"][-1].update(result="skipped", evidence="SOAK-RUN-1 is still running.")
     return "Bench run complete.\n```json\n%s\n```" % json.dumps(report, indent=1)
+
+
+def bench_soaking(context):
+    """Start a week-long soak; pass once told of the report that started it (#187)."""
+    if "SOAK-RUN-1" in context["prompt"]:
+        return bench_passing(context)
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
+    return bench_passing(context, verdict="continuing", summary="The soak has started.",
+                         next_check=due.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
 class Raw:
@@ -411,6 +424,7 @@ PROFILES = {
                     "review": review_approving,
                     "response": respond_by_fixing,
                     "bench": bench_passing},
+    "bench-soak": {"bench": bench_soaking},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},

@@ -167,4 +167,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   GOTCHA: a report comment quotes raw bench output, which may hold a `json` fence of its own, so
   the record is the *last* fence of the comment, never the first.
   GOTCHA: `step_count` is the only source of the expected steps, never the report itself; 0
-  parks the Story. `latest_report` holds a record to `validate_report` again before it counts.
+  parks the Story. `recorded_reports` holds a record to `validate_report` again before it counts.
+  A `continuing` report (#187) needs a `next_check`, in the future only for a *new* report
+  (`now` given): a recorded one is read back after its time has passed. `not_due_until` is the one
+  place that decides whether a run is due, from the latest report at the current anchor;
+  `bench_story` asks again, since another Slot may have recorded the report after selection.
+  A record also holds the `procedure_digest` it was run from, so an edited procedure, or a record
+  without one, starts a fresh run.

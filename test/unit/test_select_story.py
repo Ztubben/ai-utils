@@ -18,6 +18,7 @@ BACKLOGS = os.path.join(REPO_ROOT, "test", "fixtures", "backlogs")
 RALPH = os.path.join(REPO_ROOT, "bin", "ralph")
 
 sys.path.insert(0, LIB_DIR)
+import ralph_bench  # noqa: E402
 import ralph_select  # noqa: E402
 
 
@@ -576,6 +577,63 @@ class AgentBenchVerification(unittest.TestCase):
                 (story(5, **self.AWAITING), {5})):
             self.assertEqual(self.select(waiting, claimed=claimed, bench=True),
                              ("no-work", None))
+
+    def test_a_story_whose_next_check_is_ahead_is_passed_over(self):
+        early, late = story(5, **self.AWAITING), story(6, **self.AWAITING)
+        ready = story(7, "ready", "afk")
+        self.assertEqual(self.select(early, late, ready, bench=True, not_due={5}),
+                         ("bench", 6))
+        self.assertEqual(self.select(early, late, ready, bench=True, not_due={5, 6}),
+                         ("start", 7))
+
+    @staticmethod
+    def soaking(number, next_check):
+        """An awaiting-bench story whose last Bench Report is `continuing`."""
+        report = {"contract": "ralph-bench/v1", "anchor": "a" * 40, "verdict": "continuing",
+                  "next_check": next_check, "summary": "Soaking.",
+                  "steps": [{"step": 1, "result": "skipped", "evidence": "Running."}]}
+        raw = story(number, state="awaiting-bench", type_="hil", bench=True)
+        return dict(raw, comments=[
+            {"body": body, "authorAssociation": "OWNER"} for body in
+            ("Bench anchor: %s" % ("a" * 40), ralph_bench.report_comment(
+                report, "m", ralph_bench.procedure(raw["body"])))])
+
+    def test_comments_are_read_only_for_the_story_that_would_be_next(self):
+        waiting = self.soaking(5, "2999-01-01T00:00:00Z")
+        due = self.soaking(6, "2020-01-01T00:00:00Z")
+        for backlog, bench, picked, read in (
+                ([waiting, due, story(7, **self.AWAITING)], True, ("bench", 6), [5, 6]),
+                ([waiting, story(8, "in-progress", "afk")], True, ("resume", 8), []),
+                ([waiting, story(8, "ready", "afk")], False, ("start", 8), [])):
+            asked = []
+
+            def comments_of(raw):
+                asked.append(raw["number"])
+                return raw.get("comments")
+            action, _ = ralph_select.due_action(backlog, comments_of, bench=bench)
+            self.assertEqual((action.kind, action.number), picked)
+            self.assertEqual(asked, read)
+
+    def test_a_story_whose_comments_cannot_be_read_does_not_stop_the_rest(self):
+        def unreadable(raw):
+            raise subprocess.CalledProcessError(1, "gh")
+        action, notes = ralph_select.due_action(
+            [story(5, **self.AWAITING), story(6, "ready", "afk")], unreadable, bench=True)
+        self.assertEqual((action.kind, action.number), ("start", 6))
+        self.assertIn("bench #5 is skipped", notes[0])
+
+    def test_dry_run_says_when_a_bench_run_is_due(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, ".ralph.yml"), "w") as fh:
+                fh.write("bench:\n  verifier: agent\n")
+            env = {k: v for k, v in os.environ.items() if k != "RALPH_CONFIG"}
+            proc = subprocess.run(
+                [RALPH, "--dry-run", "-"], cwd=tmp, text=True, env=env, capture_output=True,
+                input=json.dumps([self.soaking(5, "2999-01-01T00:00:00Z")]))
+        # The Tick reads stdout, so the action stays alone there.
+        self.assertEqual(proc.stdout, "no-work\n")
+        self.assertEqual(proc.stderr,
+                         "ralph: bench #5 is not due until 2999-01-01T00:00:00Z\n")
 
     def test_dry_run_reads_the_verifier_from_the_config(self):
         for verifier, printed in (("agent", "bench #5"), ("human", "no-work")):

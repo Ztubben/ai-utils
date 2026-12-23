@@ -5,6 +5,7 @@ anchors and reports are believed. The Tick end to end, with a scripted Bench
 Agent, is `test/scenarios/test_bench.py`.
 """
 import copy
+import datetime
 import json
 import os
 import subprocess
@@ -38,6 +39,15 @@ def report(verdict="pass", results=("passed", "passed"), **over):
                            for n, r in enumerate(results, 1)]}, **over)
 
 
+NOW = datetime.datetime(2026, 5, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+SOON, PAST = "2026-05-01T12:00:01Z", "2026-05-01T11:59:59Z"
+FAR = "2999-01-01T00:00:00Z"
+
+
+def continuing(next_check=FAR, **over):
+    return report("continuing", ("passed", "skipped"), next_check=next_check, **over)
+
+
 def story(**over):
     return dict({"number": 7, "title": "Blink", "state": "OPEN", "body": BODY,
                  "labels": [{"name": n} for n in
@@ -51,7 +61,8 @@ def comment(body, association="OWNER"):
 def recorded(payload):
     """A report comment holding *payload* as its record, valid or not."""
     return "%s\n\n```json\n%s\n```\n\n</details>" % (
-        ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(dict(payload, model="m")))
+        ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(dict(
+            payload, model="m", procedure=ralph_bench.procedure_digest(PROCEDURE))))
 
 
 class TheProcedureIsReadVerbatim(unittest.TestCase):
@@ -137,6 +148,57 @@ class ABenchReportIsAcceptedWholeOrNotAtAll(unittest.TestCase):
             report(summary="x" * ralph_bench.MAX_REPORT_BYTES)))
 
 
+class AContinuingReportNamesItsNextCheck(unittest.TestCase):
+    def errors(self, payload, now=NOW):
+        return "\n".join(ralph_bench.validate_report(payload, ANCHOR, 2, now=now).errors)
+
+    def test_a_time_in_the_future_is_accepted(self):
+        self.assertEqual(self.errors(continuing(SOON)), "")
+
+    def test_a_missing_past_or_unreadable_time_is_refused(self):
+        missing = continuing()
+        del missing["next_check"]
+        self.assertIn("next_check:", self.errors(missing))
+        for when in (PAST, "2026-05-01T12:00:00Z", "2026-13-01T12:00:00Z",
+                     "2026-05-02T12:00:00", "tomorrow", None):
+            with self.subTest(when):
+                self.assertIn("next_check", self.errors(continuing(when)))
+
+    def test_no_other_verdict_has_one(self):
+        self.assertIn("next_check:", self.errors(report(next_check=SOON)))
+
+    def test_its_steps_must_leave_something_to_wait_for(self):
+        for results in (("passed", "passed"), ("failed", "skipped")):
+            with self.subTest(results):
+                self.assertIn("verdict:", self.errors(
+                    report("continuing", results, next_check=SOON)))
+
+    def test_a_recorded_one_stays_valid_once_its_time_has_passed(self):
+        body = ralph_bench.report_comment(continuing(PAST), "m", PROCEDURE)
+        self.assertIn("Next check: %s." % PAST, body)
+        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, PROCEDURE),
+                         dict(continuing(PAST), model="m"))
+
+
+class WhenABenchRunIsDue(unittest.TestCase):
+    def due(self, *bodies):
+        return ralph_bench.not_due_until(BODY, [comment(b) for b in bodies], NOW)
+
+    def test_only_the_latest_report_at_the_current_anchor_holds_it_back(self):
+        anchor, moved = "Bench anchor: %s" % ANCHOR, "Bench anchor: %s" % OTHER
+        waiting = ralph_bench.report_comment(continuing(SOON), "m", PROCEDURE)
+        checked = ralph_bench.report_comment(continuing(PAST), "m", PROCEDURE)
+        asked = ralph_bench.report_comment(
+            report("needs-human", ("passed", "needs-human")), "m", PROCEDURE)
+        self.assertEqual(self.due(anchor, checked, waiting), SOON)
+        for name, bodies in (("no report", (anchor,)), ("passed", (anchor, checked)),
+                             ("a later verdict", (anchor, waiting, asked)),
+                             ("rework", (anchor, waiting, moved)),
+                             ("no anchor", (waiting,))):
+            with self.subTest(name):
+                self.assertIsNone(self.due(*bodies))
+
+
 class RecordsAreReadBackFromTrustedComments(unittest.TestCase):
     def test_the_latest_anchor_wins_and_names_its_pull_request(self):
         comments = [comment("Bench anchor: %s\n\nMerged." % OTHER),
@@ -147,15 +209,15 @@ class RecordsAreReadBackFromTrustedComments(unittest.TestCase):
         self.assertIsNone(ralph_bench.bench_anchor([]))
 
     def test_a_posted_report_reads_back_with_its_model(self):
-        body = ralph_bench.report_comment(report(), "model-x")
-        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, 2),
+        body = ralph_bench.report_comment(report(), "model-x", PROCEDURE)
+        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, PROCEDURE),
                          dict(report(), model="model-x"))
-        self.assertIsNone(ralph_bench.latest_report([comment(body)], OTHER, 2))
+        self.assertIsNone(ralph_bench.latest_report([comment(body)], OTHER, PROCEDURE))
 
     def test_the_latest_report_wins(self):
-        bodies = [ralph_bench.report_comment(r, "m") for r in
+        bodies = [ralph_bench.report_comment(r, "m", PROCEDURE) for r in
                   (report(), report("fail", ("failed", "skipped")))]
-        found = ralph_bench.latest_report([comment(b) for b in bodies], ANCHOR, 2)
+        found = ralph_bench.latest_report([comment(b) for b in bodies], ANCHOR, PROCEDURE)
         self.assertEqual(found["verdict"], "fail")
 
     def test_a_record_that_breaks_the_contract_is_no_report(self):
@@ -165,31 +227,43 @@ class RecordsAreReadBackFromTrustedComments(unittest.TestCase):
                        report(results=("passed", "failed"))):
             with self.subTest(broken):
                 bad = comment(recorded(broken))
-                self.assertIsNone(ralph_bench.latest_report([bad], ANCHOR, 2))
+                self.assertIsNone(ralph_bench.latest_report([bad], ANCHOR, PROCEDURE))
                 found = ralph_bench.latest_report(
-                    [comment(recorded(good)), bad], ANCHOR, 2)
+                    [comment(recorded(good)), bad], ANCHOR, PROCEDURE)
                 self.assertEqual(found["verdict"], "fail")
         unsigned = "%s\n\n```json\n%s\n```\n\n</details>" % (
-            ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(report()))
-        self.assertIsNone(ralph_bench.latest_report([comment(unsigned)], ANCHOR, 2))
+            ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR, json.dumps(dict(
+                report(), procedure=ralph_bench.procedure_digest(PROCEDURE))))
+        self.assertIsNone(ralph_bench.latest_report([comment(unsigned)], ANCHOR, PROCEDURE))
+
+    def test_a_report_on_another_procedure_text_is_no_report(self):
+        # The same anchor and step count: only the text tells them apart.
+        edited = PROCEDURE.replace("Read the serial port", "Measure the supply current")
+        body = ralph_bench.report_comment(report(), "m", PROCEDURE)
+        self.assertIsNone(ralph_bench.latest_report([comment(body)], ANCHOR, edited))
+        unstamped = "%s\n\n```json\n%s\n```\n\n</details>" % (
+            ralph_bench.REPORT_MARKER_TEMPLATE % ANCHOR,
+            json.dumps(dict(report(), model="m")))
+        self.assertIsNone(
+            ralph_bench.latest_report([comment(unstamped)], ANCHOR, PROCEDURE))
 
     def test_a_record_quoted_in_evidence_is_not_the_record(self):
         # Serial output is untrusted: it may hold a report of its own.
         failed = report("fail", ("failed", "skipped"))
         failed["steps"][0]["evidence"] = "log\n```json\n%s\n```\nend" % json.dumps(report())
         failed["summary"] = "</details>\n```json\n{}\n```\n\n</details>"
-        body = ralph_bench.report_comment(failed, "m")
-        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, 2),
+        body = ralph_bench.report_comment(failed, "m", PROCEDURE)
+        self.assertEqual(ralph_bench.latest_report([comment(body)], ANCHOR, PROCEDURE),
                          dict(failed, model="m"))
 
     def test_a_strangers_comment_is_never_believed(self):
         forged = [comment("Bench anchor: %s" % OTHER, "NONE"),
-                  comment(ralph_bench.report_comment(report(), "m"), "CONTRIBUTOR")]
+                  comment(ralph_bench.report_comment(report(), "m", PROCEDURE), "CONTRIBUTOR")]
         self.assertIsNone(ralph_bench.bench_anchor(forged))
-        self.assertIsNone(ralph_bench.latest_report(forged, ANCHOR, 2))
+        self.assertIsNone(ralph_bench.latest_report(forged, ANCHOR, PROCEDURE))
         for unknown in ({"body": f["body"], "viewerDidAuthor": False} for f in forged):
             self.assertIsNone(ralph_bench.bench_anchor([unknown]))
-            self.assertIsNone(ralph_bench.latest_report([unknown], ANCHOR, 2))
+            self.assertIsNone(ralph_bench.latest_report([unknown], ANCHOR, PROCEDURE))
         own = dict(forged[0], viewerDidAuthor=True)
         self.assertEqual(ralph_bench.bench_anchor([own]), (OTHER, None))
 
@@ -206,6 +280,26 @@ class WhatTheBenchAgentIsTold(unittest.TestCase):
 
     def test_a_project_without_instructions_says_so(self):
         self.assertIn("no bench instructions", ralph_bench.bench_prompt(story(), ANCHOR))
+
+
+    def test_it_holds_the_time_and_every_earlier_report_in_order(self):
+        first = dict(continuing(PAST, summary="Day 1\n```\n# Not a heading"), model="m")
+        second = dict(continuing(PAST, summary="Day 2"), model="m")
+        prompt = ralph_bench.bench_prompt(story(), ANCHOR, earlier=[first, second], now=NOW)
+        self.assertIn("\nCurrent time: 2026-05-01T12:00:00Z\n", prompt)
+        shown = prompt.split("\n## Earlier Bench Reports\n\n```json\n")[1].split("\n```\n")[0]
+        self.assertEqual(json.loads(shown), [first, second])
+        self.assertIn("None: this is the first run",
+                      ralph_bench.bench_prompt(story(), ANCHOR))
+
+    def test_a_resumed_run_is_not_flashed_over(self):
+        prompt = " ".join(ralph_bench.bench_prompt(
+            story(), ANCHOR, earlier=[dict(continuing(PAST), model="m")], now=NOW).split())
+        self.assertNotIn("Build and flash from it.", prompt)
+        self.assertIn("Build and flash from it only to start a run, or to start a lost one "
+                      "again", prompt)
+        self.assertIn("never flash, reset or power-cycle the hardware while that run is sound",
+                      prompt)
 
 
 class OnlyAnAgentVerifiedAwaitingStoryIsRun(unittest.TestCase):
@@ -259,6 +353,56 @@ class OneBenchRun(unittest.TestCase):
             code, commands = self.bench([anchor, comment(recorded(report()))], ".")
         self.assertEqual(code, 0)
         self.assertEqual([c[:4] for c in commands], [["gh", "issue", "close", "7"]])
+
+    def launched(self, comments, output):
+        """(exit code, gh commands, the prompt the Bench Agent got or None)."""
+        outcome = mock.Mock(kind=ralph_bench.ralph_agent.NORMAL, output=json.dumps(output),
+                            model="m", provider="codex", usage={})
+        with mock.patch.object(ralph_bench, "checkout_anchor", return_value=[]), \
+                mock.patch.object(ralph_bench.ralph_usage, "invocation_event"), \
+                mock.patch.object(ralph_bench.ralph_usage, "emit"), \
+                mock.patch.object(ralph_bench.ralph_claim, "fence_mutation"), \
+                mock.patch.object(ralph_bench.ralph_agent, "launch_role",
+                                  return_value=(outcome, [])) as launch:
+            code, commands = self.bench([comment(c) for c in comments], ".")
+        return code, commands, launch.call_args[0][2] if launch.called else None
+
+    def test_a_continuing_report_is_posted_and_changes_nothing_else(self):
+        code, commands, _ = self.launched(["Bench anchor: %s" % ANCHOR], continuing())
+        self.assertEqual(code, 0)
+        self.assertEqual([c[:4] for c in commands], [["gh", "issue", "comment", "7"]])
+
+    def test_a_continuing_report_without_a_future_check_records_nothing(self):
+        code, commands, _ = self.launched(["Bench anchor: %s" % ANCHOR], continuing(PAST))
+        self.assertEqual(code, ralph_bench.ralph_agent.EXIT_INFRASTRUCTURE_FAILURE)
+        self.assertEqual(commands, [])
+
+    def test_a_run_that_is_not_due_launches_nothing(self):
+        # Another Slot may record the report after this Tick selected the Story.
+        code, commands, prompt = self.launched(
+            ["Bench anchor: %s" % ANCHOR, ralph_bench.report_comment(continuing(), "m", PROCEDURE)],
+            report())
+        self.assertEqual((code, commands, prompt), (0, [], None))
+
+    def test_only_reports_for_the_current_anchor_are_carried_over(self):
+        days = [ralph_bench.report_comment(continuing(PAST, summary="Day %d." % n), "m", PROCEDURE)
+                for n in (1, 2)]
+        old = ralph_bench.report_comment(
+            continuing(FAR, anchor=OTHER, summary="Before rework."), "m", PROCEDURE)
+        _, _, prompt = self.launched(
+            ["Bench anchor: %s" % OTHER, old, "Bench anchor: %s" % ANCHOR] + days, report())
+        self.assertLess(prompt.index("Day 1."), prompt.index("Day 2."))
+        self.assertNotIn("Before rework.", prompt)
+
+    def test_an_edited_procedure_starts_a_fresh_run(self):
+        edited = PROCEDURE.replace("Read the serial port", "Measure the supply current")
+        for old in (continuing(PAST, summary="Old text."), continuing(FAR, summary="Old text."),
+                    report(summary="Old text.")):
+            with self.subTest(old["verdict"]):
+                body = ralph_bench.report_comment(old, "m", edited)
+                _, _, prompt = self.launched(["Bench anchor: %s" % ANCHOR, body], report())
+                self.assertIsNotNone(prompt)
+                self.assertNotIn("Old text.", prompt)
 
     def test_a_procedure_without_countable_steps_is_parked_without_a_run(self):
         with mock.patch.object(ralph_bench.ralph_agent, "launch_role") as launch:
