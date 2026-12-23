@@ -193,6 +193,7 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | Profile | Behaviour |
 |---|---|
 | `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; passes every step of a Bench Test Procedure, at the commit it finds checked out. Without a `bench` entry in `agents`, a Bench Agent is cooperative. |
+| `bench-soak` | Bench only: reports `continuing` with a next check in a week, then passes once its prompt holds that report. |
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings. |

@@ -37,6 +37,7 @@ Rules (ADR-0002, CONTEXT.md):
   - Agent Bench Verification (ADR-0012): where `bench.verifier` is `agent`, a
     HIL story at `state:awaiting-bench` is work for a Bench Agent, after any
     resume and before any start: once verified it unblocks its dependants.
+    One whose bench run is `continuing` is skipped until its next check (#187).
   - `needs-human` on a `state:blocked` story is the circuit breaker's mark:
     the loop halts. On any other story it parks that story alone (#114): it is
     waiting on a human, so it is neither resumed nor started, and selection
@@ -186,12 +187,13 @@ def breaker_tripped(story):
     return bool(story.get("needs_human")) and story.get("state") == "blocked"
 
 
-def select_next(stories, claimed=(), bench=False):
+def select_next(stories, claimed=(), bench=False, not_due=()):
     """Pure selection over a normalized story list. Returns an Action.
 
-    *bench* is whether the project lets a Bench Agent verify HIL stories. It
-    still returns no bench action while *claimed* holds `BENCH`: another Slot
-    has the project's Bench Claim (#188).
+    *bench* is whether the project lets a Bench Agent verify HIL stories, and
+    *not_due* the numbers of those whose next bench check is still ahead. No
+    bench action is returned while *claimed* holds `BENCH`: another Slot has
+    the project's Bench Claim (#188).
     """
     open_stories = [s for s in stories if not s.get("closed")]
 
@@ -219,7 +221,7 @@ def select_next(stories, claimed=(), bench=False):
     if bench and BENCH not in claimed:
         awaiting = [s for s in open_stories
                     if s["state"] == "awaiting-bench" and s["type"] == "hil"
-                    and not s["is_blocker"]]
+                    and not s["is_blocker"] and s["number"] not in not_due]
         if awaiting:
             return Action(BENCH, sorted(awaiting, key=_order_key)[0])
 
@@ -233,9 +235,39 @@ def select_next(stories, claimed=(), bench=False):
     return Action(NO_WORK, reason="no eligible ready or active stories")
 
 
-def next_action(raw_issues, claimed=(), bench=False):
+def next_action(raw_issues, claimed=(), bench=False, not_due=()):
     """Convenience: normalize a raw gh backlog then select the next action."""
-    return select_next(normalize(raw_issues), claimed=claimed, bench=bench)
+    return select_next(normalize(raw_issues), claimed=claimed, bench=bench,
+                       not_due=not_due)
+
+
+def due_action(raw_issues, comments_of, claimed=(), bench=False):
+    """(next action, notes on the bench runs passed over for it).
+
+    When a bench run is next due is in the Story's comments, which the backlog
+    scan leaves out. *comments_of* (raw issue -> comments) is asked only about a
+    Story that would otherwise be the next action, so a Tick with no bench work
+    reads nothing more. A Story whose comments cannot be read is passed over:
+    the bench is not driven on a guess, and the rest of the backlog goes on.
+    """
+    by_number = {raw.get("number"): raw for raw in raw_issues}
+    not_due, notes = set(), []
+    while True:
+        action = next_action(raw_issues, claimed=claimed, bench=bench, not_due=not_due)
+        if action.kind != BENCH:
+            return action, notes
+        import ralph_bench      # only here: most selections have no bench work
+        raw = by_number[action.number]
+        try:
+            due = ralph_bench.not_due_until(raw.get("body"), comments_of(raw))
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            notes.append("bench #%s is skipped: cannot read its comments: %s"
+                         % (action.number, exc))
+        else:
+            if due is None:
+                return action, notes
+            notes.append("bench #%s is not due until %s" % (action.number, due))
+        not_due.add(action.number)
 
 
 def ready_features(raw_issues):
@@ -266,6 +298,13 @@ def _scan_gh():
          "--json", "number,title,labels,body,state"],
         stdout=subprocess.PIPE, check=True, text=True).stdout
     return json.loads(out or "[]")
+
+
+def _gh_comments(raw):
+    out = subprocess.run(
+        ["gh", "issue", "view", str(raw["number"]), "--json", "comments"],
+        stdout=subprocess.PIPE, check=True, text=True).stdout
+    return json.loads(out or "{}").get("comments") or []
 
 
 def _load_backlog(path):
@@ -372,9 +411,13 @@ def main(argv):
         return 0
 
     config_path = os.environ.get("RALPH_CONFIG") or ".ralph.yml"
-    action = next_action(
-        raw, claimed=claimed,
-        bench=ralph_config.bench_verifier(config_path) == "agent")
+    # A backlog that was handed over is judged by the comments it holds.
+    action, notes = due_action(
+        raw, _gh_comments if path is None else lambda issue: issue.get("comments"),
+        claimed=claimed, bench=ralph_config.bench_verifier(config_path) == "agent")
+    # On stderr: the Tick reads the action from stdout, and logs these.
+    for note in notes:
+        sys.stderr.write("ralph: %s\n" % note)
     if action.number is not None:
         print("%s #%s" % (action.kind, action.number))
     else:

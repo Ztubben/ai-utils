@@ -436,6 +436,11 @@ posts on the Story:
 - `pass` (every step passed): the Story is closed as Passing, with a comment naming the
   model and the anchor. An Orphan Story's pull request is merged first.
 - `fail` or `needs-human`: the Story is parked on `needs-human`.
+- `continuing`: the procedure needs more time, such as a soak test of a week. The report
+  names the time of its next check. The Story stays at `state:awaiting-bench` and is
+  skipped until then (`ralph --dry-run` says when it is due); the next Bench Agent gets
+  every earlier report for the same bench anchor and goes on with the same run. Rework
+  records a new anchor, which starts a fresh run. So does any edit to the procedure text.
 - No valid report: nothing is recorded, and the next Tick tries again.
 
 Write each step of the procedure as a top-level list item, numbered or bulleted: the
@@ -651,7 +656,7 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --init [CONFIG]` | Bootstrap the superproject: idempotently create the canonical labels, the base branch if missing (off the default branch), and relative `.claude/skills/<name>` links to the shipped skills (existing names are left alone). Run once per repo before authoring stories, and again after an ai-utils bump. |
 | `ralph --check-config [PATH]` | Validate `.ralph.yml` (default `./.ralph.yml`) against the schema. |
 | `ralph --lint-story PATH` | Validate a story issue (gh JSON shape; `-` for stdin) against the canonical format. |
-| `ralph --dry-run [PATH]` | Scan the backlog and print the next action (`resume #N` / `start #N` / `no-work` / `halt`), changing nothing. Reads a JSON backlog from `PATH`, or scans live via `gh`. |
+| `ralph --dry-run [PATH]` | Scan the backlog and print the next action (`resume #N` / `bench #N` / `start #N` / `no-work` / `halt`), changing nothing. Reads a JSON backlog from `PATH`, or scans live via `gh`. Says on stderr when a bench run it passed over is due. |
 | `ralph --branch-name STORY [CONFIG] [PRD] [--base]` | Print the story's working branch from `branch_pattern` — every story has one, Orphan or Feature. With `--base`, print what that branch is cut from and what its pull request targets instead: the base branch for an Orphan Story, the Feature integration branch (`feature_pattern`, from the PRD issue) for a Feature story. |
 | `ralph --run-gating [CONFIG]` | Run the configured gating steps locally, in order, fail-fast. |
 | `ralph --resolve-models [CONFIG] [--implementation KEY] [--review KEY] [--allow-same-model]` | Resolve the implementation/review roles to exact model identities from the committed catalog; an override by profile key wins over the default. Refuses a same-model pair without the acknowledgement. |
@@ -672,7 +677,7 @@ by hand, without `RALPH_SLOT`, is not fenced at all.
 | `ralph --respond-review STORY [CONFIG] [ROOT] [--pr PATH]` | Answer a round that requested changes: launch the assigned implementation model with the open findings, verify the answer covers every one of them and that the new head is a *descendant* of the reviewed commit (an amend or force-push is refused, nothing posted), then push the appended fixes, reply in each finding's thread, and record one consolidated machine-readable response. A finding may be **disputed** with evidence instead of obeyed; a dispute changes no code, and the same commit goes back to a fresh reviewer to withdraw or uphold the finding. |
 | `ralph --complete-afk STORY [CONFIG]` | Auto-merge a green AFK story into base (per `afk_merge`) and close its issue. |
 | `ralph --complete-hil STORY [CONFIG]` | Open a PR to base for a green HIL story and move it to `state:awaiting-bench`. Never merges or closes. |
-| `ralph --bench-story STORY [CONFIG] [ROOT]` | Verify a HIL story at `state:awaiting-bench` with a Bench Agent, where `bench.verifier` is `agent`: detach at the bench anchor, launch the story's review model on its Bench Test Procedure, validate and post the Bench Report. `pass` closes the story as Passing (an Orphan Story's pull request is merged first); any other verdict parks it on `needs-human`. Exits 12, with nothing recorded, when no valid report came back. |
+| `ralph --bench-story STORY [CONFIG] [ROOT]` | Verify a HIL story at `state:awaiting-bench` with a Bench Agent, where `bench.verifier` is `agent`: detach at the bench anchor, launch the story's review model on its Bench Test Procedure, validate and post the Bench Report. `pass` closes the story as Passing (an Orphan Story's pull request is merged first); `continuing` leaves it for its next check; any other verdict parks it on `needs-human`. Exits 12, with nothing recorded, when no valid report came back. |
 | `ralph --checkpoint STORY SUMMARY [CONFIG]` | Write a Handoff: commit + push WIP to the story branch, post a summary comment, stop. |
 | `ralph --resume STORY [CONFIG]` | Resume a checkpointed in-progress story (check out its branch, surface the latest Handoff). |
 | `ralph --record-attempt STORY REASON [CONFIG]` | Record a failed Attempt; block the story at `max_attempts`. |
