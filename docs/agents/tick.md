@@ -499,8 +499,9 @@ for the code it touches. Add a new learning here, in the file that owns it.
   *HITL*", so that check false-positives (the substring rule bites again, cf. the prompt note).
 - **`ai-utils`' own deployment** (#64, PRD #42) is an *instance* of the public contracts,
   never a default a submodule mount inherits: `.ralph.yml` (profiles, defaults, protected
-  paths, `notify`), `.github/workflows/test.yml` (CI — the same `test/run.sh` the gating
-  step runs, job named `test` so the check name matches the gating step name), and
+  paths, `notify`), `.github/workflows/test.yml` (CI — the only place the full
+  gate runs: the `test` step is `runs: github` (#217), so `ralph --run-gating` here runs
+  nothing and passes; job named `test` so the check name matches the gating step name), and
   `main`'s branch protection. README's *Self-hosting* section carries the protection
   settings as a reproducible `gh api` call. The workflow also runs on pull requests into
   `feature/**`: a Story pull request targets its Feature branch, and completion refuses a

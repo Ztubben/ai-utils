@@ -174,6 +174,22 @@ class DeferredGateWaitsForGitHub(unittest.TestCase):
         self.assertEqual(reviews, [])
         self.assertIn("repair", [c.get("phase") for c in result.world.calls()])
 
+    def test_a_red_check_is_repaired_and_only_the_green_head_is_reviewed(self):
+        # #217: ai-utils' own setup, from a red deferred check to the merge.
+        result, reviews = self.run_world(
+            github={"ci_red_heads": 1}, ticks=1,
+            agents={"implementation": "cooperative", "review": "cooperative"})
+        calls = [c for c in result.world.calls() if c.get("phase")]
+        self.assertEqual([c["phase"] for c in calls],
+                         ["iteration", "repair", "review"])
+        state = result.world.state()
+        (pr,) = state["pulls"].values()
+        red, green = state["ci_heads"]
+        self.assertEqual(calls[1]["head"], red)
+        self.assertEqual(reviews[0]["head"], green)
+        self.assertEqual(self.ci_status(reviews[0]), ["SUCCESS"])
+        self.assertEqual((pr["state"], pr["mergedHeadOid"]), ("MERGED", green))
+
     def test_an_unfinished_check_is_never_reviewed_and_the_log_says_why(self):
         result, reviews = self.run_world(
             github={"ci_pending_reads": 10 ** 6}, review={"wait_minutes": 0.05},
