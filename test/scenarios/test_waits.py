@@ -1,6 +1,7 @@
 """Harness barriers fail with a useful deadline instead of hanging (#180)."""
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,17 @@ class BoundedWaits(unittest.TestCase):
                         stdin.read.return_value = '# Ralph Iteration Prompt (v1)\nNext action: start #1.'
                         with self.assertRaisesRegex(TimeoutError, gate + '.resume'):
                             module['main'](['issue', 'view', '1'] if fake == 'gh' else [])
+
+    def test_the_scripted_agent_does_no_work_outside_a_scenario_world(self):
+        # A barrier that did not hold once let it push to the real origin (#188).
+        env = {k: v for k, v in os.environ.items() if not k.startswith('SCENARIO_')}
+        with tempfile.TemporaryDirectory() as empty:
+            proc = subprocess.run(
+                [sys.executable, os.path.join(harness.FAKES, 'agent')], cwd=empty, env=env,
+                input='# Ralph Iteration Prompt (v1)\nNext action: start #1.',
+                capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn('not a scenario world', proc.stderr)
 
     def test_tick_pause_timeout_names_requested_pause_and_slot(self):
         world = harness.World(harness.load('two_slots_different_stories'))

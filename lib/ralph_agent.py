@@ -64,7 +64,13 @@ _CLI_EXIT = {NORMAL: EXIT_NORMAL,
              SESSION_EXHAUSTED: EXIT_SESSION_EXHAUSTED,
              INFRASTRUCTURE_FAILURE: EXIT_INFRASTRUCTURE_FAILURE}
 
-ROLES = ("implementation", "review")
+ROLES = ("implementation", "review", "bench")
+
+# The Bench Agent has no profile of its own: it runs the Story's review model,
+# so the implementer never verifies its own work (ADR-0012).
+_PROFILE_OF = {"bench": "review"}
+_PHASE_OF = {"implementation": ralph_usage.IMPLEMENTATION,
+             "review": ralph_usage.REVIEW, "bench": ralph_usage.BENCH}
 
 # Compatibility default for a target repository that has not declared a
 # `models:` catalog (it stays optional, #44): keep ticking on the provider Ralph
@@ -146,7 +152,8 @@ def block_publication(env, root):
 
 def _run_process(argv, prompt, env, term_after=None, cwd=None):
     """Launch the provider CLI, hand it the prompt on stdin, and capture the
-    combined output. Returns (exit code, output).
+    combined output. Returns (exit code, output). It runs in *cwd*, by default
+    this process's own directory.
 
     The provider inherits every descriptor this process did, the Slot lock's
     (fd 9 of `bin/ralph.sh`) above all: an agent that outlives its Tick and its
@@ -275,8 +282,9 @@ class AgentAdapter:
         env["PATH"] = os.pathsep.join([TOOLING_BIN] + [
             entry for entry in env.get("PATH", "").split(os.pathsep)
             if entry and os.path.realpath(entry) != os.path.realpath(TOOLING_BIN)])
-        if self.role == "review":
-            # Review is evidence-only.  Even if a provider somehow escapes its
+        if self.role in ("review", "bench"):
+            # The Bench Agent can act (it drives hardware), but Ralph publishes
+            # its report. Review is evidence-only.  Even if a provider somehow escapes its
             # local read-only tool policy, it receives no GitHub credential:
             # neither the token variables, nor the config file `gh` would
             # otherwise fall back to (#64).
@@ -327,9 +335,9 @@ class AgentAdapter:
             return SESSION_EXHAUSTED
         return NORMAL if exit_code == 0 else INFRASTRUCTURE_FAILURE
 
-    def launch(self, prompt, run=None):
+    def launch(self, prompt, run=None, cwd=None):
         """Run one fresh agent process and classify what came back."""
-        run = run or _run_process
+        run = run or functools.partial(_run_process, cwd=cwd)
         try:
             exit_code, output = run(self.argv(), prompt, self.environment())
         except OSError as exc:
@@ -465,6 +473,8 @@ def adapter_for_role(config, role, implementation=None, review=None,
                       % (role, ", ".join(ROLES))]
     handoff_tokens = ((config or {}).get("limits") or {}).get(
         "handoff_context_tokens")
+    if role != "implementation":
+        handoff_tokens = None       # only an iteration has a Handoff to write
     if not ralph_models.profiles(config):
         return PROVIDERS[DEFAULT_PROVIDER](role=role,
                                            handoff_tokens=handoff_tokens), []
@@ -479,14 +489,16 @@ def adapter_for_role(config, role, implementation=None, review=None,
             allow_same_model=allow_same_model)
     if not resolved.ok:
         return None, resolved.errors
-    profile = getattr(resolved, role)
+    profile = getattr(resolved, _PROFILE_OF.get(role, role))
     return PROVIDERS[profile.provider](profile.model, role=role,
                                       handoff_tokens=handoff_tokens), []
 
 
 def launch_role(config, role, prompt, implementation=None, review=None,
-                allow_same_model=False, run=None, story=None, no_publish=None):
-    """Launch `role` in a fresh process. Returns (Outcome, errors).
+                allow_same_model=False, run=None, story=None, no_publish=None,
+                cwd=None):
+    """Launch `role` in a fresh process, in *cwd* when given. Returns
+    (Outcome, errors). A caller's own `run` decides its directory itself.
 
     With *no_publish*, a checkout, the agent cannot push to its `origin`."""
     adapter, errors = adapter_for_role(config, role,
@@ -497,7 +509,7 @@ def launch_role(config, role, prompt, implementation=None, review=None,
     if adapter is None:
         return None, errors
     adapter.no_publish = no_publish
-    return adapter.launch(prompt, run=run), []
+    return adapter.launch(prompt, run=run, cwd=cwd), []
 
 
 def _cmd_launch(rest):
@@ -582,8 +594,7 @@ def _cmd_launch(rest):
     # stdout is the agent's own words, and the tick reads its done-signal there.
     event = ralph_usage.invocation_event(
         outcome.usage, role=role,
-        phase=(ralph_usage.REVIEW if role == "review"
-               else ralph_usage.IMPLEMENTATION),
+        phase=_PHASE_OF[role],
         model=outcome.model, provider=outcome.provider,
         story=(story or {}).get("number"))
     ralph_usage.emit(event)

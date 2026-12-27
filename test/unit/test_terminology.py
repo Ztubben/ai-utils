@@ -114,6 +114,18 @@ class ContextGlossaryDefinesTheVocabulary(unittest.TestCase):
         self.assertIn("submodule", body,
                       "Superproject must remain the submodule-mount case")
 
+    def test_defines_agent_bench_verification(self):
+        """ADR-0012: a HIL story may be verified by a Bench Agent."""
+        for term in ("Agent Bench Verification", "Bench Agent", "Bench Report"):
+            self.assertIn(term, self.terms, "CONTEXT.md must define %s" % term)
+        self.assertIn("Bench Agent", self.terms["Passing"])
+
+    def test_defines_the_bench_claim(self):
+        """#188: one Bench Agent at a time drives a project's bench."""
+        self.assertIn("Bench Claim", self.terms, "CONTEXT.md must define Bench Claim")
+        self.assertIn("Bench Agent", self.terms["Bench Claim"])
+        self.assertIn("Bench Claim", self.terms["Claim"])
+
     def test_defines_the_per_story_pull_request_vocabulary(self):
         for term in ("Story Pull Request", "Feature Branch", "Orphan Story",
                      "Reset-on-block"):

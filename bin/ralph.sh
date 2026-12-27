@@ -528,6 +528,26 @@ await_review() {
   return "$rc"
 }
 
+# Run one Bench Agent for a Story awaiting bench verification (ADR-0012).
+# `sync_slot` first: the checkout may hold another Story's branch, and whether
+# an agent may drive the bench is read from the base, never from a branch nobody
+# has approved. It runs again afterwards, to let go of the bench anchor.
+bench_story() {
+  local issue="$1" story_file rc=0
+  sync_slot || return 1
+  story_file="$(mktemp)" || return 1
+  UNIT_FILES+=("$story_file")
+  if ! gh issue view "$issue" --json number,title,labels,body,state >"$story_file" 2>/dev/null; then
+    log "cannot fetch #$issue for its bench run"
+    remove_unit_files
+    return 1
+  fi
+  run_long /dev/null "" "$RALPH_BIN" --bench-story "$story_file" "$RALPH_CONFIG" || rc=$?
+  remove_unit_files
+  sync_slot || true
+  return "$rc"
+}
+
 # Checkpoint a Story In Review when its review window closes. The Handoff is
 # **comment-only**: the Story's work is already pushed, and a commit -- even the
 # empty one a normal checkpoint writes -- would move the head the reviewer's
@@ -692,7 +712,7 @@ preflight() {
   # leave the backlog half-edited the way that tick did.
   local sub usage missing=()
   usage="$("$RALPH_BIN" --help 2>&1 || true)"
-  for sub in --dry-run --remote-claims --reclaim-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --prune-tooling --fallback-issue; do
+  for sub in --dry-run --remote-claims --reclaim-claims --slot-ceiling --claim-unit --renew-claims --heartbeat-claims --release-claim --claim-holder --fence-claim --check-pointer --launch-agent --assign-models --checkpoint --count-handoffs --record-attempt --implementation-green --review-round --await-review --escalate-review --arbitrate-review --complete-story --blocked-stories --check-breaker --park-story --record-idle-handoff --unpark-stories --bench-story --prune-tooling --fallback-issue; do
     grep -qF -- "$sub" <<<"$usage" || missing+=("$sub")
   done
   if (( ${#missing[@]} )); then
@@ -728,7 +748,7 @@ preflight_only() {
       PREFLIGHT_STEP="dry run" rc=2
     else
       case "${action%% *}" in
-        no-work|halt|resume|start) ;;
+        no-work|halt|resume|bench|start) ;;
         *) log "unrecognized action from --dry-run: $action"
            PREFLIGHT_STEP="dry run" rc=2 ;;
       esac
@@ -1029,14 +1049,16 @@ tick_interrupted() {
 # a child process renewing them by compare-and-swap at a fifth of the lease. It
 # is started when the Claims are taken and stopped when the unit ends, and it
 # watches this Tick, so a Tick that is killed outright takes it with it (#137).
-# A unit of work holds up to two Claims -- its issue's (CLAIM_*) and, for a
-# Feature Story, its PRD's (FEATURE_CLAIM_*, #141) -- and one heartbeat renews
-# both (#181): a process per Claim per unit was bookkeeping the Loop paid for
+# A unit of work holds up to three Claims -- its issue's (CLAIM_*), for a
+# Feature Story its PRD's (FEATURE_CLAIM_*, #141) and, for a bench run, the
+# project's Bench Claim (BENCH_CLAIM_OID, #188) -- and one heartbeat renews
+# all of them (#181): a process per Claim per unit was bookkeeping the Loop paid for
 # on every Tick.
 start_claim_heartbeat() {
   local pairs=()
   [[ -n "${CLAIM_ISSUE:-}" ]] && pairs+=("$CLAIM_ISSUE" "$CLAIM_OID")
   [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]] && pairs+=("$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID")
+  [[ -n "${BENCH_CLAIM_OID:-}" ]] && pairs+=(bench "$BENCH_CLAIM_OID")
   (( ${#pairs[@]} )) || return 0
   CLAIM_OID_FILE="$(mktemp "${TMPDIR:-/tmp}/ralph-claim-XXXXXX")"
   # $$ is this Tick, which is *not* the heartbeat's parent: story work runs in
@@ -1058,6 +1080,8 @@ adopt_claim_oids() {
       CLAIM_OID="$oid"
     elif [[ "$number" == "${FEATURE_CLAIM_ISSUE:-}" ]]; then
       FEATURE_CLAIM_OID="$oid"
+    elif [[ "$number" == bench && -n "${BENCH_CLAIM_OID:-}" ]]; then
+      BENCH_CLAIM_OID="$oid"
     fi
   done
 }
@@ -1085,8 +1109,10 @@ stop_claim_heartbeat() {
 # the caller logs); 2 when the Story cannot be read to tell its Feature, or
 # its PRD is held elsewhere -- the Story's own Claim is then held, for the
 # caller's usual release. The caller skips the Story on any non-zero return.
+# With --bench it takes the project's Bench Claim too (#188), last; a bench that
+# is held elsewhere returns 2 as well.
 take_unit_claims() {
-  local issue="$1" out rc=0 number oid held=""
+  local issue="$1" bench="${2:-}" out rc=0 number oid held=""
   # `-`: the issue is read under its own Claim, never before it (#140) -- a
   # Slot that loses the race reads nothing, and one paused on that read holds
   # the Claim. An unreadable issue exits 3 holding only its own Claim.
@@ -1094,11 +1120,16 @@ take_unit_claims() {
   # before this shell knows their object ids, so nothing could release them.
   # The command ignores signals for the same reason.
   defer_unit_signals
-  out="$(trap '' INT QUIT TERM; exec "$RALPH_BIN" --claim-unit "$issue" "$RALPH_CONFIG")" || rc=$?
+  out="$(trap '' INT QUIT TERM; exec "$RALPH_BIN" --claim-unit "$issue" "$RALPH_CONFIG" ${bench:+"$bench"})" || rc=$?
   while read -r number oid; do
     [[ -z "$number" ]] && continue
     if [[ "$number" == "$issue" ]]; then
       CLAIM_ISSUE="$issue" CLAIM_OID="$oid"
+    elif [[ "$number" == bench && "$oid" == "-" ]]; then
+      log "could not take the Bench Claim for #$issue; skipping its bench run for this tick"
+      held=yes
+    elif [[ "$number" == bench ]]; then
+      BENCH_CLAIM_OID="$oid"
     elif [[ "$oid" == "-" ]]; then
       log "could not claim Feature #$number for #$issue; skipping it for this tick"
       held=yes
@@ -1125,8 +1156,8 @@ take_unit_claims() {
 # breaker, and no release -- the Claim is not ours to delete any more, so only
 # the heartbeat is stopped and the EXIT trap is left with nothing to do. The
 # issue and its current holder are logged, which is the one thing a lost Claim
-# is worth saying out loud. A Feature's Claim, still ours, is released with
-# the unit as usual.
+# is worth saying out loud. A Feature's Claim and the Bench Claim, still ours,
+# are released with the unit as usual.
 claim_lost() {
   local issue="$1" holder
   holder="$("$RALPH_BIN" --claim-holder "$issue" 2>/dev/null || true)"
@@ -1164,10 +1195,10 @@ reclaim_own_claims() {
 # Release every Claim the unit of work holds, in one `--release-claim`.
 release_story_claim() {
   stop_claim_heartbeat
-  [[ -z "${CLAIM_ISSUE:-}" && -z "${FEATURE_CLAIM_ISSUE:-}" ]] && return 0
+  [[ -z "${CLAIM_ISSUE:-}${FEATURE_CLAIM_ISSUE:-}${BENCH_CLAIM_OID:-}" ]] && return 0
   # Free the branch before making the Claim available to another Slot.
   if ! git checkout -q --detach; then
-    log "could not detach the Slot after #${CLAIM_ISSUE:-$FEATURE_CLAIM_ISSUE}"
+    log "could not detach the Slot after #${CLAIM_ISSUE:-${FEATURE_CLAIM_ISSUE:-bench}}"
     return 2
   fi
   # Each release is attempted whatever became of the other: one that fails
@@ -1176,7 +1207,9 @@ release_story_claim() {
   local pairs=() released rc=0
   [[ -n "${CLAIM_ISSUE:-}" ]] && pairs+=("$CLAIM_ISSUE" "$CLAIM_OID")
   [[ -n "${FEATURE_CLAIM_ISSUE:-}" ]] && pairs+=("$FEATURE_CLAIM_ISSUE" "$FEATURE_CLAIM_OID")
-  released="$("$RALPH_BIN" --release-claim "${pairs[@]}")" || rc=2
+  [[ -n "${BENCH_CLAIM_OID:-}" ]] && pairs+=(bench "$BENCH_CLAIM_OID")
+  # What was not released is told from the output, Claim by Claim, below.
+  released="$("$RALPH_BIN" --release-claim "${pairs[@]}")" || true
   released=" $(tr '\n' ' ' <<<"$released")"
   if [[ -n "${CLAIM_ISSUE:-}" ]]; then
     if [[ "$released" == *" $CLAIM_ISSUE "* ]]; then
@@ -1195,6 +1228,16 @@ release_story_claim() {
       log "could not release the Claim for Feature #$FEATURE_CLAIM_ISSUE"
       rc=2
     fi
+  fi
+  if [[ -n "${BENCH_CLAIM_OID:-}" ]]; then
+    if [[ "$released" == *" bench "* ]]; then
+      log "released the Bench Claim"
+    else
+      # Taken over, or left to expire: only bench work needs it, so the Tick
+      # goes on with the rest of the backlog.
+      log "could not release the Bench Claim; it is another Slot's now or expires"
+    fi
+    BENCH_CLAIM_OID=""
   fi
   return "$rc"
 }
@@ -1223,6 +1266,7 @@ unit_interrupted() {
     held="${held:+$held and Feature #$FEATURE_CLAIM_ISSUE}"
     held="${held:-Claim for Feature #$FEATURE_CLAIM_ISSUE}"
   fi
+  [[ -n "${BENCH_CLAIM_OID:-}" ]] && held="${held:+$held and }the Bench Claim"
   if [[ -n "$held" ]]; then
     log "interrupted; releasing $held, please wait"
   else
@@ -1343,7 +1387,7 @@ reconcile_with_claim() {
 work_backlog() {
   CLAIM_ISSUE="" CLAIM_OID="" CLAIM_HEARTBEAT="" CLAIM_OID_FILE=""
   RALPH_CLAIM_ISSUE=""
-  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID=""
+  FEATURE_CLAIM_ISSUE="" FEATURE_CLAIM_OID="" BENCH_CLAIM_OID=""
   trap_unit_signals
   local base_branch="$1"
   # --- work eligible stories in sequence (resume-first via the engine) ---
@@ -1367,6 +1411,36 @@ work_backlog() {
       halt)
         log "loop halted (needs-human); tick complete"
         return 0
+        ;;
+      bench)
+        issue="${action_line##*#}"
+        # Once per Tick, whatever comes of it: a run that produced no verdict
+        # is an infrastructure failure, which the next Tick retries.
+        skipped="$skipped $issue"
+        n=$(( n + 1 ))
+        rc=0
+        # The Bench Claim too: one Bench Agent at a time drives a project's
+        # bench (#188). While another Slot holds it, selection returns no bench
+        # work; losing the race for it skips only the bench run.
+        take_unit_claims "$issue" --bench || rc=$?
+        if (( rc != 0 )); then
+          (( rc == 1 )) && log "could not claim #$issue; skipping it for this tick"
+          continue
+        fi
+        export RALPH_CLAIM_ISSUE="$issue"
+        log "bench #$issue"
+        rc=0
+        bench_story "$issue" || rc=$?
+        case "$rc" in
+          0) ;;
+          "$RC_CLAIM_LOST") claim_lost "$issue" ;;
+          "$RC_SESSION_LIMIT")
+            log "session limit reached while verifying #$issue; ending tick (next tick retries)"
+            return 0
+            ;;
+          *) log "bench run for #$issue reached no verdict (exit $rc); the next tick retries" ;;
+        esac
+        continue
         ;;
       resume|start)
         issue="${action_line##*#}"
@@ -1503,11 +1577,25 @@ work_backlog() {
         fi
         # Every unskipped Story consumes the same freshness backlog reads,
         # whether or not its branch resolved.
-        local fresh
+        local fresh checkout_rc=0
         fresh="$("$RALPH_BIN" --needs-freshness "$issue" 2>/dev/null || true)"
+        if [[ "$branch_resolved" == yes ]]; then
+          checkout_story_branch "$STORY_BRANCH" "$STORY_CUT_FROM" "$base_branch" || checkout_rc=$?
+        fi
         if [[ "$branch_resolved" != yes ]]; then
           log "cannot resolve the branch for #$issue; leaving the checkout to the iteration"
-        elif ! checkout_story_branch "$STORY_BRANCH" "$STORY_CUT_FROM" "$base_branch"; then
+        elif (( checkout_rc == RC_MERGED_BRANCH_KEPT )); then
+          # The deletion after the merge failed too, so another Tick is unlikely
+          # to do better, and ending this one would hold up the whole backlog.
+          # The branch may still move before the operator acts, so the
+          # instructions hold only for the commit that was checked.
+          if ! park_story "$issue" "Delete the branch \`$STORY_BRANCH\` on origin by hand, but only if its tip is still $MERGED_BRANCH_HEAD, then remove needs-human: that commit was already merged and the rework starts on a fresh branch, but origin refused the deletion. If the tip is another commit, it may hold unmerged work: keep the branch and just remove needs-human, and Ralph checks it again."; then
+            log "could not park #$issue; ending tick (next tick retries)"
+            return 0
+          fi
+          n=$(( n + 1 ))
+          continue
+        elif (( checkout_rc != 0 )); then
           log "could not check out $STORY_BRANCH for #$issue; ending tick (next tick retries)"
           return 1
         elif [[ "$fresh" == "yes" ]] && ! freshness_merge "$issue" "$base_branch"; then

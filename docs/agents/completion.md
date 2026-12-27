@@ -162,3 +162,29 @@ for the code it touches. Add a new learning here, in the file that owns it.
   extra: the updated head carries `ralph/model-review`, or an approval that `approval_for`
   resolves through the base-update record. A head that resolved a conflict (#219) inherits
   neither: it needs its own review, and its own human approval if a protected path conflicted.
+- **Agent Bench Verification** (#185, ADR-0012) is `lib/ralph_bench.py` (`ralph --bench-story`).
+  The seams are pure: `procedure`/`step_count` read the Story body outside code fences,
+  `validate_report` accepts a `ralph-bench/v1` report whole or refuses it, and `bench_anchor`/
+  `latest_report` read records back from trusted commenters only. The report is posted before it
+  is acted on, and `finish` completes a recorded `pass` for the current anchor without a new bench
+  run. An Orphan Story is merged in `_orphan_merge` before it is closed, only at the anchor.
+  GOTCHA: a report comment quotes raw bench output, which may hold a `json` fence of its own, so
+  the record is the *last* fence of the comment, never the first.
+  GOTCHA: `step_count` is the only source of the expected steps, never the report itself; 0
+  parks the Story. `recorded_reports` holds a record to `validate_report` again before it counts.
+  A `continuing` report (#187) needs a `next_check`, in the future only for a *new* report
+  (`now` given): a recorded one is read back after its time has passed. `not_due_until` is the one
+  place that decides whether a run is due, from the latest report at the current anchor;
+  `bench_story` asks again, since another Slot may have recorded the report after selection.
+  A record also holds the `procedure_digest` it was run from, so an edited procedure, or a record
+  without one, starts a fresh run.
+- **Bench outcomes other than `pass`** (#186). `fail` runs `bench_fail_plan` (the
+  `ralph-bench-fail:v1` comment, then `state:ready`); `needs-human` parks through
+  `ralph_failure.park_plan`. Both quote steps with `steps_with`, inside a fence the evidence
+  cannot close, so raw bench output mentions nobody. `recorded_reports` returns the trusted
+  comments after the last report too: `acted_on` looks there for the outcome's own comment to
+  decide between finishing from the record and a new bench run, and `bench_prompt` shows what
+  people wrote.
+  A `continuing` report has no outcome comment: only its next check decides.
+  GOTCHA: the Implementation Agent sees `state:in-progress`, never `state:ready`, so
+  `iterate.v1.md` 2a recognises rework by the comment's marker.

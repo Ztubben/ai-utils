@@ -12,7 +12,7 @@ for the code it touches. Add a new learning here, in the file that owns it.
   not the code. A test that needs a Slot sets `RALPH_SLOT` in its own child env.
 
 - Multi-Slot scenarios (#138) declare `slots` and interleave explicit `steps`
-  (`tick`, `tick` with `pause: after-claim`, `resume`, `expire`); the default stays
+  (`tick`, `tick` with `pause: after-claim`, `bench-checkout` or `bench-run`, `resume`, `expire`); the default stays
   Slot 1. All Slots share the real bare remote and locked fake GitHub state.
   The after-claim barrier is in the scripted agent, before any work, and the
   harness suspends the entire Tick process group, including its heartbeat.
@@ -32,6 +32,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   with `tool: git` is a push, never an agent invocation; agent readers must
   exclude both `gh` and `git`. See `docs/scenario-harness.md` for the vocabulary
   and `test_multislot.py` / `test_invariants.py` for deliberate violations.
+  `one-bench-agent` (#188) compares the `started`/`ended` times the scripted agent logs. A lost
+  Bench Claim makes two runs overlap by design, so that test steps its world by hand.
+  GOTCHA: `fakes/agent` runs real git. A test that called it in the gate's own checkout, with a
+  barrier that no longer held, committed there and pushed to the real origin; it now refuses to
+  work without `SCENARIO_LOG`. Run it only inside a `World` or an empty directory.
   A harness reusing the stateful fake (`SelfHostedWorld.use_fake_gh`) must also
   supply `SCENARIO_GIT`, `SCENARIO_LIB` and `SCENARIO_BRANCHING`.
   The cooperative #64 replay exposes the existing Feature completion pass
@@ -258,3 +263,11 @@ for the code it touches. Add a new learning here, in the file that owns it.
   `ralph_config` therefore imports `jsonschema` only when it validates (a test pins
   it). The CI job has a `timeout-minutes`, also pinned, in `test_self_hosting.py`.
   Measurements are in `docs/evidence/175/ci-times.md`.
+- **The Bench Agent in scenarios** (#185): `fakes/agent` recognises the `bench` phase by its prompt
+  and uses role `bench` for the profile. `bench_passing` reports the commit it finds checked out,
+  so a Tick that forgot to detach at the anchor gets its report refused.
+  `test/scenarios/test_bench.py` covers Orphan, Feature, retry and `verifier: human`, (#186)
+  Feature rework after a `fail` and a person's step, and with the `bench-soak` profile a
+  `continuing` run (#187): the test moves the recorded `next_check` into the past instead of
+  waiting. An agent call logs `checkout`, the commit the Tick had checked out at launch, before
+  the behaviour moves it.
