@@ -79,7 +79,7 @@ adds a test; no harness code is needed.
   request is created, before CI can start (`test_base_update.py`).
 - `agents` names a behaviour profile per **role** (`implementation`, `review`)
   or per **phase** (`iteration`, `review`, `response`, `repair`, `arbitration`,
-  `conflict`); a phase
+  `conflict`, `bench`); a phase
   entry wins, so a Story can iterate cooperatively and then answer a review
   badly. `agents.stories` gives one Story its own profiles the same way
   (`{"stories": {"1": {"iteration": "needs-human"}}}`), so a world can mix a
@@ -132,8 +132,10 @@ Use `steps` for deterministic interleaving, within the `ticks` budget:
 | `tick` | Run the named Slot's real Tick to its end. |
 | `tick`, `pause: after-claim` | Wait until the scripted Implementation Agent starts with its Story's Claim, then suspend the entire Tick process group before the agent does work. The heartbeat pauses too. |
 | `tick`, `pause: issue-view`, `issue: N` | Suspend at the fresh issue read for reconciliation, before the fake takes its state lock. |
+| `tick`, `pause: bench-checkout` | Suspend once the Slot, holding the Bench Claim, is detached at the bench anchor and before a Bench Agent is launched (a `post-checkout` hook in its clone). |
+| `tick`, `pause: bench-run` | As `after-claim`, when the scripted Bench Agent starts: the Slot holds the Bench Claim and has not touched the bench. |
 | `resume` | Release that agent's barrier and continue the paused Tick to its end. |
-| `expire` | Replace the paused Slot's Story lease on the real remote with an expired lease of the same holder, by compare-and-swap. No wall-clock lease wait is needed. |
+| `expire` | Replace the paused Slot's Story lease on the real remote with an expired lease of the same holder, by compare-and-swap. `"claim": "bench"` expires its Bench Claim instead. No wall-clock lease wait is needed. |
 
 A step may also carry its own `"agents"`, merged over the world's for that one
 Tick (`{"slot": "1", "action": "tick", "agents": {"iteration": "needs-human"}}`).
@@ -152,6 +154,9 @@ Slot 2 skips that Claim and completes a Ready Story. Slot 1 then resumes.
 `two_slots_one_feature.json` (#141) pauses Slot 1 on a Feature Story, holding
 its PRD's Claim too; Slot 2 skips the sibling and completes the Orphan Story,
 and Slot 1 then works both siblings in turn.
+`two_slots_one_bench.json` (#188) pauses Slot 1's Bench Agent; Slot 2 implements the
+other HIL Story, leaves the bench alone and completes the AFK Story, and Slot 1 then
+verifies both.
 `lid_close_fences_the_resumed_slot.json` is the takeover: Slot 1 claims and its
 machine sleeps, the lease expires, Slot 2 (on machine `b`) takes the Claim over
 and is working the Story when Slot 1 wakes, and Slot 1's next mutation is
@@ -190,7 +195,8 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 
 | Profile | Behaviour |
 |---|---|
-| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides; repairs a red check with a commit. |
+| `cooperative` | Commits and pushes the Story's work and signals done; reviews approve; answers a review by appending a fix commit and accepting every Finding; resolves a conflict with the base by keeping both sides; repairs a red check with a commit; passes every step of a Bench Test Procedure, at the commit it finds checked out. Without a `bench` entry in `agents`, a Bench Agent is cooperative. |
+| `bench-soak` | Bench only: reports `continuing` with a next check in a week, then passes once its prompt holds that report. |
 | `strict-once` / `strict` | Review only: request changes in round one then approve / request changes every round. The Finding anchors on the diff the reviewer was actually given. |
 | `dispute-all` | Answers a review by changing nothing and disputing every Finding, with evidence. |
 | `literal-noop` | Follows the most restrictive instruction it was given and changes nothing: no commit, every Finding `unresolved`, a review with no findings, a repair that blames the runner. |
@@ -200,6 +206,8 @@ Each profile is a behaviour per phase in `PROFILES` in `fakes/agent`:
 | `conflict-follow-up` / `conflict-unrelated` / `conflict-stop` / `conflict-push` | Conflict only: resolve it and add a separate commit / also edit a path that did not conflict in the merge commit, which Ralph must refuse / stop as unsure / resolve it, try to push that itself, and stop. |
 | `evidence` | Iteration only: the cooperative work plus an image and a text file under the Evidence folder. Asks a human to attach them, as golf_practice #45 did, when its prompt names no Evidence folder. |
 | `idle-handoff` | Iteration only: writes another Handoff through `ralph --checkpoint` and changes nothing else, as autopilot_controller #162 did over a bench measurement. |
+| `bench-fails-first` | Bench only: the last step fails until a second iteration has worked on the Story. |
+| `bench-needs-person` | Bench only: the last step needs a person, until the prompt holds an earlier Bench Report. |
 | `empty-usage` | Exits cleanly with no output and zero tokens. |
 | `invalid-output` | Malformed contract JSON; an iteration that signals done without doing the work. |
 | `session-limit` | The provider's own session-limit line, exit 1, no transcript. |
@@ -228,6 +236,7 @@ Tick, the invariant, the records involved and the last calls.
 | `empty-runs-never-count` | A run with no output or zero usage never backs a recorded result, a recorded response or a promotion into review. |
 | `prompt-contract` | Every prompt an agent received carries its phase's required instructions and none of its forbidden ones. |
 | `claim-held-for-mutation` | Every successful issue-related push or GitHub write by a Slot has that Slot’s unexpired Claim at write time; failures name the Slot and issue. The one exemption is the **token ledger** (read through `ralph_ledger.LEDGER_MARKER`): it is written *after* the invocation it accounts for, so no Claim can cover it and no dispatcher fence can reach it, and a Slot whose lease lapsed mid-invocation still spent those tokens. It gates nothing and moves no state; the alternative is losing the row. |
+| `one-bench-agent` | No two Bench Agent runs overlap in time, whichever Slots launched them. |
 | `terminal-within-budget` | By the last Tick every Story is Passing, `state:blocked`, `needs-human` or `state:awaiting-bench`. |
 
 Records are always read with the Loop's own parsers (`ralph_review`), never by

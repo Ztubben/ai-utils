@@ -469,13 +469,21 @@ class World:
             if slot in self.active:
                 raise ScenarioFailure('Slot %s already has an active Tick' % slot)
             pause = step.get('pause')
-            if pause not in (None, 'after-claim', 'issue-view'):
+            if pause not in (None, 'after-claim', 'bench-checkout', 'bench-run', 'issue-view'):
                 raise ScenarioFailure('unknown pause point: %s' % pause)
             if pause:
                 for suffix in ('.paused', '.resume'):
                     if os.path.exists(gate + suffix):
                         os.unlink(gate + suffix)
                 env['SCENARIO_PAUSE'] = gate
+                env['SCENARIO_PAUSE_PHASE'] = {'after-claim': 'iteration',
+                                               'bench-checkout': 'bench-checkout',
+                                               'bench-run': 'bench'}.get(pause, '')
+                if pause == 'bench-checkout':
+                    hook = os.path.join(self.slot_checkout(slot), '.git', 'hooks',
+                                        'post-checkout')
+                    if not os.path.lexists(hook):
+                        os.symlink(os.path.join(FAKES, 'post-checkout'), hook)
                 if pause == 'issue-view':
                     env['SCENARIO_PAUSE_ISSUE'] = str(step['issue'])
             # One Tick's own profiles, over the world's. A Slot that resumes
@@ -520,7 +528,8 @@ class World:
             return self._finish_tick(slot, timeout)
         # Change only the real remote lease's expiry, retaining its holder.
         # This is harness control, so run without RALPH_SLOT and outside the log.
-        issue = self.paused_story(slot)
+        # `claim` names another Claim of the unit than the Story's: `bench`.
+        issue = step.get('claim') or self.paused_story(slot)
         ref = 'refs/ralph/claims/%s' % issue
         oid = _git(['--git-dir', self.remote, 'rev-parse', ref], self.checkout, self.env)
         lease = ralph_claim.decode(_git(['--git-dir', self.remote, 'show', '-s', '--format=%B', oid], self.checkout, self.env))

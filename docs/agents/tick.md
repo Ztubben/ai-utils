@@ -402,7 +402,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   and what it is cut from with `ralph --branch-name` (the iterate prompt's own CLI; a Feature
   Story's PRD is fetched for it), then the shared `lib/ralph_checkout.sh` function `checkout_story_branch` puts the checkout there: hard-
   synced to `origin/<branch>` unless the local branch is origin plus unpushed commits (kept),
-  else the local branch, else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
+  else the local branch unless a merged pull request holds all of it (`story_branch_merged`, #186:
+  a bench-failed Feature Story is reworked from the Feature tip; the same check first deletes a
+  merged branch that survived on origin, and parks the Story if origin refuses while the tip is still the checked commit; a tip that moved ends the Tick and is judged again;
+  the comment names `MERGED_BRANCH_HEAD`, never `origin/<branch>`, which another Slot's fetch may move), else cut from `origin/<cut-from>` (`origin/<base>` while the Feature
   branch does not exist). Only then does `freshness_merge` run, merging **`origin/<base>`**
   into the Story branch, and only when that branch does not already contain it. GOTCHAS:
   (1) the old `sync_branch`/`freshness_merge` acted on whatever `HEAD` the previous iteration
@@ -571,3 +574,25 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Covered by `FeatureClaims` and the Feature tests in `ClaimsOnGit`
   (`test_claim.py`, real git, including the lost PRD race), selection's
   claimed-PRD tests, and the `two_slots_one_feature` scenario world.
+- **The `bench` action** (#185, ADR-0012). `work_backlog` takes the Story's Claim and calls
+  `bench_story`, which runs `sync_slot` before and after `--bench-story`: `.ralph.yml` is then read
+  from the base, not from a Story branch nobody has approved, and the Slot lets go of the anchor.
+  The Story joins `skipped` first, so it runs at most once per Tick whatever the result; exit 12
+  (no valid report) records nothing and the next Tick retries. Selection reads only
+  `ralph_config.bench_verifier`, without jsonschema, because it runs before every pass.
+  The backlog scan has no comments, so `ralph_select.due_action` reads those of a Story only when
+  it would be the next action, and passes it over while its `continuing` run is not due (#187).
+  GOTCHA: `--dry-run` says so on **stderr**; its stdout is the action the Tick parses.
+- **The Bench Claim** (#188, ADR-0008, ADR-0012). `ralph_claim.BENCH` (`refs/ralph/claims/bench`)
+  is one project-wide Claim named in place of an issue number, wherever the Claim commands take
+  one. Only the `bench)` branch of `work_backlog` takes it (`take_unit_claims N --bench`,
+  `BENCH_CLAIM_OID`): last, after the Story's and its PRD's Claims, renewed by the unit's one
+  heartbeat and released by `release_story_claim`. `bench -` (exit 3) means it is held elsewhere.
+  Selection gets `bench` in the claimed set and returns no bench action; everything else is
+  selected as usual. A Bench Claim that cannot be released is logged and does not end the Tick.
+  `ralph_bench` asks for it again (`fence_bench`) right before the launch, since a machine can
+  sleep during the anchor checkout, and after the run: lost means exit 12, and no launch or no
+  verdict, not exit 21, because the Story's own Claim is still held.
+  GOTCHA: Claim names are now `int` or `"bench"`; sort them with `_by_name`.
+  Covered by `test_claim.py`, `test_reclaim.py`, `test_select_story.py`, the world
+  `two_slots_one_bench` and `OneBenchClaim` in `test/scenarios/test_bench.py`.

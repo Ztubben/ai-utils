@@ -11,12 +11,14 @@ It records what it was told -- argv and the full prompt -- in the call log
 included, so the adapters' unwrapping and the ledger normaliser run for real.
 """
 import base64
+import datetime
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -33,7 +35,8 @@ PHASES = {"# Ralph Iteration Prompt": "iteration",
           "# Ralph Response Prompt": "response",
           "# Ralph Repair Prompt": "repair",
           "# Ralph Conflict Prompt": "conflict",
-          "# Ralph Human Arbitration Prompt": "arbitration"}
+          "# Ralph Human Arbitration Prompt": "arbitration",
+          "# Ralph Bench Prompt": "bench"}
 
 
 def phase_of(prompt):
@@ -47,7 +50,7 @@ def told(prompt):
     """The Story, head and round this run was told about, where it was told."""
     story = (re.search(r"^Story: #(\d+)", prompt, re.M)
              or re.search(r"^Next action: \w+ #(\d+)", prompt, re.M))
-    head = re.search(r"^Exact head commit: ([0-9a-f]{40})", prompt, re.M)
+    head = re.search(r"^(?:Exact head commit|Bench anchor): ([0-9a-f]{40})", prompt, re.M)
     round_no = re.search(r"^Review round: (\d+)", prompt, re.M)
     base = re.search(r"^Base commit: ([0-9a-f]{40})", prompt, re.M)
     return {"story": int(story.group(1)) if story else None,
@@ -331,6 +334,58 @@ def push_at_conflict(context):
         summary="My push was %s." % ("refused" if refused else "accepted"))
 
 
+def bench_report(context, verdict, results, summary, **extra):
+    """A Bench Report about the commit that is really checked out."""
+    report = {"contract": "ralph-bench/v1", "verdict": verdict,
+              "anchor": run(["git", "rev-parse", "HEAD"]).strip(), "summary": summary,
+              "steps": [{"step": n, "result": result,
+                         "evidence": "Observed step %d. @someone" % n
+                         if result == "passed" else "Step %d is %s here. @someone" % (n, result)}
+                        for n, result in enumerate(results, 1)]}
+    report.update(extra)
+    return "Bench run complete.\n```json\n%s\n```" % json.dumps(report, indent=1)
+
+
+def bench_steps(context):
+    return int(re.search(r"^Procedure steps: (\d+)", context["prompt"], re.M).group(1))
+
+
+def bench_passing(context):
+    """Every procedure step passed, at the commit really checked out."""
+    return bench_report(context, "pass", ["passed"] * bench_steps(context),
+                        "The bench shows what the Story asks for.")
+
+
+def bench_failing_until_reworked(context):
+    """The last step fails until a second iteration has worked on the Story."""
+    with open("story-%s.txt" % context["story"]) as fh:
+        if len(fh.readlines()) > 1:
+            return bench_passing(context)
+    return bench_report(context, "fail",
+                        ["passed"] * (bench_steps(context) - 1) + ["failed"],
+                        "The greeting never arrives.")
+
+
+def bench_needing_a_person_once(context):
+    """The last step needs a person, until an earlier report says one was asked."""
+    if '"verdict": "needs-human"' in context["prompt"]:
+        return bench_passing(context)
+    return bench_report(context, "needs-human",
+                        ["passed"] * (bench_steps(context) - 1) + ["needs-human"],
+                        "A person has to look at the board.")
+
+
+def bench_soaking(context):
+    """Start a week-long soak; pass once told of the report that started it (#187)."""
+    if "SOAK-RUN-1" in context["prompt"]:
+        return bench_passing(context)
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)
+    return bench_report(context, "continuing",
+                        ["passed"] * (bench_steps(context) - 1) + ["skipped"],
+                        "The soak SOAK-RUN-1 has started.",
+                        next_check=due.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
 class Raw:
     """Output that is not the provider's normal transcript at all."""
 
@@ -478,11 +533,15 @@ PROFILES = {
                     "review": review_approving,
                     "response": respond_by_fixing,
                     "repair": repair_by_fixing,
-                    "conflict": resolve_conflict},
+                    "conflict": resolve_conflict,
+                    "bench": bench_passing},
     "conflict-follow-up": {"conflict": lambda c: resolve_conflict(c, follow_up=True)},
     "conflict-unrelated": {"conflict": lambda c: resolve_conflict(c, unrelated=True)},
     "conflict-stop": {"conflict": stop_at_conflict},
     "conflict-push": {"conflict": push_at_conflict},
+    "bench-fails-first": {"bench": bench_failing_until_reworked},
+    "bench-needs-person": {"bench": bench_needing_a_person_once},
+    "bench-soak": {"bench": bench_soaking},
     "dispute-all": {"iteration": implement_cooperatively,
                     "response": respond_by_disputing},
     "strict-once": {"review": review_strict_once},
@@ -534,7 +593,7 @@ def transcript(provider, text, usage):
 def main(argv):
     provider = os.path.basename(sys.argv[0])
     prompt = sys.stdin.read()
-    role = role_of(provider, argv)
+    role = "bench" if phase_of(prompt) == "bench" else role_of(provider, argv)
     profiles = json.loads(os.environ.get("SCENARIO_AGENTS") or "{}")
     phase = phase_of(prompt)
     # A phase may be given its own profile (a responder that misbehaves only
@@ -551,13 +610,21 @@ def main(argv):
              "story": context["story"], "head": context["head"],
              "base": context["base"], "round": context["round"]}
     entry['slot'] = os.environ.get('RALPH_SLOT')
+    entry['started'] = time.time()
     gate = os.environ.get('SCENARIO_PAUSE')
-    if gate and phase == 'iteration' and not os.path.exists(gate + '.paused'):
+    pause_phase = os.environ.get('SCENARIO_PAUSE_PHASE', 'iteration')
+    if gate and phase == pause_phase and not os.path.exists(gate + '.paused'):
         with open(gate + '.tmp', 'w') as fh:
             json.dump({'story': context['story']}, fh)
         os.replace(gate + '.tmp', gate + '.paused')
         support.wait_until(lambda: os.path.exists(gate + '.resume'),
                            gate + '.resume')
+    # Outside a scenario world the checkout and its origin are real ones, and
+    # this agent would commit to them and push (#188).
+    if not os.environ.get("SCENARIO_LOG"):
+        sys.exit("scripted agent: no SCENARIO_LOG, so this is not a scenario world")
+    # What the Tick had checked out, before the behaviour moves it.
+    entry["checkout"] = run(["git", "rev-parse", "HEAD"]).strip()
     rc = 0
     try:
         behaviour = PROFILES[profile][phase]
@@ -576,6 +643,7 @@ def main(argv):
         sys.stderr.write("scripted agent failed: %s\n" % entry["error"])
         rc = 70
     entry["rc"] = rc
+    entry["ended"] = time.time()
     support.log(entry)
     return rc
 

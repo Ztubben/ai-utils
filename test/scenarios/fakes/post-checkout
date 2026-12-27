@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Pause a Tick that has just detached its Slot at a Story's bench anchor.
+
+The world's clone gets this hook only for `pause: bench-checkout` (#188): the
+Bench Agent is not launched yet, and no fake of its own runs at that point.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import support
+
+gate = os.environ.get('SCENARIO_PAUSE')
+if (gate and os.environ.get('SCENARIO_PAUSE_PHASE') == 'bench-checkout'
+        and not os.path.exists(gate + '.paused')):
+    with open(os.environ['SCENARIO_STATE']) as fh:
+        issues = json.load(fh)['issues'].values()
+    anchored = [issue['number'] for issue in issues for comment in issue['comments']
+                if comment['body'].startswith('Bench anchor: ' + sys.argv[2])]
+    # Finishing the implementation detaches at the same commit, before any Bench Claim.
+    if anchored and 'bench' in support.snapshot()['claims']:
+        with open(gate + '.tmp', 'w') as fh:
+            json.dump({'story': anchored[0]}, fh)
+        os.replace(gate + '.tmp', gate + '.paused')
+        support.wait_until(lambda: os.path.exists(gate + '.resume'), gate + '.resume')
