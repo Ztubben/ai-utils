@@ -6,7 +6,7 @@
 #   ralph --check-config [PATH]   Validate .ralph.yml (default ./.ralph.yml) and exit.
 #   ralph --lint-story PATH       Validate a canonical Ralph story issue (JSON, or - for stdin).
 #   ralph --dry-run [PATH]        Scan the backlog and print the next action, changing nothing.
-#   ralph --status [--json | --html FILE] [--stall-after DURATION] [PATH...]
+#   ralph --status [--json | --html FILE | --serve PORT] [--stall-after DURATION] [PATH...]
 #                                 Report every Ralph Loop on this machine (or the given repositories), its
 #                                 running work and Claims, and what needs attention, read-only.
 #   ralph --run                   Run one unattended tick (bin/ralph.sh): select, work, promote.
@@ -66,7 +66,7 @@ usage: ralph --init [CONFIG]
        ralph --check-pointer [CONFIG]
        ralph --lint-story PATH
        ralph --dry-run [PATH]
-       ralph --status [--json | --html FILE] [--stall-after DURATION] [PATH...]
+       ralph --status [--json | --html FILE | --serve PORT] [--stall-after DURATION] [PATH...]
        ralph --run
        ralph --slot
        ralph --slot-ensure PATH [COMMITISH]
@@ -207,7 +207,7 @@ usage: ralph --init [CONFIG]
                           changing anything. Reads a JSON backlog from PATH
                           (or - for stdin); with no PATH, scans the live
                           backlog via gh.
-  --status [--json | --html FILE] [--stall-after DURATION] [PATH...]
+  --status [--json | --html FILE | --serve PORT] [--stall-after DURATION] [PATH...]
                           Report every Ralph Loop on this machine, changing
                           nothing. A Loop is found by a systemd user service
                           or an entry of your crontab that runs a tick,
@@ -226,10 +226,14 @@ usage: ralph --init [CONFIG]
                           --json prints the report document (ralph-status/v1).
                           --html FILE writes the report as one self-contained
                           page instead, and prints nothing.
+                          --serve PORT serves that page on 127.0.0.1 only, until
+                          Ctrl-C: / is the page, which refreshes itself, and
+                          /status.json the document. A report is kept for 30 s.
+                          Port 0 picks a free one.
                           Exits 0 when nothing needs attention, 3 when
                           something does, 2 when systemd or the crontab
-                          cannot be asked (PATHs do without systemd) or
-                          FILE cannot be written.
+                          cannot be asked (PATHs do without systemd),
+                          FILE cannot be written or PORT not be served.
   --run                   Run one unattended tick (the scheduler's entry point,
                           bin/ralph.sh): flock-guarded, validates .ralph.yml,
                           then drives --dry-run and works each selected story in

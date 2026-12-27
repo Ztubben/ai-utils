@@ -1,5 +1,5 @@
 """`ralph --status`: every Loop on this machine, its health, its running work, the
-Claims on its origin and its backlog (#197, #198, #199, #200, #201, PRD #196).
+Claims on its origin and its backlog (#197, #198, #199, #200, #201, #202, PRD #196).
 
 Read-only. `build_report(observations, now)` is pure: it turns what was
 collected (systemd's own unit properties, the crontab, Tick lock state, processes,
@@ -8,24 +8,29 @@ which is the contract -- `--json` prints it, and `render_text` and `render_html`
 read nothing else. The collection below it only asks: no Tick lock, no ref
 written, no push, no GitHub write.
 
-  ralph_status.py [--json | --html FILE] [--stall-after DURATION] [PATH...]
-      exit 0: nothing needs attention, 3: something does,
-      2: bad usage, systemd or the crontab could not be asked, or FILE could
-      not be written
+  ralph_status.py [--json | --html FILE | --serve PORT] [--stall-after DURATION]
+                  [PATH...]
+      exit 0: nothing needs attention (or --serve was stopped), 3: something does,
+      2: bad usage, systemd or the crontab could not be asked, FILE could not be
+      written, or PORT not be served
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import functools
 import glob
 import html
+import http.server
 import json
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ralph_agent  # noqa: E402
@@ -901,7 +906,7 @@ PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">%(refresh)s
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>%(title)s</title>
 <style>
@@ -1021,7 +1026,22 @@ def _html_loop(loop):
     return _element("section", out)
 
 
-def render_html(report):
+def _page(title, body, refresh):
+    """*refresh*: the seconds after which a browser asks for the page again, or None."""
+    return PAGE % {"title": _escape(title), "body": "\n".join(body), "refresh":
+                   '\n<meta http-equiv="refresh" content="%d">' % refresh if refresh else ""}
+
+
+def render_html_error(error, refresh=None):
+    """The page when there is no report to show: *error* is why, and since when."""
+    title = "Ralph Loops"
+    return _page(title, [
+        _element("h1", title), _element("p", _local(error["generated_at"]), "quiet"),
+        _element("section", [_element("h2", "No report"),
+                             _element("p", error["error"], "error")], "attention")], refresh)
+
+
+def render_html(report, refresh=None):
     title = "Ralph Loops on %s" % report["host"]
     out = [_element("h1", title), _element("p", _local(report["generated_at"]), "quiet")]
     if report["attention"]:
@@ -1036,7 +1056,7 @@ def render_html(report):
     if not report["loops"]:
         out.append(_element("section", [_element("p", NO_LOOPS)]))
     out += [_html_loop(loop) for loop in report["loops"]]
-    return PAGE % {"title": _escape(title), "body": "\n".join(out)}
+    return _page(title, out, refresh)
 
 
 # --- collection: asks, never changes anything ------------------------------
@@ -1419,6 +1439,7 @@ def _one_each(slots):
 def collect(given=()):
     """What this machine says about its Loops, for `build_report`: every one it
     can discover, or exactly the *given* repositories."""
+    _locate.cache_clear()  # a served page collects many times in one process
     systemd_error, errors = None, {}
     try:
         ticks, timers = _read_units()
@@ -1486,12 +1507,128 @@ def collect(given=()):
         }
 
 
-USAGE = "usage: ralph --status [--json | --html FILE] [--stall-after DURATION] [PATH...]\n"
+def current_report(paths, stall_after):
+    return build_report(collect(paths), datetime.now(timezone.utc), stall_after)
+
+
+# --- the live page: the report over HTTP, on this machine only --------------
+
+ADDRESS = "127.0.0.1"
+# A collection asks GitHub and every origin, on the rate limit the Loops share.
+CACHE_SECONDS = 30
+REFRESH_SECONDS = 60
+CONNECTION_TIMEOUT = 30
+
+
+class Overview:
+    """The current report, collected when asked for and kept for CACHE_SECONDS."""
+
+    def __init__(self, paths, stall_after):
+        self._ask = functools.partial(current_report, paths, stall_after)
+        self._lock = threading.Lock()  # requests that come together collect once
+        self._kept, self._until = None, None
+
+    def read(self):
+        """(report, None), or (None, {"generated_at", "error"}): an error is kept as
+        long as a report, or a broken source would be asked by every request."""
+        with self._lock:
+            if self._until is None or time.monotonic() >= self._until:
+                self._kept = self._collect()
+                self._until = time.monotonic() + CACHE_SECONDS
+            return self._kept
+
+    def _collect(self):
+        try:
+            return self._ask(), None
+        except Unavailable as exc:
+            why = str(exc)
+        except Exception as exc:  # a defect must not leave the page blank or stale
+            traceback.print_exc()
+            why = "%s: %s" % (type(exc).__name__, exc)
+        return None, {"generated_at": _iso(datetime.now(timezone.utc)), "error": why}
+
+
+class StatusHandler(http.server.BaseHTTPRequestHandler):
+    timeout = CONNECTION_TIMEOUT
+
+    def do_GET(self):
+        # A web page whose host name was pointed at this address would otherwise be
+        # allowed to read the answer. The port may differ: a tunnel's end does.
+        host = re.sub(r":[0-9]+$", "", self.headers.get("Host") or "").lower()
+        path = self.path.partition("?")[0]
+        if host not in (ADDRESS, "localhost"):
+            self._answer(403, "text/plain", "This page is served as %s only.\n" % ADDRESS)
+        elif path == "/":
+            report, error = self.server.overview.read()
+            self._answer(200, "text/html", render_html(report, REFRESH_SECONDS) if report
+                         else render_html_error(error, REFRESH_SECONDS))
+        elif path == "/status.json":
+            # Never an error in the place of a report: 200 is always the document.
+            report, error = self.server.overview.read()
+            self._answer(200 if report else 503, "application/json",
+                         json.dumps(report or error, indent=2) + "\n")
+        else:
+            self._answer(404, "text/plain", "Not found: only / and /status.json are here.\n")
+
+    def _answer(self, status, kind, text):
+        body = text.encode("utf-8", errors="replace")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type",
+                             kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:  # the reader left
+            self.close_connection = True
+
+    def log_message(self, *args):
+        """A page that refreshes itself would fill the terminal."""
+
+
+class StatusServer(http.server.ThreadingHTTPServer):
+    """One thread per connection: a browser holds spare ones open, saying nothing."""
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], OSError):  # else the reader left
+            super().handle_error(request, client_address)
+
+
+def serve(port, paths, stall_after):
+    """Serve the report until Ctrl-C."""
+    try:
+        server = StatusServer((ADDRESS, port), StatusHandler)
+    except OSError as exc:
+        sys.stderr.write("ralph --status: cannot serve on %s:%d: %s\n"
+                         % (ADDRESS, port, exc.strerror or exc))
+        return 2
+    server.overview = Overview(paths, stall_after)
+    # A shell starts a background command with Ctrl-C ignored.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        print("Serving on http://%s:%d/ (Ctrl-C stops it)" % (ADDRESS, server.server_port),
+              flush=True)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    server.server_close()
+    # At once: a normal exit waits for a collection under way. It only reads.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
+USAGE = ("usage: ralph --status [--json | --html FILE | --serve PORT] "
+         "[--stall-after DURATION] [PATH...]\n")
 
 
 def _options(argv):
-    """(as JSON, HTML file, stall threshold in seconds, paths), or None on bad usage."""
-    argv, as_json, page, stall_after, paths = list(argv), False, None, DEFAULT_STALL_AFTER, []
+    """(as JSON, HTML file, port to serve, stall threshold in seconds, paths), or
+    None on bad usage."""
+    argv, as_json, page, port = list(argv), False, None, None
+    stall_after, paths = DEFAULT_STALL_AFTER, []
     while argv:
         word = argv.pop(0)
         option, equals, value = word.partition("=")
@@ -1501,6 +1638,12 @@ def _options(argv):
             page = value if equals else argv.pop(0)
             if not page or page.startswith("-"):  # an option, not its file
                 return None
+        elif option == "--serve" and (equals or argv):
+            value = value if equals else argv.pop(0)
+            if not re.fullmatch("[0-9]{1,5}", value) or int(value) > 65535:
+                sys.stderr.write("--serve: expected a port, 0 (any free one) to 65535\n")
+                return None
+            port = int(value)
         elif option == "--stall-after" and (equals or argv):
             stall_after = parse_duration(value if equals else argv.pop(0))
             if stall_after is None:
@@ -1511,7 +1654,9 @@ def _options(argv):
             return None
         else:
             paths.append(word)
-    return None if as_json and page else (as_json, page, stall_after, paths)
+    if [as_json, page is not None, port is not None].count(True) > 1:
+        return None
+    return as_json, page, port, stall_after, paths
 
 
 def main(argv):
@@ -1519,13 +1664,14 @@ def main(argv):
     if options is None:
         sys.stderr.write(USAGE)
         return 2
-    as_json, page, stall_after, paths = options
+    as_json, page, port, stall_after, paths = options
+    if port is not None:
+        return serve(port, paths, stall_after)
     try:
-        observations = collect(paths)
+        report = current_report(paths, stall_after)
     except Unavailable as exc:
         sys.stderr.write("ralph --status: %s\n" % exc)
         return 2
-    report = build_report(observations, datetime.now(timezone.utc), stall_after)
     if as_json:
         print(json.dumps(report, indent=2))
     elif page:
