@@ -824,8 +824,8 @@ that mounts ai-utils as a submodule inherits none of it and supplies its own.
 | What | Where | ai-utils' choice |
 | --- | --- | --- |
 | Model profiles + role defaults | `.ralph.yml` | `claude-opus` (`claude-opus-5-6`) implements, `codex-astra` (`gpt-6.3-astra`) reviews, in fixed roles (`alternate: false`) |
-| Quality gate | `.ralph.yml` `gating` | one step, `test`, running `test/run.sh` |
-| CI | `.github/workflows/test.yml` | the same `test/run.sh`, on pull requests to `main` and to Feature branches (`feature/**`), and on pushes to `main`; job named `test` so its check matches the gating step |
+| Quality gate | `.ralph.yml` `gating` | one step, `test`, running `test/run.sh`, with `runs: github`: the full gate runs **only on GitHub**, never on the operator's machine. It takes about 19 minutes and most of the CPU there, against about 8.5 minutes on GitHub, where a public repository's runs are free. Agents run targeted tests, and no review starts before the check is green |
+| CI | `.github/workflows/test.yml` | the only place the full gate runs: `test/run.sh`, on pull requests to `main` and to Feature branches (`feature/**`), and on pushes to `main`; job named `test` so its check matches the gating step |
 | Protected control plane | `.ralph.yml` `control_plane` | the review machinery itself — prompts, schemas, `lib/ralph_review*.py`, the review contract, both entrypoints, `.ralph.yml`, and `.github/workflows/**` |
 | Base branch | `.ralph.yml` `branching.base` | `main`; Ralph may auto-merge into it, and there is no promotion step — a superproject's submodule pointer bump is the release (ADR-0007) |
 | Slots | `.ralph.yml` `concurrency` | `max_slots: 3`, so a machine runs Slot 1 (`ralph.timer`, or `ralph@1.timer`) and may burst to Slots 2 and 3 (`ralph@2.timer`, `ralph@3.timer`); going further first raises the ceiling, which — `.ralph.yml` being protected — takes a person's approval |

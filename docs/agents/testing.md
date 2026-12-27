@@ -210,6 +210,10 @@ for the code it touches. Add a new learning here, in the file that owns it.
   label change: Human Arbitration reopens existing work without claiming a
   new Implementation Agent invocation.
 
+- `ai-utils`' own `test` step is `runs: github` (#217): inside an Iteration run targeted
+  tests only, and leave the whole gate to the pull request's check. The next note applies
+  to a repository whose gate is local, or to a person running it by hand.
+
 - When running the whole gate from inside an Iteration (#171), remove the
   enclosing `RALPH_SLOT` and `RALPH_CLAIM_ISSUE` from the test process environment
   (`env -u RALPH_SLOT -u RALPH_CLAIM_ISSUE bin/ralph --run-gating`). Several CLI

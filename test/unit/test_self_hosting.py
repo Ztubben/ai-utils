@@ -86,14 +86,20 @@ class CiPublishesTheCheckTheGateRequires(unittest.TestCase):
     def documents(self):
         return list(self.workflows.values())
 
-    def test_a_workflow_runs_the_same_suite_as_the_local_gate(self):
+    def test_a_workflow_runs_the_gating_suite(self):
         commands = [step.get("run", "")
                     for doc in self.documents()
                     for job in (doc.get("jobs") or {}).values()
                     for step in (job.get("steps") or [])]
         self.assertTrue(any("test/run.sh" in run for run in commands),
-                        "CI must re-verify each review fix commit with the same "
-                        "gate the tick runs locally")
+                        "CI must run the gating step's own command: "
+                        "it is the only place the full gate runs")
+
+    def test_the_full_gate_runs_only_on_github(self):
+        # #217: about 19 minutes on the operator's machine, 8.5 on GitHub.
+        step, = [s for s in self.config["gating"] if s["name"] == "test"]
+        self.assertEqual(step["run"], "test/run.sh")
+        self.assertEqual(step["runs"], "github")
 
     def test_every_gating_step_name_is_published_as_a_check(self):
         # The check name a GitHub Actions job publishes is its job name (its id
@@ -149,6 +155,13 @@ class CiPublishesTheCheckTheGateRequires(unittest.TestCase):
                 self.assertTrue(
                     any(fnmatch.fnmatch(feature, pattern) for pattern in branches),
                     "%s runs no CI against %r" % (step["name"], feature))
+
+
+class TheReadmeDescribesThisDeployment(unittest.TestCase):
+    def test_it_says_the_full_gate_runs_only_on_github(self):
+        with open(os.path.join(REPO_ROOT, "README.md")) as fh:
+            section = fh.read().split("## Self-hosting", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("the full gate runs **only on GitHub**", section)
 
 
 class OnlyPullRequestsRalphDoesNotOwnMayWaiveModelReview(unittest.TestCase):

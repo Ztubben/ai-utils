@@ -13,8 +13,11 @@ concurrency:
   max_slots: 3
 
 gating:
+  # Deferred to GitHub (#217): about 19 minutes and most of the CPU on the
+  # operator's machine, against about 8.5 on GitHub, free for a public repository.
   - name: test
     run: test/run.sh
+    runs: github
 
 # ai-utils is its own target repository here (ADR-0001 amendment), so it commits
 # its own catalog. These are an instance of the shipped contract, never defaults
