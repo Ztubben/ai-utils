@@ -446,6 +446,26 @@ class ClaimsOnGit(unittest.TestCase):
         self.assertEqual(picked.returncode, 0, picked.stderr)
         self.assertEqual(picked.stdout.strip(), "start #33")
 
+    def test_a_dry_run_by_hand_skips_what_any_slot_is_working_on(self):
+        config = self.config(600)
+        for slot, number in (("1", "30"), ("2", "31")):
+            got = self.cli("--claim", number, config, slot=slot)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        bindir = os.path.join(self.tmp.name, "gh-list")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "backlog.json"), "w") as fh:
+            json.dump([ready_story(n) for n in (30, 31, 32)], fh)
+        _write_exec(os.path.join(bindir, "gh"),
+                    '#!/usr/bin/env bash\ncat "%s/backlog.json"\n' % bindir)
+        got = self.cli_with_gh(bindir, "--dry-run", "--graph")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.splitlines()[0], "start #32")
+        self.assertIn("[Slot 1 is on it]", got.stdout)
+        self.assertIn("[Slot 2 is on it]", got.stdout)
+        # The Tick asks as Slot 1, whose own Claim does not hold it back.
+        got = self.cli_with_gh(bindir, "--dry-run", "--remote-claims")
+        self.assertEqual(got.stdout, "start #30\n", got.stderr)
+
     def test_one_heartbeat_renews_every_claim_of_the_unit(self):
         config = self.config(1)
         first = self.cli("--claim", "40", config).stdout.strip()

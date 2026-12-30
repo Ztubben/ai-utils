@@ -33,6 +33,15 @@ for the code it touches. Add a new learning here, in the file that owns it.
   Tick reads the Claim refs and supplies the set, keeping selection pure.
   A claimed PRD in the set also excludes every Story whose `Parent:` it is
   (one Slot per Feature, #141; see `docs/agents/tick.md`).
+- **The dry-run graph** (`lib/ralph_graph.py`, pure). `ralph --dry-run` draws it after the action
+  when stdout is a terminal or with `--graph`; the Tick captures stdout, so it always gets the
+  action alone. `plan` numbers the Stories by replaying `select_next` on a copy of the backlog,
+  so a change to selection changes the graph with it: never add an ordering rule there. It assumes
+  every pick succeeds and that claimed Stories finish after the first pick; a HIL Story stops at
+  `awaiting-bench` unless the bench verifier is an agent. A live dry run without `--remote-claims`
+  skips *every* live Claim, Slot 1's too (a person is not a Slot), and only warns when origin
+  cannot be read. `--claimed-issues` (even empty, as preflight passes it) stands in for that
+  read. Covered by `test_graph.py` and `test_claim.py`.
 - `lib/ralph_iterate.py` holds the deterministic seams of one iteration: `branch_name`/
   `slugify` (pure — story branch from `branch_pattern`, `{issue}`/`{slug}` substituted),
   `resolve_topology` (#70, PRD #69 — the two names one Story has: the working branch it

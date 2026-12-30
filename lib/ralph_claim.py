@@ -351,17 +351,22 @@ def _lease(oid, cwd):
     return _leases([oid], cwd)[oid]
 
 
-def claimed_issues(who, cwd, now=None):
-    """Issues whose unexpired Claim another holder has, and `BENCH` last if
-    another holder has the Bench Claim (#188), read with one `ls-remote` and
-    one batched lease read. An expired Claim holds nothing back: whoever
-    selects the issue next takes it over, so it is not another Slot's."""
+def live_claims(cwd, now=None):
+    """Claim name -> holder of every unexpired Claim, read with one `ls-remote`
+    and one batched lease read. An expired Claim holds nothing back: whoever
+    selects the issue next takes it over, so it is nobody's."""
     refs = _listing(_git(["ls-remote", "origin", PREFIX + "*"], cwd))
     leases = _leases(refs.values(), cwd)
     now = time.time() if now is None else now
-    return sorted((name for name, oid in refs.items()
-                   if leases[oid].holder != who and not expired(leases[oid], now)),
-                  key=_by_name)
+    return {name: leases[oid].holder for name, oid in refs.items()
+            if not expired(leases[oid], now)}
+
+
+def claimed_issues(who, cwd, now=None):
+    """Issues whose unexpired Claim another holder has, and `BENCH` last if
+    another holder has the Bench Claim (#188)."""
+    return sorted((name for name, holder in live_claims(cwd, now).items()
+                   if holder != who), key=_by_name)
 
 
 def observe(issue, cwd):

@@ -65,7 +65,7 @@ usage: ralph --init [CONFIG]
        ralph --check-config [PATH]
        ralph --check-pointer [CONFIG]
        ralph --lint-story PATH
-       ralph --dry-run [PATH]
+       ralph --dry-run [PATH] [--graph]
        ralph --run
        ralph --slot
        ralph --slot-ensure PATH [COMMITISH]
@@ -210,7 +210,12 @@ usage: ralph --init [CONFIG]
                           the Tick itself, which runs this before selection,
                           passes the descriptor it holds the lock on.
 
-  --dry-run [PATH]        Scan the backlog and print the next action
+  --dry-run [PATH] [--graph]
+                          Scan the backlog and print the next action, leaving
+                          out what any Slot has a Claim on. On a terminal, or
+                          with --graph, also draw how the Stories depend on each
+                          other, numbered in the order they will be picked up,
+                          and list what would unlock more work.
                           (--claimed-issues NUMBERS supplies issues to skip,
                           and "bench" to skip bench work;
                           --remote-claims also skips those other Slots hold).
