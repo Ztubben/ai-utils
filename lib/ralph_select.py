@@ -241,8 +241,10 @@ def next_action(raw_issues, claimed=(), bench=False, not_due=()):
                        not_due=not_due)
 
 
-def due_action(raw_issues, comments_of, claimed=(), bench=False):
+def due_action(raw_issues, comments_of, claimed=(), bench=False, not_due=None):
     """(next action, notes on the bench runs passed over for it).
+
+    A caller that wants the Stories passed over hands in a set as *not_due*.
 
     When a bench run is next due is in the Story's comments, which the backlog
     scan leaves out. *comments_of* (raw issue -> comments) is asked only about a
@@ -251,7 +253,7 @@ def due_action(raw_issues, comments_of, claimed=(), bench=False):
     the bench is not driven on a guess, and the rest of the backlog goes on.
     """
     by_number = {raw.get("number"): raw for raw in raw_issues}
-    not_due, notes = set(), []
+    not_due, notes = set() if not_due is None else not_due, []
     while True:
         action = next_action(raw_issues, claimed=claimed, bench=bench, not_due=not_due)
         if action.kind != BENCH:
@@ -278,7 +280,11 @@ def ready_features(raw_issues):
     `Parent:`, and every such story is closed. Pure; returns ascending
     issue numbers.
     """
-    stories = normalize(raw_issues)
+    return ready_prds(normalize(raw_issues))
+
+
+def ready_prds(stories):
+    """`ready_features` over an already normalized story list."""
     eligible = []
     for prd in stories:
         if not prd.get("is_prd") or prd.get("closed"):
@@ -328,9 +334,43 @@ def blocked_stories(raw_issues):
                   and s.get("state") == "blocked" and s["number"] is not None)
 
 
+def _claims(remote, cwd):
+    """Claim name -> holder, for the Claims a dry run skips.
+
+    The Tick asks as a Slot (*remote*): its own Claims do not hold it back, and
+    not knowing the others' is an error. A human asks what is picked up next,
+    so whatever any Slot is already working on is left out, Slot 1 included;
+    without a readable origin the answer is still useful, with a warning.
+    """
+    import ralph_claim
+    if remote:
+        who = ralph_claim.holder(os.environ)
+        return {name: holder for name, holder in ralph_claim.live_claims(cwd).items()
+                if holder != who}
+    try:
+        return ralph_claim.live_claims(cwd)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write("ralph: cannot read the Claims, so a Story another Slot "
+                         "is working on may be shown as next: %s\n" % exc)
+        return {}
+
+
+def _print_graph(stories, claims, bench, not_due):
+    import shutil
+    import socket
+    import ralph_graph
+    tty = sys.stdout.isatty()
+    print()
+    print(ralph_graph.render(
+        ralph_graph.plan(stories, claims, bench=bench, not_due=not_due),
+        width=shutil.get_terminal_size((120, 24)).columns,
+        color=tty and not os.environ.get("NO_COLOR"), host=socket.gethostname()))
+
+
 def main(argv):
     claimed = set()
-    if "--claimed-issues" in argv:
+    given = "--claimed-issues" in argv
+    if given:
         argv = list(argv)
         index = argv.index("--claimed-issues")
         try:
@@ -340,17 +380,11 @@ def main(argv):
             sys.stderr.write("ralph: --claimed-issues requires issue numbers\n")
             return 2
         del argv[index:index + 2]
-    if "--remote-claims" in argv:
-        # The Tick's per-pass read of origin's Claims (#181), here rather than
-        # in a `--claimed-issues` process of its own before every selection.
-        argv = [a for a in argv if a != "--remote-claims"]
-        import ralph_claim
-        try:
-            claimed |= set(ralph_claim.claimed_issues(
-                ralph_claim.holder(os.environ), os.getcwd()))
-        except (ValueError, OSError) as exc:
-            sys.stderr.write("ralph: --remote-claims: %s\n" % exc)
-            return 2
+    remote = "--remote-claims" in argv
+    # A person at a terminal gets the graph; a caller that parses the output
+    # (the Tick) gets the action alone.
+    graph = "--graph" in argv or sys.stdout.isatty()
+    argv = [a for a in argv if a not in ("--remote-claims", "--graph")]
     mode = "dry-run"
     if argv and argv[0] == "blocked-stories":
         mode = "blocked-stories"
@@ -382,6 +416,19 @@ def main(argv):
                     "usage: ralph_select.py [ready-features|needs-freshness ISSUE#] [BACKLOG_JSON | -]\n")
                 return 2
             path = argv[0]
+    claims = {}
+    # Neither a backlog nor a set of Claims that was handed over has origin's
+    # Claims added to it unless they are asked for.
+    if remote or (mode == "dry-run" and path is None and not given):
+        # The Tick's per-pass read of origin's Claims (#181), here rather than
+        # in a `--claimed-issues` process of its own before every selection.
+        try:
+            claims = _claims(remote, os.getcwd())
+        except (ValueError, OSError) as exc:
+            sys.stderr.write("ralph: --remote-claims: %s\n" % exc)
+            return 2
+    for name in claimed:
+        claims.setdefault(name, None)
     try:
         raw = _load_backlog(path) if path is not None else _scan_gh()
     except (OSError, ValueError) as exc:
@@ -412,9 +459,10 @@ def main(argv):
 
     config_path = os.environ.get("RALPH_CONFIG") or ".ralph.yml"
     # A backlog that was handed over is judged by the comments it holds.
+    bench, not_due = ralph_config.bench_verifier(config_path) == "agent", set()
     action, notes = due_action(
         raw, _gh_comments if path is None else lambda issue: issue.get("comments"),
-        claimed=claimed, bench=ralph_config.bench_verifier(config_path) == "agent")
+        claimed=set(claims), bench=bench, not_due=not_due)
     # On stderr: the Tick reads the action from stdout, and logs these.
     for note in notes:
         sys.stderr.write("ralph: %s\n" % note)
@@ -422,6 +470,8 @@ def main(argv):
         print("%s #%s" % (action.kind, action.number))
     else:
         print(action.kind)
+    if graph:
+        _print_graph(normalize(raw), claims, bench, not_due)
     return 0
 
 

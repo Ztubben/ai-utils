@@ -744,7 +744,9 @@ preflight_only() {
   local rc=0 action
   preflight || rc=$?
   if (( rc == 0 )); then
-    if ! action="$("$RALPH_BIN" --dry-run)"; then
+    # This checks the copy, not what is free: an empty set of Claims, so that
+    # origin is not read for them.
+    if ! action="$("$RALPH_BIN" --dry-run --claimed-issues "")"; then
       PREFLIGHT_STEP="dry run" rc=2
     else
       case "${action%% *}" in
